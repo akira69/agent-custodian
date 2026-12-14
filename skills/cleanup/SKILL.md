@@ -4,10 +4,10 @@ description: Organize generated development runs, archive completed runs to a NA
 license: MIT
 metadata:
   version: "2.1.1"
-  repository: https://github.com/akira69/agent-cleanup
+  repository: https://github.com/akira69/agent-custodian
 ---
 
-# Cleanup
+# Agent Custodian
 
 Python 3.9+ and git on macOS, Linux or WSL. gh (GitHub CLI) is optional and lets squash-merged branches be recognised by PR state.
 

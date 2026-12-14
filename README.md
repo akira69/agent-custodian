@@ -1,8 +1,4 @@
-<p align="center">
-  <img src="assets/hero.jpg" alt="agent-cleanup: reclaim the disk space AI coding agents leave behind" width="100%">
-</p>
-
-<h1 align="center">agent-cleanup</h1>
+<h1 align="center">Agent Custodian</h1>
 
 <p align="center">
   <b>Archive completed agent runs to a NAS and clean up stale git worktrees, merged branches, <code>node_modules</code>, package caches and logs. Review session history without deleting it.</b><br>
@@ -28,7 +24,13 @@
 
 ---
 
-This fork of [luchasarie/agent-cleanup](https://github.com/luchasarie/agent-cleanup) supports macOS, Linux, WSL and native Windows (experimental). Run it from the command line or install the skill for one, several or all six supported clients.
+Agent Custodian runs on macOS, Linux, WSL and native Windows (experimental). Run it from the command line or install the skill for one, several or all six supported clients.
+
+This independent project builds on [luchasarie/agent-cleanup](https://github.com/luchasarie/agent-cleanup) and [the previous development fork](https://github.com/akira69/agent-cleanup/tree/main). The original [MIT notice](LICENSE) and Git history are preserved.
+
+**Upgrading from the fork?** Use this repository for future updates. The skill remains `/cleanup` and the CLI remains `agent_cleanup.py`. Use the same installer destination, review any local changes and run a fresh scan. The two installations share the same skill name and state directory.
+
+**Current recovery limits.** Ordinary cleanup can permanently delete files. Only the separate archive command verifies copies of eligible generated runs before removal. Quarantine, automatic worktree restoration and interactive review are [planned features](docs/superpowers/plans/2026-12-14-recoverable-cleanup.md).
 
 - **Review one agent at a time.** Use `scan --agent copilot --all` to include protected VS Code worktrees. Repeat `--agent` to combine clients. Omit it for a general cleanup scan.
 - **Free space after a merge.** Run `scan` to review worktrees, branches and caches, then `apply` to remove selected items.
@@ -61,11 +63,11 @@ The optional [GitHub CLI](https://cli.github.com) lets cleanup check pull reques
 Clone the repository for the [standalone CLI](#without-an-agent) or the built-in skill installer.
 
 ```sh
-git clone https://github.com/akira69/agent-cleanup
-cd agent-cleanup
+git clone https://github.com/akira69/agent-custodian
+cd agent-custodian
 ```
 
-If you already use the [`skills` installer](https://github.com/vercel-labs/skills), you can install directly with `npx skills add akira69/agent-cleanup`.
+If you already use the [`skills` installer](https://github.com/vercel-labs/skills), you can install directly with `npx skills add akira69/agent-custodian`.
 
 ### Choose a client
 
@@ -278,7 +280,7 @@ Left alone: open PRs, anything touched in the last `--stale-days`, branches crea
 | Conductor | `~/conductor/workspaces`¹ | | |
 | Vibe Kanban | `/var/tmp/vibe-kanban/worktrees` on Linux when both directories pass the ownership checks below | | cleans orphans on startup |
 
-¹ Not stated in the tool's docs; a missing folder is skipped. If your agent keeps worktrees somewhere else, pass `--agent-root` or [open an issue](https://github.com/akira69/agent-cleanup/issues).
+¹ These paths are conventions. A missing folder is skipped. If your agent keeps worktrees somewhere else, pass `--agent-root` or [open an issue](https://github.com/akira69/agent-custodian/issues).
 
 Worktrees in any other folder are found through their repository. A scan with `--root` covers every repo under it, and every repo lists all of its worktrees, wherever they live.
 
@@ -308,7 +310,7 @@ Run `/cleanup` in your agent, or run the script by hand with `python3 ~/.claude/
 
 ### How do I free up disk space used by Claude Code?
 
-Claude Code keeps task worktrees in `<repo>/.claude/worktrees/` and logs in `~/.claude/projects`, `file-history`, `debug`, `shell-snapshots` and `paste-cache`. `agent-cleanup` offers merged worktrees for removal and logs older than `--keep-days` (30 by default) for a decision. Project transcripts and memory are review-only. To stop logs piling up again, lower `cleanupPeriodDays` in Claude Code's settings.
+Claude Code keeps task worktrees in `<repo>/.claude/worktrees/` and logs in `~/.claude/projects`, `file-history`, `debug`, `shell-snapshots` and `paste-cache`. Agent Custodian offers merged worktrees for removal and logs older than `--keep-days` (30 by default) for a decision. Project transcripts and memory are review-only. To stop logs piling up again, lower `cleanupPeriodDays` in Claude Code's settings.
 
 ### Where do Codex, Cursor and other agents keep their worktrees?
 
