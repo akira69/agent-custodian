@@ -1,0 +1,6 @@
+{
+  "at": "2026-12-15T12:00:00.000001+00:00", "incomplete": true,
+  "logical_bytes": 1024, "protected_bytes": 256, "checkpoints": 2,
+  "holds": 1, "expired_candidates": 3, "failed_restores": 1,
+  "shares_checked": 0, "offline_shares": 0
+}

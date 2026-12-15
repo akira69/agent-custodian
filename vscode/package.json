@@ -1,0 +1,25 @@
+{
+  "name": "agent-custodian",
+  "displayName": "Agent Custodian",
+  "description": "View an advisory Agent Custodian JSON report from the active editor.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "agent-custodian-local",
+  "engines": { "vscode": "^1.85.0" },
+  "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "agentCustodian.showReport", "title": "Agent Custodian · Show Report" }
+    ],
+    "views": {
+      "explorer": [
+        { "id": "agentCustodian.report", "name": "Agent Custodian Report" }
+      ]
+    }
+  }
+}
