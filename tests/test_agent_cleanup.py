@@ -234,6 +234,26 @@ class ScanTests(Fixture):
         (wt / ".git").unlink()
         self.assertEqual(self.find(self.scan(), "worktree", str(wt))["class"], "SKIP")
 
+    def test_sparse_parent_selection(self):
+        self.commit(self.repo, ".gitignore", "node_modules/\n", old=True)
+        wt = self.worktree("task", "topic")
+        modules = wt / "node_modules"
+        modules.mkdir()
+        with (modules / "sparse").open("wb") as stream:
+            stream.truncate(1024 ** 2)
+        self.age(wt)
+        rows = self.scan()
+        parent = self.find(rows, "worktree", str(wt))
+        child = self.find(rows, "artifacts", str(wt))
+        parent["class"] = "NEEDS-DECISION"
+        expected = sum(p.stat().st_size for p in wt.rglob("*") if p.is_file())
+        self.assertEqual(parent["size"], cleanup.du(wt))
+        for pair in ([parent, child], [child, parent]):
+            with self.subTest(first=pair[0]["kind"]):
+                output = cleanup.render(pair, False)
+                self.assertIn(f"{expected - child['size']} B additional", output)
+                self.assertEqual(cleanup.unique_bytes(pair), expected)
+
     def test_grouped_artifacts_and_parent_count_once(self):
         rows = [
             {"kind": "artifacts", "path": "/app", "size": 700, "paths": ["/app/lib/modules", "/app/cache"],

@@ -45,7 +45,7 @@ class InstallTest(unittest.TestCase):
                 self.assertEqual(list(home.iterdir()), [home / folder.split("/")[0]])
                 skill = home / folder / "skills/cleanup"
                 for name in ("SKILL.md", "scripts/agent_cleanup.py", "scripts/run_archive.py",
-                             "scripts/recovery.py", "scripts/diagnostics.py", "scripts/inventory.py",
+                             "scripts/recovery.py", "scripts/diagnostics.py", "scripts/inventory.py", "scripts/multica_inventory.py",
                              "scripts/reporting.py", "scripts/review.py"):
                     self.assertTrue((skill / name).is_file())
                 self.assertIn(b"0 updated", self.install("--agent", agent).stdout)

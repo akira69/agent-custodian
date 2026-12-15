@@ -3,14 +3,15 @@ import datetime as dt
 import json
 import os
 import tempfile
+from collections.abc import Iterable
 
 import diagnostics
 import recovery
 import run_archive
 
 
-def build_report(rows: list, records: list) -> dict:
-    """Use effective deadlines from recovery.find_records, without inspecting payloads."""
+def build_report(rows: list, records: Iterable[dict]) -> dict:
+    """Use effective deadlines from recovery.iter_records, without inspecting payloads."""
     now = dt.datetime.now(dt.timezone.utc)
     expired = holds = failed = 0
     incomplete = any(row["status"] == "incomplete" for row in rows)
@@ -51,16 +52,19 @@ def _publish(target, text):
         os.link(stream.name, target)
 
 
+def _report_records(root):
+    try:
+        yield from recovery.iter_records(root)
+    except (OSError, RuntimeError, ValueError, TypeError, OverflowError):
+        yield {"state": "unavailable"}
+
+
 def command(opts, state):
     try:
         rows = diagnostics.diagnose(opts) if opts.root else []
     except (OSError, RuntimeError, ValueError):
         rows = [{"kind": "storage", "status": "incomplete", "size": None}]
-    try:
-        records = recovery.find_records(state / "recovery", {})
-    except (OSError, RuntimeError, ValueError, TypeError, OverflowError):
-        records = [{"state": "unavailable"}]
-    report = build_report(rows, records)
+    report = build_report(rows, _report_records(state / "recovery"))
     for share in opts.share:
         report["shares_checked"] += 1
         try:

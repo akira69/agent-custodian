@@ -38,6 +38,21 @@ class ReportTests(Fixture):
         self.assertFalse((self.tmp / "state").exists())
         self.assertEqual((mutations, scheduled_jobs, published_reports), ([], [], []))
 
+    def test_report_streams_before_late_read_error(self):
+        record = {"state": "needs-review", "destination": "private", "hold": True}
+
+        def interrupted(root):
+            yield record
+            record.clear()  # A buffered consumer would lose the first record.
+            raise PermissionError
+
+        with patch.object(cleanup.recovery, "iter_records", interrupted), \
+                patch.object(cleanup.recovery, "find_records", side_effect=AssertionError), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cleanup.main(["report", "--json"])
+        data = json.loads(out.getvalue())
+        self.assertEqual((data["holds"], data["failed_restores"], data["incomplete"]), (1, 1, True))
+
     def test_permission_denied_is_incomplete(self):
         with patch("os.scandir", side_effect=PermissionError), contextlib.redirect_stdout(io.StringIO()) as out:
             cleanup.main(["report", "--json", "--root", str(self.home)])

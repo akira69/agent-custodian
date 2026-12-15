@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Agent Custodian helps reclaim the disk space that AI coding agents leave behind.
 
+  multica   Inventory explicitly selected local workspace roots from offline metadata.
   report    Summarize storage and retention reminders as private JSON.
   diagnose  Report storage and Git checkpoints without creating an apply plan.
   history   Search local cleanup history and recovery records.
@@ -50,6 +51,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+import inventory
 import recovery
 import review
 import run_archive
@@ -184,21 +186,23 @@ def walk_tree(path, **kwargs):
         yield root, dirs, files
 
 
-def du(path) -> int:
-    """Bytes on disk under path (0 when missing)."""
+def du(path, *, logical=False) -> int:
+    """Use file lengths for previews, otherwise prefer allocated bytes when available."""
     path = Path(path)
     if not path.exists() and not path.is_symlink():
         return 0
     if path.is_symlink() or path.is_file():
         return path.lstat().st_size
-    p = None if os.name == "nt" else run(["du", "-sk", str(path)], timeout=900)
+    p = None if logical or os.name == "nt" else run(["du", "-sk", str(path)], timeout=900)
     if p and p.stdout.split():
         try:
             return int(p.stdout.split()[0]) * 1024
         except ValueError:
             pass
     total = 0
-    for root, _dirs, files in walk_tree(path):
+    for root, dirs, files in walk_tree(path):
+        if logical:  # Match tree_stamp's accounting for links without following them.
+            files.extend(d for d in dirs if os.path.islink(os.path.join(root, d)))
         for f in files:
             try:
                 total += os.lstat(os.path.join(root, f)).st_size
@@ -343,6 +347,7 @@ def check_removal_path(path):
 def safe_rmtree(path: Path):
     """Delete a file or tree, refusing anything that looks like a root or a home folder."""
     path = check_removal_path(path)
+    inventory.guard_multica(STATE_DIR, path)
     if path.is_symlink() or path.is_file():
         path.unlink()
         return
@@ -1201,6 +1206,7 @@ def label_sessions(items, sessions, discover=False):
 def protected_paths(opts, sessions=None, *, metadata_only=False, include_state=True, restoring=None):
     """Rebuild local pins and recent single-folder VS Code activity on each pass."""
     paths = {expand(p).resolve() for p in os.getenv("AGENT_CLEANUP_PROTECT", "").split(os.pathsep) if p}
+    paths.update(inventory.multica_roots(STATE_DIR))
     if include_state:
         paths.add(STATE_DIR.resolve())
     found = copilot_worktrees(paths, metadata_only=metadata_only, restoring=restoring)
@@ -1305,9 +1311,11 @@ def agent_data_items(opts):
         old = sum(targets.values())
         if not targets or old < opts.min_size or not (fingerprint := selection_fingerprint(targets)):
             continue
+        logical = sum(du(p, logical=True) for p in targets) if rule == "dirs" else old
         out.append(item("agent-data", "NEEDS-DECISION", path,
                         f"{agent} {what} older than {opts.keep_days}d; retention: {retention}",
-                        size=old, agent=agent, rule=rule, keep_days=opts.keep_days, fingerprint=fingerprint))
+                        size=old, logical_bytes=logical, agent=agent, rule=rule, keep_days=opts.keep_days,
+                        fingerprint=fingerprint))
     return out
 
 
@@ -1462,12 +1470,15 @@ def scan(opts):
     protect_items((i for i in items if i["kind"] != "worktree"), pins, inspected=True)
     label_sessions(items, sessions, discover="git" in cats and (not selected or "copilot" in selected))
 
-    def size_of(i):  # only what could be reclaimed is measured
-        if i["size"] or not i["path"] or i["kind"] == "branch" or i["class"] in ("KEEP-ACTIVE", "SKIP"):
+    def size_of(i):
+        if not i["path"] or i["kind"] == "branch" or i["class"] in ("KEEP-ACTIVE", "SKIP"):
             return i["size"]
         if "paths" in i:
             return unique_bytes([i])
-        return du(i["path"])
+        # Preserve the original size for threshold filtering, ordering and execution.
+        if "logical_bytes" not in i:
+            i["logical_bytes"] = du(i["path"], logical=True)
+        return i["size"] or du(i["path"])
 
     with cf.ThreadPoolExecutor(8) as ex:
         for i, size in zip(items, ex.map(size_of, items)):
@@ -1487,13 +1498,14 @@ def unique_bytes(items):
     sizes = {}
     extra = 0
     for entry in items:
+        size = entry.get("logical_bytes", entry["size"])
         if "path_sizes" in entry:
             sizes.update(entry["path_sizes"])
         elif not entry["path"] or entry["kind"] == "agent-data":
             # Docker estimates and filtered subsets have no whole-directory target.
-            extra += entry["size"]
-        elif entry["size"]:
-            sizes[entry["path"]] = entry["size"]
+            extra += size
+        elif size:
+            sizes[entry["path"]] = size
 
     roots = {Path(path): size for path, size in sizes.items()}
     for path, size in roots.items():
@@ -1526,11 +1538,13 @@ def render(items, show_all: bool):
             continue
         for i in group:
             where = short(i["path"] or i.get("repo") or i.get("name", ""))
-            size = human(i["size"]) if i["size"] else "-"
+            estimate = i.get("logical_bytes", i["size"])
+            size = human(estimate) if estimate else "-"
             why = (f"{i['branch']} · " if i.get("branch") else "") + i["note"]
             lines.append(f"  {i['id']:>3}  {size:>9}  {i['kind']:<15} {where}")
             lines.append(f"  {'':>3}  {'':>9}  {'':<15} {why}")
-    lines.append(f"\nReclaimable: {human(rec)} recommended (REMOVE), up to {human(combined)} with NEEDS-DECISION.")
+    lines.append(f"\nEstimated logical size: {human(rec)} recommended (REMOVE), up to {human(combined)} with NEEDS-DECISION.")
+    lines.append("Net savings unknown.")
     return "\n".join(lines)
 
 
@@ -1540,6 +1554,7 @@ def plan_id(raw):
 
 
 def save_plan(opts, items):
+    inventory.guard_multica(STATE_DIR, STATE_DIR / "host-id")
     plan = {"product": recovery.PRODUCT, "schema": recovery.SCHEMA,
             "host_id": recovery.host_id(STATE_DIR, create=True),
             "version": VERSION, "created": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -1701,6 +1716,7 @@ def execute(i, opts):
     k, path, repo, br = i["kind"], i["path"], i.get("repo", ""), i.get("branch", "")
     if opts.dry_run:
         return "would " + describe(i, opts.force)
+    inventory.guard_multica(STATE_DIR, repo, *i.get("paths", [path]), *i.get("targets", []))
     if k == "worktree":
         rescue = ""
         head = i.get("head")
@@ -1715,6 +1731,7 @@ def execute(i, opts):
         args = ["git", "-C", repo, "worktree", "remove"]
         if opts.force and i["class"] == "NEEDS-DECISION":
             args.append("--force")
+        inventory.guard_multica(STATE_DIR, repo, path)
         p = run(args + [path])
         if not p or p.returncode != 0:
             raise RuntimeError("git refused: " + (p.stderr.strip() if p else "git not found") + rescue)
@@ -1722,6 +1739,7 @@ def execute(i, opts):
             kept = f"; branch {i['registered_branch']} kept" if i.get("registered_branch") else ""
             return "unregistered" + kept + rescue
         if br and i["class"] == "REMOVE":
+            inventory.guard_multica(STATE_DIR, repo)
             p = run(["git", "-C", repo, "branch", "-D", br])
             if not p or p.returncode != 0:
                 return f"worktree removed; branch {br} kept ({p.stderr.strip() if p else 'git error'})" + rescue
@@ -1729,6 +1747,7 @@ def execute(i, opts):
         return "worktree removed" + (f"; branch {br} kept (has unmerged work)" if br else "") + rescue
     if k == "branch":
         rescue = rescue_branch(repo, br)
+        inventory.guard_multica(STATE_DIR, repo)
         p = run(["git", "-C", repo, "branch", "-D", br])
         if not p or p.returncode != 0:
             raise RuntimeError("git refused: " + (p.stderr.strip() if p else "git not found") + rescue)
@@ -2074,6 +2093,7 @@ def cmd_apply(opts):
     if not chosen:
         print("Nothing selected.")
         return 0
+    inventory.guard_multica(STATE_DIR, LOG_FILE, STATE_DIR / "claims")
     scan_opts = argparse.Namespace(**o, removed=set())
     if opts.quarantine:
         return cmd_quarantine(chosen, opts, scan_opts)
@@ -2147,7 +2167,9 @@ def main(argv=None):
     ap.add_argument("--version", action="version", version=VERSION)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    import inventory
+    import multica_inventory
+
+    multica_inventory.register(sub)
 
     inv = sub.add_parser("inventory", help="advisory reports only", description=inventory.WARNING,
                          allow_abbrev=False)
@@ -2262,6 +2284,8 @@ def main(argv=None):
     if argv[:2] == ["inventory", "export"] and any(arg.partition("=")[0] == "--to" for arg in argv[2:]):
         export.error("--to is disabled. Export writes only to stdout.")
     opts = ap.parse_args(argv)
+    if opts.cmd == "multica":
+        return multica_inventory.command(opts)
     if opts.cmd in ("diagnose", "report", "history", "verify"):
         try:
             if opts.cmd == "verify":

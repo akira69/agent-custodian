@@ -17,6 +17,45 @@ import recovery
 
 
 class RecoveryTests(Fixture):
+    def test_claims_reject_history_filters(self):
+        state = self.tmp / "state/agent-cleanup"
+        state.mkdir(parents=True)
+        with recovery.claim(state, [self.dev]):
+            result = self.cli("history", "--claims", "--json")
+            self.assertEqual(result.returncode, 0)
+            claim, = json.loads(result.stdout)["items"]
+            self.assertEqual(claim["path"], str(self.dev))
+            for flag, value in (("--id", "missing"), ("--query", ""), ("--kind", "archive"),
+                                ("--agent", "codex"), ("--since", "2026-01-01"), ("--until", "2026-12-31")):
+                with self.subTest(flag=flag):
+                    result = self.cli("history", "--claims", flag, value, "--json", check=False)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("--claims", result.stderr)
+                    self.assertIn(flag, result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+    def test_history_sorts_instants_but_filters_recorded_dates(self):
+        state = self.tmp / "state/agent-cleanup"
+        utc = "2026-11-12T09:00:00+00:00"
+        recovery.write_record(state / "recovery", {
+            "at": utc, "id": "a" * 32, "host_id": "b" * 32, "plan_id": "c" * 24,
+            "kind": "archive", "state": "verified",
+        })
+        east = "2026-11-12T10:00:00+02:00"
+        legacy = "2026-11-12T08:30:00"
+        west = "2026-11-11T23:30:00-10:00"
+        events = [json.dumps({"at": at, "ok": True, "item": {"kind": "archive"}})
+                  for at in (east, legacy, west)]
+        (state / "history.jsonl").write_text("{bad\n" + "\n".join(events) + "\n")
+
+        def timestamps(*args):
+            rows = json.loads(self.cli("history", "--json", *args).stdout)["items"]
+            return [row.get("at") for row in rows]
+
+        self.assertEqual(timestamps(), [west, utc, legacy, east, None])
+        self.assertEqual(timestamps("--since", "2026-11-12"), [utc, legacy, east])
+        self.assertEqual(timestamps("--until", "2026-11-11"), [west])
+
     def test_plan_host_and_claim(self):
         target = self.dev / "out.zip"
         target.write_text("keep")

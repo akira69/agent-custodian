@@ -69,7 +69,7 @@ def diagnose(opts):
         rows.append(_row("session-protection", "", "incomplete", None))
 
     repos = {}
-    hardlinks = set()
+    hardlinks = {}
     selected = opts.agent
     stale_before = cleanup.NOW - opts.stale_days * cleanup.DAY
     recent_after = cleanup.NOW - opts.recent_hours * 3600
@@ -112,11 +112,6 @@ def diagnose(opts):
         return _row(kind or "storage", path, status, agent=agent)
 
     def account(path, info, row):
-        if info.st_nlink > 1:
-            key = info.st_dev, info.st_ino
-            if key in hardlinks:
-                return
-            hardlinks.add(key)
         kind = database_kind(path.name)
         if kind:
             rows.append(_row(kind, path, "protected", info.st_size, agent=row.get("agent")))
@@ -161,7 +156,12 @@ def diagnose(opts):
                         if stat.S_ISDIR(info.st_mode):
                             stack.append((child, row, depth + 1, agent))
                         elif row is not None and stat.S_ISREG(info.st_mode):
-                            account(child, info, row)
+                            if info.st_nlink > 1:
+                                key = info.st_dev, info.st_ino
+                                if key not in hardlinks or child < hardlinks[key][0]:
+                                    hardlinks[key] = child, info, row
+                            else:
+                                account(child, info, row)
                         if row and child.name in cleanup.MARKERS and row["status"] != "incomplete":
                             row["status"] = "protected"
                 if row and row["kind"] == "dependencies" and row["status"] != "incomplete":
@@ -175,6 +175,9 @@ def diagnose(opts):
                 else:
                     rows.append(_row("storage", path, "incomplete", None))
 
+    # Assign each shared file to its smallest eligible path before applying the threshold.
+    for child, info, row in hardlinks.values():
+        account(child, info, row)
     return sorted((r for r in rows if r["status"] == "incomplete" or r["size"] is None
                    or (r["size"] >= opts.min_size and (r["size"] or r["kind"] != "storage"))),
                   key=lambda r: (-(r["size"] or 0), r["path"]))

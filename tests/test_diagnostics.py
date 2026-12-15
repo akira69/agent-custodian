@@ -2,12 +2,39 @@
 import json
 import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from test_agent_cleanup import OLD, Fixture
 
 
 class DiagnosticTests(Fixture):
+    def test_hardlink_owner_before_filter(self):
+        import diagnostics
+
+        root = self.dev / "sample"
+        first, second = root / "dist", root / "node_modules"
+        first.mkdir(parents=True)
+        second.mkdir()
+        (first / "shared").write_bytes(b"123456")
+        os.link(first / "shared", second / "alias")
+        (first / "extra").write_bytes(b"12345")
+        scan = os.scandir
+
+        @contextmanager
+        def ordered(path):
+            with scan(path) as entries:
+                yield iter(sorted(entries, key=lambda e: e.name, reverse=reverse))
+
+        opts = SimpleNamespace(root=[str(root)], agent=None, depth=3, recent_hours=0, stale_days=30)
+        for reverse in (False, True):
+            for minimum, expected in ((0, {str(first): 11, str(second): 0}), (10, {str(first): 11}), (12, {})):
+                opts.min_size = minimum
+                with self.subTest(reverse=reverse, minimum=minimum), patch("os.scandir", ordered):
+                    rows = diagnostics.diagnose(opts)
+                    self.assertEqual({row["path"]: row["size"] for row in rows}, expected)
+
     def test_generated_run_is_distinct_from_its_project(self):
         run = self.repo / "outputs/agent-runs/check/old"
         run.mkdir(parents=True)

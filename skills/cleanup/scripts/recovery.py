@@ -374,7 +374,10 @@ def set_hold(root, key, hold):
 
 
 def _inspect_purge(root, key, policy, now):
+    from inventory import guard_multica
+
     record = load_record(root, key)
+    guard_multica(root.parent, record["path"], root / key)
     if not purge_candidates([record], policy, now):
         return None
     folder = root / key
@@ -414,6 +417,8 @@ def preview_purge(root, now, protected):
 
 
 def purge(root, items, plan, recheck):
+    from inventory import guard_multica
+
     def check_current(record, policy):
         key = record["id"]
         recheck(root / key / "payload")
@@ -434,6 +439,7 @@ def purge(root, items, plan, recheck):
     if (not keys or not all(isinstance(k, str) and IDENTIFIER.fullmatch(k) for k in keys)
             or len(set(keys)) != len(keys)):
         raise ValueError("Invalid purge selection")
+    guard_multica(root.parent, root.parent / "claims", *(root / key for key in keys))
     with claim(root.parent, [root / key for key in keys]):
         if len(items) > 1:
             for item in items:
@@ -448,7 +454,8 @@ def purge(root, items, plan, recheck):
                 raise ValueError("Recovery copy changed before purge")
             _idle(payload)
             check_current(record, policy)
-            run_archive.remove_verified(stamps)
+            guard_multica(root.parent, record["path"], folder)
+            run_archive.remove_verified(stamps, state=root.parent)
             _sync(folder)
             if os.path.lexists(payload):
                 raise ValueError("Unexpected payload after purge. Inspect history.")
@@ -623,6 +630,9 @@ def quarantine(entry: dict, root: Path, plan: str, *, recheck=None, dry_run=Fals
 
 
 def _quarantine(entry, root, plan, recheck, dry_run, worktree=None):
+    from inventory import guard_multica
+
+    guard_multica(root.parent, root, entry.get("repo"), *entry.get("paths", [entry["path"]]))
     policy = None if worktree else retention_policy(root.parent)
     prepared = []
     claims = ExitStack()
@@ -692,12 +702,13 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None):
             if (inventory(source, permissions=permissions, worktree=bool(worktree)) != (record["files"], stamps)
                     or permissions != record["permissions"]):
                 raise ValueError("Source changed before removal")
+            guard_multica(root.parent, source, root, entry.get("repo"))
             if worktree:
                 _git(repo, "worktree", "remove", "--", str(source))
                 if os.path.lexists(source) or os.path.lexists(registration["admin"]):
                     raise ValueError("Incomplete worktree removal")
             else:
-                run_archive.remove_verified(stamps)
+                run_archive.remove_verified(stamps, state=root.parent)
             _sync(source.parent)
             _publish(root, record, "quarantined")
         size = sum(f["size"] for _, record, _ in prepared for f in record["files"].values())
@@ -823,8 +834,9 @@ def _index_run(root, path, files, package, state):
 
 
 def archive_run(state, run, entries, destination, identity, unchanged):
-    from inventory import require_local
+    from inventory import guard_multica, require_local
 
+    guard_multica(state, run, destination, state / "recovery")
     require_local(state, run, entries)
     root = state / "recovery"
     with claim(state, [run]):
@@ -849,6 +861,7 @@ def archive_run(state, run, entries, destination, identity, unchanged):
         if published() != stamps or run_archive.volume(destination) != identity:
             raise ValueError("Run or archive changed before removal")
         require_local(state, run, entries)
+        guard_multica(state, run, destination)
         run_archive.remove_verified(entries, state=state)
         _publish(root, record, "archived")
         return True
@@ -944,7 +957,8 @@ def restore_run(record: dict, destination: Path, *, apply: bool, root: Path, rec
     return record
 
 
-def _records(root):
+def iter_records(root: Path):
+    """Yield unsorted summaries without inspecting archived payloads."""
     if root.exists():
         _directory(root)
         try:
@@ -991,11 +1005,21 @@ def _records(root):
                 yield {"id": key, "state": "unavailable"}
 
 
+def _history_order(row):
+    """Compare instants, assuming UTC for legacy timestamps and sorting unavailable rows last."""
+    if "at" not in row:
+        return False, None
+    at = dt.datetime.fromisoformat(row["at"])
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=dt.timezone.utc)
+    return True, at
+
+
 def find_records(root: Path, filters: dict) -> list:
     """Read summaries only. No lookups in archived payloads, repositories or NAS shares."""
     query = (filters.get("query") or "").casefold()
     rows = []
-    for row in _records(root):
+    for row in iter_records(root):
         if any(filters.get(k) and row.get(k) != filters[k] for k in ("id", "kind")):
             continue
         if filters.get("agent") and filters["agent"].casefold() not in row.get("agent", "").casefold().split():
@@ -1008,7 +1032,7 @@ def find_records(root: Path, filters: dict) -> list:
         if filters.get("until") and (not day or day > str(filters["until"])):
             continue
         rows.append(row)
-    return sorted(rows, key=lambda r: r.get("at", ""), reverse=True)
+    return sorted(rows, key=_history_order, reverse=True)
 
 
 def history(state, opts):
@@ -1019,6 +1043,9 @@ def history(state, opts):
     if opts.apply or opts.sha256 is not None:
         raise ValueError("--apply and --sha256 require --import-receipt")
     if opts.claims:
+        for field in ("id", "query", "kind", "agent", "since", "until"):
+            if getattr(opts, field) is not None:
+                raise ValueError(f"--claims cannot be combined with --{field}")
         folder = state / "claims"
         rows = []
         if folder.exists():

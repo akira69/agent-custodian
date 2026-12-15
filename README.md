@@ -384,9 +384,13 @@ python3 "$S" history --id RECORD_ID
 python3 "$S" history --claims
 ```
 
-History reads local action summaries and versioned recovery manifests. It shows applied and unsuccessful attempts, including older logs. A history entry alone cannot restore a deleted file. Filters use inclusive calendar dates as recorded. Agent filtering only finds labeled rows. Damaged records appear as `unavailable` in unfiltered results.
+History reads local action summaries and versioned recovery manifests. It shows applied and unsuccessful attempts, including older logs. A history entry alone cannot restore a deleted file. Events appear newest first. Timestamps without an offset are treated as UTC. Filters use inclusive calendar dates as recorded. Agent filtering only finds labeled rows. Damaged records appear as `unavailable` in unfiltered results.
 
-During apply, a claim reserves the target against another client using the same local state. Parent and child paths conflict. An interrupted process can leave a claim behind. Inspect `history --claims`, check for active clients and reconcile the filesystem with the log before retiring an abandoned claim. Claims never expire automatically. Keep history private because paths can reveal project names.
+During apply, a claim reserves the target against another client using the same local state. Parent and child paths conflict. An interrupted process can leave a claim behind. Inspect `history --claims`, check for active clients and reconcile the filesystem with the log before retiring an abandoned claim. Use `history --claims --json` for machine-readable output. Claim listings reject history filters. Claims never expire automatically. Keep history private because paths can reveal project names.
+
+## Offline Multica inventory
+
+The [Multica preview](docs/multica-inventory.md) checks disposable workspace roots against a supplied offline task snapshot. It produces an advisory report without connecting to Multica. Selecting a root for inventory does not enroll it for cleanup protection.
 
 ## Opt-in inventory reports
 

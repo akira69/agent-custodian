@@ -353,6 +353,7 @@ def store(run, entries, destination, identity, *, state=None):
 
     if state is None:
         from agent_cleanup import STATE_DIR as state
+    inventory.guard_multica(state, run, destination)
     inventory.require_local(state, run, entries)
     with tempfile.TemporaryDirectory() as tmp:
         package = Path(tmp) / PACKAGE
@@ -368,6 +369,7 @@ def store(run, entries, destination, identity, *, state=None):
         if volume(destination) != identity:
             raise ValueError("Archive volume changed")
         inventory.require_local(state, run, entries)
+        inventory.guard_multica(state, run, destination)
         if os.name == "nt":
             # Inherit the dedicated share's ACL. Some SMB servers reject a custom 0700 ACL.
             folder = destination / (time.strftime("%Y-%m-%d-") + uuid.uuid4().hex)
@@ -394,17 +396,18 @@ def store(run, entries, destination, identity, *, state=None):
 def remove_verified(entries, *, state=None):
     import inventory
 
+    if state is None:
+        from agent_cleanup import STATE_DIR as state
     # This primitive also removes ordinary quarantine payloads.
     for path in entries:
         if path.name.casefold() in {".archive-ready", ".shared"}:
-            if state is None:
-                from agent_cleanup import STATE_DIR as state
             inventory.require_local(state, path.parent, entries)
             break
     # A late addition must survive even if it arrives during cleanup.
     for path in sorted(entries, reverse=True):
         info = path.lstat()
         current = stamp(info)
+        inventory.guard_multica(state, path)
         # Removing children changes directory timestamps and size, never its device, inode or mode.
         if stat.S_ISDIR(info.st_mode) and entries[path][3:] == current[3:]:
             path.rmdir()
@@ -437,6 +440,7 @@ def command(opts, protected_paths=None, state=None, move_run=None):
 
         for run, entries in plan.items():
             inventory.require_local(state, run, entries)
+        inventory.guard_multica(state, opts.destination)
         check_windows_path(opts.destination)
         destination = opts.destination.resolve(strict=True)
         identity = volume(destination)

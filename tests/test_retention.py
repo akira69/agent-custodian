@@ -51,6 +51,31 @@ class RetentionTests(Fixture):
     def apply(self, plan, *ids):
         return self.cli("purge", "--plan", plan["plan_id"], *ids, "--apply", check=False)
 
+    @patch.object(recovery, "_idle", return_value=None)
+    def test_multica_purge_stale_origin_and_late_payload(self, idle):
+        from test_multica import enroll
+
+        key = self.make(kind="backup")
+        items, skipped = recovery.preview_purge(self.root, time.time(), lambda _: False)
+        self.assertEqual((len(items), skipped), (1, []))
+        payload = self.root / key / "payload"
+        enroll(self.state, self.dev)
+        self.assertEqual(recovery.preview_purge(self.root, time.time(), lambda _: False), ([], [key]))
+        with self.assertRaisesRegex(ValueError, "Multica"):
+            recovery.purge(self.root, items, "b" * 24, lambda _: None)
+        self.assertEqual((payload / "saved").read_bytes(), b"recoverable")
+        enroll(self.state, self.repo)
+        publish = recovery.write_record
+
+        def late(root, record):
+            publish(root, record)
+            if record["state"] == "needs-review":
+                enroll(self.state, payload)
+
+        with patch.object(recovery, "write_record", late), self.assertRaisesRegex(ValueError, "Multica"):
+            recovery.purge(self.root, items, "b" * 24, lambda _: None)
+        self.assertEqual((payload / "saved").read_bytes(), b"recoverable")
+
     def test_expiry_hold_and_changed_preview(self):
         expired_unheld_id = self.make()
         self.make("recent.zip", age=29)

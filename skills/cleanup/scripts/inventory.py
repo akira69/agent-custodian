@@ -136,6 +136,75 @@ def _plain_directory(info):
     return stat.S_ISDIR(info.st_mode) and not (attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def _identity_chain(path):
+    """Compare both endpoints with the other's ancestors, including native aliases."""
+    _check_spelling(path)
+    identities = []
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            # A historical source (purge) or unregistered worktree may be absent.
+            identities.append(None)
+            break
+        if not info.st_ino or not (_plain_directory(info) or (
+                part == path and stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+            raise ValueError("Ambiguous Multica path or alias")
+        identities.append((info.st_dev, info.st_ino))
+    return identities
+
+
+def multica_roots(state):
+    """Only local enrollment is authoritative. Never infer release from task data."""
+    folder = state / "multica"
+    # Enrollment is independent of both the workspace and its advisory report.
+    # Losing either local copy must never silently disable the other.
+    required = state / "multica-required.json"
+    try:
+        required.lstat()
+    except FileNotFoundError:
+        try:
+            folder.lstat()
+        except FileNotFoundError:
+            return {}
+        raise ValueError("Missing Multica enrollment anchor") from None
+    check_directory(folder)
+    rows = read(folder / "roots.json")
+    if rows != read(required):
+        raise ValueError("Inconsistent Multica enrollment")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Missing Multica enrollment")
+    state_chain = _identity_chain(folder)
+    roots = {}
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
+                or any(type(n) is not int for n in row[1:])):
+            raise ValueError("Invalid Multica enrollment")
+        root = Path(row[0])
+        chain = _identity_chain(root)
+        if chain[-1] != tuple(row[1:]) or not _plain_directory(root.lstat()):
+            raise ValueError("Multica root missing or replaced")
+        if chain[-1] in state_chain:
+            raise ValueError("Multica enrollment overlaps cleanup state")
+        roots[root] = chain
+    return roots
+
+
+def guard_multica(state, *targets):
+    roots = multica_roots(state)
+    if not roots:
+        return
+    for target in targets:
+        if not target:
+            continue
+        path = Path(target)
+        chain = _identity_chain(path)
+        for root, enrolled in roots.items():
+            if (enrolled[-1] in chain or chain[-1] in enrolled
+                    or root in path.parents or path in root.parents or path == root):
+                raise ValueError("Protected Multica workspace")
+
+
 def _local_chain(target):
     """Check the existing prefix, including ancestors of an absent restore target."""
     _check_spelling(target)
