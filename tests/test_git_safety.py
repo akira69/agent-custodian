@@ -5,6 +5,23 @@ from test_agent_cleanup import Fixture
 
 
 class GitSafetyTests(Fixture):
+    def test_reversible_scan_skips_dirty_submodule_and_hidden_index_changes(self):
+        for name in ("dirty", "module", "assumed"):
+            wt = self.worktree("wt-" + name, "branch-" + name)
+            if name == "module":
+                self.git("update-index", "--add", "--cacheinfo", "160000",
+                         self.git("rev-parse", "HEAD").strip(), "module", cwd=wt)
+                self.git("commit", "-qm", "gitlink", cwd=wt)
+                self.git("merge", "--ff-only", "branch-module")
+                self.git("push", "-q", "origin", "main")
+            else:
+                if name == "assumed":
+                    self.git("update-index", "--assume-unchanged", "README.md", cwd=wt)
+                (wt / "README.md").write_text("private")
+        rows = self.scan("--only", "git", "--quarantine", "--recent-hours", "0", "--stale-days", "-1")
+        for name in ("dirty", "module", "assumed"):
+            self.assertEqual(self.find(rows, "worktree", "wt-" + name)["class"], "SKIP")
+
     def test_force_rejects_same_path_edits_with_same_size_and_mtime(self):
         self.commit(self.repo, ".gitignore", "private/\n")
         paths = []

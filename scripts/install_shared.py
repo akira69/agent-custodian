@@ -8,7 +8,9 @@ import tempfile
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "skills/cleanup"
-FILES = ("SKILL.md", "scripts/run_archive.py", "scripts/agent_cleanup.py")
+FILES = ("SKILL.md", "scripts/run_archive.py", "scripts/recovery.py",
+         "scripts/diagnostics.py", "scripts/inventory.py", "scripts/reporting.py",
+         "scripts/review.py", "scripts/agent_cleanup.py")
 HOMES = {
     "codex": Path(os.getenv("CODEX_HOME") or "~/.codex").expanduser().absolute(),
     "copilot": Path(os.getenv("COPILOT_HOME") or "~/.copilot").expanduser().absolute(),

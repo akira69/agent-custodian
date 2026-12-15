@@ -17,10 +17,11 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import agent_cleanup as cleanup
+import recovery
 import run_archive as archive
 
 
-class ArchiveTest(unittest.TestCase):
+class ArchiveFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -35,6 +36,10 @@ class ArchiveTest(unittest.TestCase):
         profile = patch.object(cleanup, "HOME", self.root.parent)
         profile.start()
         self.addCleanup(profile.stop)
+        self.state = self.root.parent / "state"
+        state = patch.object(cleanup, "STATE_DIR", self.state)
+        state.start()
+        self.addCleanup(state.stop)
         self.dest = self.root.parent / "nas"
         self.dest.mkdir()
         self.opts = Namespace(runs=self.root, destination=self.dest, move=True, days=7, keep=2)
@@ -66,6 +71,13 @@ class ArchiveTest(unittest.TestCase):
         (workspace / "chatSessions").mkdir(parents=True)
         (workspace / "workspace.json").write_text(json.dumps({"folder": self.root.as_uri()}))
 
+    def directory_alias(self, link, target):
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+
     def link_run(self, link):
         if os.name == "nt":
             import _winapi
@@ -73,6 +85,8 @@ class ArchiveTest(unittest.TestCase):
         else:
             link.symlink_to(self.old / "log.txt")
 
+
+class ArchiveTest(ArchiveFixture):
     @unittest.skipUnless(os.name == "nt", "requires Windows junctions")
     def test_junction_in_runs_path(self):
         import _winapi
@@ -228,6 +242,10 @@ class ArchiveTest(unittest.TestCase):
         package, = dest.glob("*/run.tar.gz")
         with tarfile.open(package) as data:
             self.assertEqual(data.extractfile("old/log.txt").read(), b"hello")
+        row, = recovery.find_records(self.state / "recovery", {"kind": "run"})
+        target = self.root.parent / "recovered"
+        self.assertEqual(cleanup.main(["restore", row["id"], "--to", str(target), "--apply"]), 0)
+        self.assertEqual((target / "log.txt").read_text(), "hello")
 
     def test_verified_round_trip(self):
         entries = archive.inspect_runs(self.root)[self.old]
@@ -275,8 +293,8 @@ class ArchiveTest(unittest.TestCase):
         self.third_run()
         store = archive.store
 
-        def tamper(*args):
-            remote, expected = store(*args)
+        def tamper(*args, **kwargs):
+            remote, expected = store(*args, **kwargs)
             manifest = remote.parent / "receipt.json"
             receipt = {}
             if replace_both:

@@ -7,6 +7,21 @@ from pathlib import Path
 
 
 class InstallTest(unittest.TestCase):
+    def test_installed_history_and_diagnostics_from_outside_checkout(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        cli = self.home / ".agents/skills/cleanup/scripts/agent_cleanup.py"
+        version = subprocess.check_output([sys.executable, "-B", str(cli), "--version"], env=self.env,
+                                          cwd=self.home, text=True).strip()
+        self.assertIn(f'version: "{version}"', (cli.parents[1] / "SKILL.md").read_text(encoding="utf-8"))
+        empty = self.home / "empty"
+        empty.mkdir()
+        for args in (["history"], ["diagnose", "--root", str(empty)], ["report"]):
+            result = subprocess.run([sys.executable, "-B", str(cli), *args, "--json"],
+                                    cwd=empty, env=self.env, capture_output=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b'"holds": 0' if args == ["report"] else b'"items": []', result.stdout)
+        self.assertFalse((self.home / "state").exists())
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -29,7 +44,9 @@ class InstallTest(unittest.TestCase):
                 folder = ".config/opencode" if agent == "opencode" else "." + agent
                 self.assertEqual(list(home.iterdir()), [home / folder.split("/")[0]])
                 skill = home / folder / "skills/cleanup"
-                for name in ("SKILL.md", "scripts/agent_cleanup.py", "scripts/run_archive.py"):
+                for name in ("SKILL.md", "scripts/agent_cleanup.py", "scripts/run_archive.py",
+                             "scripts/recovery.py", "scripts/diagnostics.py", "scripts/inventory.py",
+                             "scripts/reporting.py", "scripts/review.py"):
                     self.assertTrue((skill / name).is_file())
                 self.assertIn(b"0 updated", self.install("--agent", agent).stdout)
                 (skill / "SKILL.md").write_text("custom")

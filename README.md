@@ -14,6 +14,8 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#inspect-storage">Diagnostics</a> ·
+  <a href="#search-cleanup-history">History</a> ·
   <a href="#limit-a-scan-to-selected-clients">Select agents</a> ·
   <a href="#use">Use</a> ·
   <a href="#archive-generated-agent-runs">NAS archiving</a> ·
@@ -30,7 +32,9 @@ This independent project builds on [luchasarie/agent-cleanup](https://github.com
 
 **Upgrading from the fork?** Use this repository for future updates. The skill remains `/cleanup` and the CLI remains `agent_cleanup.py`. Use the same installer destination, review any local changes and run a fresh scan. The two installations share the same skill name and state directory.
 
-**Current recovery limits.** Ordinary cleanup can permanently delete files. Only the separate archive command verifies copies of eligible generated runs before removal. Quarantine, automatic worktree restoration and interactive review are [planned features](docs/superpowers/plans/2026-12-14-recoverable-cleanup.md).
+**Agent Custodian 1.0 is in development.** The first stable release will be `1.0.0` after the [release checks](docs/superpowers/plans/2026-12-14-recoverable-cleanup.md). Development builds use `1.0.0.dev0`. The earlier 2.x numbers belong to the original project.
+
+**Ordinary apply can permanently delete files.** Use [quarantine and restore](#quarantine-and-restore) for supported local files and clean linked Git worktrees. [Interactive review](#review-in-a-terminal) previews specific IDs before confirmation.
 
 - **Review one agent at a time.** Use `scan --agent copilot --all` to include protected VS Code worktrees. Repeat `--agent` to combine clients. Omit it for a general cleanup scan.
 - **Free space after a merge.** Run `scan` to review worktrees, branches and caches, then `apply` to remove selected items.
@@ -59,6 +63,8 @@ Choose the setup for your operating system. **Windows is optional.** macOS and L
 | [Native Windows](#native-windows-experimental) (experimental) | Tested with CPython 3.13 and Git for Windows | `python` |
 
 The optional [GitHub CLI](https://cli.github.com) lets cleanup check pull request status. Without it, cleanup uses local Git history and content comparisons.
+
+**WSL performance tip.** Use Windows Python and Git for repositories on `C:\`. For Linux Git, keep the checkout and test fixtures in the Linux filesystem, such as `~/src`. Scanning a checkout under `/mnt/c` can trigger a warning about I/O-intensive operations. See [Microsoft’s WSL filesystem guidance](https://learn.microsoft.com/en-us/windows/wsl/filesystems).
 
 Clone the repository for the [standalone CLI](#without-an-agent) or the built-in skill installer.
 
@@ -105,6 +111,18 @@ python $scriptPath apply --plan $plan --recommended --dry-run
 ```
 
 Close editors and stop builds before applying. Exclusive access probes cannot detect unsaved buffers or prevent later writes. Missing worktrees, junctions and inaccessible targets are retained. Use semicolons between protection paths. The Windows Recycle Bin is outside the scan.
+
+For [reversible cleanup](#quarantine-and-restore), preview an individual file or worktree with the commands below. The final command prepares a separate [purge preview](#retention-and-holds). These previews leave the originals and recovery copies in place.
+
+```powershell
+$scriptPath = ".\skills\cleanup\scripts\agent_cleanup.py"
+python $scriptPath scan --root "$HOME\Code" --only "git,archives,artifacts" --quarantine --all
+$plan = Read-Host "Plan ID from this quarantine scan"
+$item = Read-Host "One reviewed item number"
+python $scriptPath apply --plan $plan --quarantine --dry-run $item
+python $scriptPath history --json
+python $scriptPath purge --expired
+```
 
 For `archive`, use a dedicated private folder on an existing mapped SMB drive or UNC share. Check its identity and inherited access permissions before using `--move`. Use only disposable generated files. Tar does not preserve Windows ACLs or alternate data streams. The optional Windows integration test uses `AGENT_CLEANUP_TEST_SHARE` to create and remove a unique fixture folder.
 
@@ -154,7 +172,9 @@ In your agent, type `/cleanup`, or ask something like *"my disk is full, clean u
 
 ### Without an agent
 
-Run these commands from the cloned repository on macOS, Linux or WSL. For PowerShell, see [Native Windows](#native-windows-experimental). Each scan prints a plan ID (`plan_id` in JSON). Every apply requires that ID, including a dry run. Plans expire after 24 hours. Rescan after an upgrade or a change of operating system.
+Run these commands from the cloned repository on macOS, Linux or WSL. For PowerShell, see [Native Windows](#native-windows-experimental). Each scan prints a plan ID (`plan_id` in JSON). Every apply requires that ID, including a dry run. Plans expire after 24 hours. Agent Custodian checks the product, format, release, platform and local installation ID. Rescan after an upgrade. Older clients cannot use new plan IDs.
+
+Keep the state directory private and local to one computer. The first scan writes a random ID to `host-id` there. Clients sharing that directory share the same ID. Copying the entire directory also copies the identity. Plan hashes detect changes and do not authenticate the person who created the plan. Only apply a plan you generated and reviewed locally.
 
 ```sh
 S=skills/cleanup/scripts/agent_cleanup.py
@@ -173,12 +193,265 @@ To remove only the items you reviewed, replace `--recommended --dry-run` with th
 | `--keep-days` | 30 | Agent logs newer than this are kept |
 | `--recent-hours` | 24 | Merged worktrees with any file outside disposable folders like `node_modules` edited this recently are KEEP-ACTIVE, since an agent may still be working in them |
 | `--min-size` | 20M | Hide storage items smaller than this |
-| `--fetch` | off | `git fetch --prune` each repo first, so merge checks see the latest base branch |
+| `--fetch` | off | `git fetch --prune` each repo first. A failure or timeout emits an incomplete-scan warning on stderr and a SKIP row in the plan. Git and artifact scans continue for successful repositories |
 | `--remote` | off | Also offer deleting merged branches on `origin` |
 | `--base` | per repo | Base branch (default: `origin/HEAD`, then `main`/`master`) |
 | `--agent-root DIR` | | Another folder where an agent keeps worktrees (also `AGENT_CLEANUP_WORKTREE_ROOTS`) |
 | `--agent NAME` | unrestricted | Repeat for codex, copilot, claude, cursor, conductor, vibe-kanban, gemini or opencode. Use `all` for all eight. |
 | `--json` | | Print the plan as JSON |
+
+### Review in a terminal
+
+Run `python3 "$S" review --plan "$PLAN"` or `python $scriptPath review --plan $plan` in PowerShell. The scan determines the action. Start with `scan --quarantine` for verified recovery copies. **An ordinary scan offers permanent deletion.**
+
+Nothing starts selected. The picker groups rows by project, agent and kind. It lists protected items separately with their reasons.
+
+- Use `filter TEXT` to narrow the list and `filter` to clear it. Use `sort size` for largest first and `sort group` to return to groups.
+- Type `diagnose` for a separate read-only report on the scan's absolute roots and repositories. For relative roots, run `diagnose --root DIR` separately. Diagnostic rows have no cleanup IDs.
+- Enter visible IDs together, such as `12 3`. Sorting and filtering preserve original IDs. Duplicate IDs count once. Check the exact targets and dry run. Logical size can exceed actual savings. A local quarantine can use additional space.
+- Press Enter to cancel. To proceed, type exactly `QUARANTINE` or `DELETE` as prompted. Review rechecks the plan and targets before acting. It never enables force or remote deletion.
+
+Review requires a terminal for both input and output. Use `scan --json` and `apply --dry-run` for scripts.
+
+### Inspect storage
+
+Use `diagnose` for an inventory without an apply plan. Choose one or more directories explicitly. Use `python` on Windows.
+
+```sh
+S=skills/cleanup/scripts/agent_cleanup.py
+python3 "$S" diagnose --root "$HOME/code" --root "$HOME/.codex" --min-size 100M
+python3 "$S" diagnose --root "$HOME/code" --agent codex --agent claude --json
+```
+
+Rows separate worktrees, build outputs, dependencies, client storage and database files, including SQLite write-ahead logs and sidecars. Directories under `agent-runs/<effort>/<run>` have their own protected rows. Only the archive command checks transfer eligibility.
+
+The report uses file metadata for database sizes. It checks selected VS Code session metadata for ownership without reading conversations. Busy or inaccessible session databases can make the protection check incomplete. An incomplete size is a lower bound. A stale dependency label indicates age alone.
+
+The JSON field `logical_bytes` sums visible file sizes after filtering. Nested groups and overlapping roots count once. Git internals, linked children and the cleanup state directory are excluded. Codex checkpoint refs under `refs/codex/turn-diffs/checkpoints/` may share objects, so their reclaimable bytes are unknown. Partial clones can omit commit dates to avoid downloading objects. No row supplies an apply ID. Use a fresh `scan` to assess removal.
+
+### Manual JSON reports
+
+```sh
+python3 -B "$S" report --json
+python3 -B "$S" report --root "$HOME/projects" --output "$HOME/private-reports/week-01.json"
+```
+
+Without roots you get local recovery reminders only. Repeat `--root` to measure directories and `--agent` to filter diagnostics as in `diagnose`. Recovery counts always cover the local history. The summary omits names, paths, conversation text and archive contents. Keep roots separate from archives. Use `diagnose` directly for item paths.
+
+- `logical_bytes` includes `protected_bytes`. Checkpoint counts imply no space savings. Treat all totals as partial when `incomplete` is true, even on exit code zero.
+- `holds` and `expired_candidates` use local metadata and effective retention dates. Review with `history` and `purge --expired` before deciding anything. No payload verification or purge runs during reporting. `failed_restores` counts unresolved needs-review records with a restore destination. Failures that left no such record are invisible.
+- Optional repeated `--share DIR` checks an already mounted archive folder using volume metadata only. `offline_shares` includes missing, inaccessible and unverified mounts. Zero `shares_checked` means unknown availability. A reachable volume does not establish NAS identity. No share is inferred from history.
+- Use a new filename in an existing private local directory supporting hard links. Publication is atomic and refuses existing names. Files use mode 0600 on Unix. On Windows use a user-only NTFS directory and verify inherited permissions. Review and remove old reports manually.
+
+#### Optional weekly examples
+
+Nothing enrolls automatically. Only enroll manually after testing the command with disposable paths. Run as yourself without elevated privileges. Keep output outside scanned roots and synced folders. Substitute absolute paths for Python, the installed script, a local root and a private report directory.
+
+**Windows Task Scheduler.** In Create Basic Task choose “Custodian weekly”, weekly Monday at 09:00, only when logged on. Choose Start a program with `powershell.exe` and these arguments. Remove it by disabling and deleting that task in Task Scheduler Library.
+
+```powershell
+-NoProfile -Command "& 'C:\Python313\python.exe' -B 'C:\Tools\agent_cleanup.py' report --root 'C:\Projects' --output ('C:\PrivateReports\' + (Get-Date -Format yyyyMMdd-HHmmss) + '.json')"
+```
+
+**macOS and Linux.** Save this example as a private user-owned script named `weekly.sh`. Test with `/bin/sh /absolute/path/weekly.sh`. Adjust the paths before use.
+
+```sh
+exec /absolute/path/python3 -B /absolute/path/agent_cleanup.py report \
+  --root "$HOME/projects" --output "$HOME/private-reports/$(date +%Y%m%d-%H%M%S).json"
+```
+
+On macOS save the following as `~/Library/LaunchAgents/local.custodian.weekly.plist`. Manually load with `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.custodian.weekly.plist"`. To remove, run `launchctl bootout "gui/$(id -u)/local.custodian.weekly"` and delete the plist and script.
+
+```xml
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.custodian.weekly</string>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>/absolute/path/weekly.sh</string></array>
+  <key>StartCalendarInterval</key><dict>
+    <key>Weekday</key><integer>1</integer>
+    <key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer>
+  </dict>
+</dict></plist>
+```
+
+On Linux save these two files under `~/.config/systemd/user/`. Run `systemctl --user daemon-reload` then manually enroll with `systemctl --user enable --now custodian.timer`. Remove with `systemctl --user disable --now custodian.timer`, delete both files and the script, then repeat the daemon reload.
+
+```ini
+# custodian.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /absolute/path/weekly.sh
+```
+
+```ini
+# custodian.timer
+[Timer]
+OnCalendar=Mon *-*-* 09:00:00
+[Install]
+WantedBy=timers.target
+```
+
+### Quarantine and restore
+
+Use a private local state directory with space for a second copy. Stop writers first. On macOS, Linux and WSL install `lsof` for open-file checks. Windows uses native file and stream checks. Set `ROOT` to the project directory you want to inspect.
+
+```bash
+S=skills/cleanup/scripts/agent_cleanup.py
+python3 "$S" scan --root "$ROOT" --only archives,artifacts --quarantine
+```
+
+Use the printed plan ID and substitute your reviewed item numbers for `3 5`. The second command removes originals after verification.
+
+```bash
+python3 "$S" apply --plan "$PLAN" --quarantine --dry-run 3 5
+python3 "$S" apply --plan "$PLAN" --quarantine 3 5
+python3 "$S" history --json
+```
+
+Quarantine supports ordinary archives, backups, build outputs, regenerable folders and clean linked Git worktrees. `scan --quarantine` hashes regenerable files and worktree contents, including ignored outputs, and binds the plan to reversible cleanup. A normal scan suffices for the first three kinds. Use explicit IDs. Branch deletion, caches, logs and trash need separate review. A mixed unsupported selection stops before any removal. Busy files, links, nested repositories, recognized sensitive files, named streams and unsupported permissions or extended metadata can block a transfer. Keep independent backups of unique work.
+
+Each path gets a recovery ID. Quarantine verifies SHA-256 hashes, rechecks the source and keeps the copy under `$XDG_STATE_HOME/agent-cleanup/recovery` (default `~/.local/state/agent-cleanup/recovery`). A move on the same disk can free zero bytes or use additional space. Measured disk changes can include unrelated activity. [Retention and holds](#retention-and-holds) control when file copies become eligible for manual purge.
+
+Set `RECORD` to a recovery ID. The first command previews restoration to the original location. The second restores to a different, unused absolute path. Omit `--to` to restore at the original location. Existing files and directories are never overwritten or merged. The parent must exist. Windows requires compatible inherited permissions.
+
+```bash
+python3 "$S" restore "$RECORD"
+python3 "$S" restore "$RECORD" --to "$NEW_PATH" --apply
+```
+
+Restore keeps the recovery copy. If an operation stops, inspect `history --json` and `history --claims`. For `needs-review`, check both the original and recovery folder. Preview into an unused location to verify that the payload is complete. Leave partial output intact until you reconcile the copies. A failed restore can leave a partially written destination.
+
+#### Recover a Git worktree
+
+Use a trusted repository. Close editors and stop builds. Run the scan below and review the worktree ID. Set `PLAN` and `ITEM` from that scan, then preview and apply. Set `RECORD` from the result or `history --kind worktree`.
+
+```sh
+python3 "$S" scan --repo "$REPO" --only git --quarantine --all
+python3 "$S" apply --plan "$PLAN" --quarantine --dry-run "$ITEM"
+python3 "$S" apply --plan "$PLAN" --quarantine "$ITEM"
+python3 "$S" restore "$RECORD"
+python3 "$S" restore "$RECORD" --apply
+```
+
+Quarantine pins the exact commit under `refs/agent-cleanup/recovery/RECORD` in the original repository. It verifies the files, including safe ignored outputs, before asking Git to remove the checkout. It keeps the branch. Main checkouts, dirty, locked or busy worktrees, uncertain ownership, active sessions, submodules, private worktree refs and unsupported layouts are excluded. Keep both the original repository and local recovery data. Keep writers stopped throughout removal. Another process can still write between the final check and Git removing the directory.
+
+Restore asks Git to register the worktree again, rebuilds the index and verifies the recovered files and HEAD. A detached checkout returns detached. If the original branch moved, disappeared or is checked out elsewhere, use a different, unused absolute path for detached recovery. Existing branches and other checkouts stay unchanged.
+
+```sh
+python3 "$S" restore "$RECORD" --detached --to "$NEW_PATH"
+python3 "$S" restore "$RECORD" --detached --to "$NEW_PATH" --apply
+```
+
+If restore stops, inspect `git worktree list` and the recorded `destination` in `history --json` before retrying. A partial checkout can still own the branch. Keep the recovery ref and payload while you reconcile it.
+
+### Retention and holds
+
+**Purge is always manual.** Local file copies become eligible for review 30 days after quarantine by default. Restoring a file keeps the copy, its deadline and any hold. For a different policy, create `retention.json` beside `host-id` in your private local state directory. For example, keep backups for 90 days and other file copies for 30 days.
+
+```json
+{"days": 30, "by_kind": {"backup": 90}}
+```
+
+Use positive whole days. Supported overrides are `archive`, `backup`, `artifacts` and `build-output`. Each new copy records its minimum retention period. A longer current policy extends protection while in effect. Reducing or removing that policy cannot move the deadline earlier than the original minimum. Invalid settings block new file quarantines and purges. Use a hold for indefinite protection.
+
+```bash
+python3 "$S" history --json
+python3 "$S" hold "$RECORD"
+```
+
+Use `unhold "$RECORD"` only to release an intentional hold. This changes eligibility and invalidates old approvals. To preview eligible copies, run the following command.
+
+```bash
+python3 "$S" purge --expired
+```
+
+Review each original path, size and recovery ID. `--json` also lists skipped record IDs. **Purge permanently removes the selected recovery copies**, including the last copy if you have never restored it. It keeps the manifest. Git worktrees, recovery refs and NAS archives are excluded. Do not proceed if you need any selected copy.
+
+Only after review, set `PURGE_PLAN` to the purge preview ID and replace `2 4` with the numbered items from that preview.
+
+```bash
+python3 "$S" purge --plan "$PURGE_PLAN" 2 4 --apply
+```
+
+The plan is local and valid for up to 24 hours. Purge checks the whole selection before removal and each item again before acting. Changes, holds, open files and unverified copies block removal. A failure after removal starts can leave a partial batch. Inspect `history --json` and records marked `needs-review` before retrying.
+
+### Search cleanup history
+
+```sh
+S=skills/cleanup/scripts/agent_cleanup.py
+python3 "$S" history --query my-project --kind worktree
+python3 "$S" history --agent copilot --since 2026-01-01 --until 2026-01-31 --json
+python3 "$S" history --id RECORD_ID
+python3 "$S" history --claims
+```
+
+History reads local action summaries and versioned recovery manifests. It shows applied and unsuccessful attempts, including older logs. A history entry alone cannot restore a deleted file. Filters use inclusive calendar dates as recorded. Agent filtering only finds labeled rows. Damaged records appear as `unavailable` in unfiltered results.
+
+During apply, a claim reserves the target against another client using the same local state. Parent and child paths conflict. An interrupted process can leave a claim behind. Inspect `history --claims`, check for active clients and reconcile the filesystem with the log before retiring an abandoned claim. Claims never expire automatically. Keep history private because paths can reveal project names.
+
+## Opt-in inventory reports
+
+Use a dedicated, trusted private directory. Keep the configuration on each computer in
+`$XDG_STATE_HOME/agent-cleanup/inventory.json` (default `~/.local/state/agent-cleanup/inventory.json`).
+For reports only, map a project alias to run aliases and canonical absolute local directories.
+
+```json
+{"studio":{"runs":{"batch":"/example/agent-runs/build/001"}}}
+```
+
+```sh
+python3 skills/cleanup/scripts/agent_cleanup.py inventory export --project studio
+python3 skills/cleanup/scripts/agent_cleanup.py inventory list --from DIR
+```
+
+Choose non-sensitive aliases of up to 32 lowercase ASCII letters, digits or underscores, starting
+with a letter. Use only private local run directories. Export prints one JSON report on stdout
+and a warning on stderr. It may initialize a random local installation ID. The old `--to`
+option is rejected before destination access. No automatic publication, refresh or withdrawal
+occurs. Keep any saved output private. Installation IDs can link reports over time.
+
+To compare observations, supply a private local directory containing copies named
+`PROJECT-HOST.json` using the exact project and host from each report. Listing reads only
+the supplied reports. It accepts original schema 1 and schema 1 with the exact advisory
+fields. Strict older readers will reject the new fields. List output is now an object with
+a `reports` array and the same warning fields, including when the directory is empty.
+Malformed, mismatched, future or older-than-15-minute reports fail validation.
+
+**Advisory only.** Reports may be stale or incomplete. They cannot prove freshness,
+absence or ownership and cannot authorize any action. Even identical reports are unsigned.
+Both commands emit `advisory: true`, `authorizes_changes: false` and a `warning`.
+Each report includes Unix time, aliases, regular file counts, logical bytes including
+markers and holds. Ineligible or busy runs report a hold and zero totals.
+
+### Shared runs
+
+Keep an empty `.shared` marker on every shared copy before marking it ready.
+Shared moves are disabled. Legacy policy fields beyond `runs` keep the configured
+runs blocked even if a marker disappears. Preserve those protections. Ordinary unmarked
+local runs remain eligible for the normal local checks. A shared marker or configured
+shared run also blocks moves and restores beneath it. Use distinct run names.
+The guard compares names case-insensitively and treats equivalent Unicode spellings
+as equal. It refuses the same shared name even under another parent. Use canonical
+local paths without links, trailing dots or spaces in any component.
+
+A different name can still be a link to a protected run. For legacy shared policies,
+the guard checks the final entry without following links. It accepts only entries
+directly beside the local source or restore target, or beside the state directory
+when its parent is on one of those paths. It refuses links, Windows reparse points,
+ambiguous identities and locations outside these checked directories. This may
+block unrelated operations when a shared policy points elsewhere. The guard never
+searches other directories to resolve an alias or consults the policy's archive
+destination. These checks cannot prevent changes racing a filesystem operation.
+
+On Windows a missing shared name can become an 8.3 alias when a restore creates a
+directory. Preview and apply both refuse ambiguous names before writing. When the
+missing name is beside a component of the restore path, that component must start
+with a different ASCII letter, ignoring case. Both names must otherwise contain only
+ASCII letters or digits, with a tilde also allowed in the policy name. This conservative
+rule can block unrelated names. The guard does not predict a numeric suffix or create
+a directory to discover its alias. On POSIX the guard refuses the operation if either
+the directory-only or no-follow open flag is unavailable.
+
+Never clear a hold or abandoned claim based on a report or elapsed time.
 
 ## Archive generated agent runs
 
@@ -218,7 +491,7 @@ Keep private paths and expected NAS identity in local configuration. Verify the 
 python3 "$S" archive --runs "$RUNS" --destination "$DEST" --days 7 --keep 2 --move
 ```
 
-The move checks for open files and changes, creates a dated folder per run, reads back `run.tar.gz` and compares its SHA-256 with the local package. It records the original path, archive path and digest in `receipt.json`. Before local removal it rechecks the transferred package, source, protected paths, retention rules and receipt against the original digest. Keep writers stopped and the destination private throughout the move. These checks cannot lock out concurrent changes.
+The move checks for open files and changes, creates a dated folder per run and verifies `run.tar.gz` by SHA-256 on readback. Its `receipt.json` contains the run name, relative names, sizes, modes and checksums. Keep the share private. The original path stays in a local recovery record with the package digest and mount identity. Before local removal the command reads back this record and rechecks the source, remote files, protected paths, open files and retention rules. Keep writers stopped throughout the move. These checks cannot lock out concurrent changes.
 
 | Result | Meaning |
 |---|---|
@@ -231,18 +504,25 @@ If a transfer stops, inspect the last reported path. Treat folders without a ver
 
 ### Restore a run
 
-In the dated archive folder, check the original path in `receipt.json`. For a trusted archive, run this block to verify the checksum, list the contents and extract into a new directory. Review the restored files before copying them back.
+Find the local ID with `history`. Mount the same share, choose a new absolute path under a private local folder and preview before applying. Allow temporary space for the compressed package as well as the restored files.
 
 ```sh
-(
-  set -e
-  expected=$(python3 -c 'import json; print(json.load(open("receipt.json"))["sha256"])')
-  printf '%s  run.tar.gz\n' "$expected" | shasum -a 256 -c -
-  tar -tzf run.tar.gz
-  restore_dir=$(mktemp -d)
-  tar -xzf run.tar.gz -C "$restore_dir"
-  printf 'Restored to %s\n' "$restore_dir"
-)
+python3 "$S" history --kind run
+python3 "$S" verify RECORD
+python3 "$S" restore RECORD --to "$HOME/recovered-run"
+python3 "$S" restore RECORD --to "$HOME/recovered-run" --apply
+```
+
+Verification checks the mount, receipt, compressed digest and each file. Restore accepts one marked run with up to 200,000 regular files and directories, 64 GiB expanded and a 64 MiB receipt. Links, special files, unsafe names and case collisions stop recovery. The new directory holds the run's contents directly. On Unix only the owner gets access and files retain the owner execute bit. Other permissions and timestamps can change. The remote package stays in place. If interrupted, inspect `needs-review` entries and any partial output before retrying into a new path.
+
+Run restoration requires the original installation's local archive record. Cross-host,
+shared and previously imported runs cannot be restored, including after a retry.
+If local history is missing, `history --import-receipt` can still preview one receipt.
+An independently saved SHA-256 can check integrity. It cannot establish local origin.
+Receipt indexing with `--apply` is disabled. Legacy receipt paths are ignored.
+
+```sh
+python3 "$S" history --import-receipt "$RECEIPT" --sha256 "$TRUSTED_SHA256"
 ```
 
 ## What it finds
@@ -296,9 +576,9 @@ The built-in Vibe Kanban location is a shared Linux path. Cleanup only discovers
 - **Deletion takes a pick.** `apply --recommended` takes REMOVE items only. NEEDS-DECISION items need their id. KEEP-ACTIVE and SKIP items are refused even by id. Remote branches need `--remote` on both scan and apply.
 - **Re-checked before acting.** Each selected item gets a fresh check before execution. The scanner hashes changed Git files, unique ignored content, release outputs, old archives, backups, selected logs and trash contents. A large trash folder can take time to read. Use `--only` to narrow the scan. Incomplete inventories cannot authorize removal. Artifact sizes are estimates based on file lengths. Regenerable directories receive age and ownership checks.
 - **git does the removal.** `git worktree remove` without `--force`, so git itself refuses a worktree that has changes. `--force` exists for when you've decided to throw those changes away.
-- **Nothing unmerged is orphaned.** A branch with unmerged work is kept when its worktree goes. A detached worktree's commits, and a deleted branch's commits that no remote has, are saved under `refs/agent-cleanup/` first. A remote branch is deleted with a lease, so the push fails if anyone pushed to it after the scan.
+- **Nothing unmerged is orphaned.** A branch with unmerged work is kept when its worktree goes. A detached worktree's commits, and a deleted branch's commits that no remote has, are saved under `refs/agent-cleanup/` first. An existing rescue ref can be reused only for the same full commit ID. A conflicting pin stops removal. A remote branch is deleted with a lease, so the push fails if anyone pushed to it after the scan.
 - **Unknown means hands off.** If running processes can't be listed, every worktree counts as in use. If `git status` fails, the worktree is skipped.
-- **Logged.** Each cleanup action is appended to `~/.local/state/agent-cleanup/history.jsonl`.
+- **Logged.** Ordinary apply opens `history.jsonl` in local state before changing files. It requires a regular file with a single link. On POSIX it must belong to the current user with no group or other access. For older logs, verify ownership and contents before restricting permissions to 0600. On Windows use a private NTFS state directory. The log must inherit permissions without explicit rules or named streams. Dry runs leave the log alone. If recording an outcome fails, apply stops with a nonzero status. Check the printed outcome and actual files before retrying because completed changes remain in effect. Quarantine and restore use per-path recovery manifests.
 
 Use `apply --plan PLAN_ID --dry-run` with the same flags and IDs to preview cleanup commands. A preview cannot guarantee that a later operation will succeed.
 
@@ -326,7 +606,7 @@ No. Build artifacts are only offered in projects where no file was touched for `
 
 ### Can I use it without an AI agent?
 
-Yes. Keep `agent_cleanup.py` and `run_archive.py` together in the scripts directory. The CLI uses Python 3.9+ and Git. Archive moves also require `lsof` outside native Windows. See [Without an agent](#without-an-agent).
+Yes. Keep the entire `skills/cleanup/scripts` directory together. The CLI uses Python 3.9+ and Git. Archive moves also require `lsof` outside native Windows. See [Without an agent](#without-an-agent).
 
 ### Does it delete branches on GitHub?
 

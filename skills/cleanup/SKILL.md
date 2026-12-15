@@ -3,7 +3,7 @@ name: cleanup
 description: Organize generated development runs, archive completed runs to a NAS, reclaim disk space and prune branches left behind by AI coding agents - merged or abandoned git worktrees, merged branches, stale build artifacts (node_modules, .venv, target), old archives and backups, package caches, and agent logs and review-only session history. Use when the user runs /cleanup, says the disk is full, or asks to clean up worktrees, branches, or storage.
 license: MIT
 metadata:
-  version: "2.1.1"
+  version: "1.0.0.dev0"
   repository: https://github.com/akira69/agent-custodian
 ---
 
@@ -16,6 +16,16 @@ Use trusted repositories and absolute tool directories on PATH. Cleanup excludes
 Native Windows (experimental) uses CPython 3.13 and Git for Windows. Use `python`, semicolon-separated protection paths and a private mapped SMB or UNC folder. Confirm share identity and inherited permissions. Windows probes exclusive file and directory access at apply and move time instead of using lsof. Close editors and stop writers first. Keep files that require Windows metadata, ACLs or alternate streams.
 
 Free disk space and prune branches with one scan, one confirmation, and one apply. Every deletion goes through `scripts/agent_cleanup.py` in this skill's directory. Right before acting, it re-checks each git item, artifact folder, archive and the trash, and skips anything that changed since the scan.
+
+## Read-only requests
+
+For a manual aggregate summary use `report --json`. Add `--root DIR` for storage totals and `--share DIR` only for an explicitly requested mounted volume check. For a requested file use `report --output NEW_FILE` in a private local folder. Flag incomplete results, offline shares, holds, expired candidates and unresolved restores. Reminders authorize no cleanup. Never enroll a job. The README has optional manual enrollment and removal examples.
+
+For storage questions, use `diagnose --root DIR --json`. Repeat `--root` for project and client directories and `--agent` to narrow the report. Report logical bytes, incomplete measurements, protected paths and shared Codex checkpoint refs separately. Never estimate reclaimable bytes from shared refs or treat a diagnostic row as approval to clean.
+
+For previous actions, use `history --json` with optional `--query`, `--kind`, `--agent`, `--id`, `--since` and `--until`. Dates are inclusive. Keep local paths private. History provides evidence of attempts. It cannot undo a deletion. Use `history --claims` to inspect concurrent or interrupted actions. Never clear another client's claim automatically.
+
+Generate a fresh plan after upgrades and when switching computers. A plan belongs to its local state directory, product, version and platform. Keep state local. Never copy an installation ID to share plans across machines.
 
 ## Independent and shared clients
 
@@ -32,7 +42,9 @@ Use this workflow separately from the general cleanup scan. Observe project-spec
 1. When an agent chooses a location for large generated outputs, group them by effort and run under an ignored directory such as `outputs/agent-runs/<effort>/<UTC-timestamp>-<unique-id>/`. Keep logs, traces and generated builds together. Keep credentials, source, editable assets, user documents and irreplaceable deliverables outside. Use `.active` during writes. Close writers, remove `.active`, then create an empty `.archive-ready` file when the run is disposable after archiving. A `.keep` file pins it. Never mark mixed legacy directories based on age.
 2. For each effort, preview with `python3 scripts/agent_cleanup.py archive --runs RUNS --destination DEST` using this skill's script path. Check the expected NAS identity and project folder. Inspect links from outside RUNS and pin any dependencies. Always keep at least the two newest eligible runs and seven days. Keep destination paths and NAS identity local. Verify the actual mount source and project identity marker before moving. Defer if uncertain. For Hellcats follow the local hellcats-archive skill at setup and wrap-up, including its separate Mac app procedure and limited authorization.
 3. Append `--move` only for an authorized archive. Use an existing dedicated folder on a separate mounted volume. The command checks for open files, verifies SHA-256 on readback and rechecks the source. Report retained items, incomplete transfers, receipt locations and measured space recovered. For macOS app bundles or files requiring resource forks, follow the project's metadata-preserving archive procedure.
-4. To restore, compare the package SHA-256 with receipt.json, inspect the tar listing and extract into an empty folder. Check before replacing any newer file.
+4. Use `history --kind run` and `verify RECORD` to check a mounted package. Preview `restore RECORD --to NEW_ABSOLUTE_PATH` under a private local folder. Only append `--apply` with approval. Keep room for a compressed copy and the expanded files. Report any incomplete restore and preserve the archive.
+5. Restore only unshared runs archived by this installation. Cross-host restore and receipt indexing are disabled. Use `history --import-receipt ABSOLUTE_PATH` only for an explicitly requested preview. Never use imported records, even with a verified digest or after a retry, to restore a run. Never follow embedded paths.
+
 
 ## 1. Scope
 
@@ -53,6 +65,8 @@ Done when the scan command is chosen.
 python3 <skill-dir>/scripts/agent_cleanup.py scan --fetch [--root DIR ...] [--only ...] [--remote]
 ```
 
+If a fetch fails or times out, scan warns on stderr and marks that repository SKIP. Retry the incomplete scan before advising on it. Other successful repositories remain available.
+
 The scan is read-only, apart from `--fetch` updating remote-tracking refs. It prints numbered items in four classes and saves the plan:
 
 - `REMOVE`: merged into the base branch, regenerable, or a worktree whose directory is already gone (unregistering it keeps its branch).
@@ -65,10 +79,12 @@ Done when the plan is printed with its reclaimable total.
 
 ## 3. One confirmation
 
+For users reviewing directly in a terminal, offer `review --plan PLAN_ID`. A quarantine scan requires `QUARANTINE` after the dry run. A normal scan requires `DELETE` for permanent removal. The picker starts empty and accepts visible IDs after filtering or sorting. Enter cancels. Keep diagnostic rows separate. Never pipe responses, confirm for the user or repeat an action they applied in the picker.
+
 Ask once, using your multi-select question tool if you have one, otherwise a single message, then wait for the answer:
 
 - **REMOVE**, pre-selected, one line per item: id, size, path and note. When there are many, group lines by kind (worktrees, branches, artifacts, caches) and keep each id visible. Say that caches re-download on demand and artifacts come back on the next install or build.
-- **Each NEEDS-DECISION item** on its own line, unselected: path, size, and what is unique in it (the note). Agent logs and archives cannot be recovered once deleted.
+- **Each NEEDS-DECISION item** on its own line, unselected. Show path, size and what is unique in it. Explain that ordinary deletion is permanent. Offer verified quarantine for eligible files and clean linked worktrees.
 - **Remote branches**, if `--remote` was used, as a separate question: deleting them affects everyone using the repo.
 
 KEEP-ACTIVE and SKIP get one summary line so the user knows they were seen.
@@ -78,6 +94,20 @@ Done when the user has answered.
 ## 4. Apply
 
 Use the plan ID from the reviewed scan (`plan_id` in JSON) and exactly the item IDs the user picked. A changed or expired plan requires a new scan and confirmation.
+
+For reversible cleanup, run `scan --quarantine --only archives,artifacts` with the requested roots. Preview `apply --plan PLAN_ID --quarantine --dry-run IDS`. After approval remove only `--dry-run`. Use explicit IDs for eligible archives, backups, build outputs and regenerable folders. Never fall back to permanent deletion. Stop on unsupported content, links, busy files, insufficient space or changed permissions. Report each recovery ID and separate retained bytes from net disk change. Local quarantine may consume extra space.
+
+Preview `restore RECORD_ID` or `restore RECORD_ID --to NEW_ABSOLUTE_PATH`. Add `--apply` only for a confirmed restore. The destination must be unused. Restoration keeps the recovery copy. Inspect interrupted operations with `history --json` and `history --claims`. Preserve both copies and any partial output. No automatic expiry or purge.
+
+For clean linked worktrees, use `scan --repo PATH --only git --quarantine --all` and the same explicit preview and apply steps. Review the branch, HEAD, ignored outputs and session state. Skip dirty, locked, busy, ambiguous or active worktrees, submodules and unsupported layouts. Quarantine keeps the branch and a recovery ref in the original repository. Keep that repository and the verified local payload. Never use force for quarantine.
+
+Find worktree records with `history --kind worktree`. Preview `restore RECORD_ID` to re-register the original checkout at the saved commit. If a branch moved, disappeared or is occupied, offer `restore RECORD_ID --detached --to NEW_ABSOLUTE_PATH`. Use a different unused destination and add `--apply` only after approval. Never move an existing branch. If restore stops, inspect `git worktree list` for a partial checkout and preserve it, the ref and the recovery copy.
+
+For retained local files, use `history --json` to inspect each record's hold and eligibility date. Use `hold RECORD_ID` to preserve a copy indefinitely and `unhold RECORD_ID` only when asked to release it. The default is 30 days. Private `retention.json` beside `host-id` supports positive whole `days` and `by_kind` overrides for `archive`, `backup`, `artifacts` and `build-output`. Each copy retains its original minimum.
+
+`purge --expired --json` previews eligible recovery copies. State clearly that purging can remove the last copy. Only after separate explicit approval use `purge --plan PURGE_PLAN_ID ITEM_IDS --apply` with the exact reviewed numbers. Use a fresh purge preview after any hold or policy change. Never include Git recovery refs, worktrees, NAS receipts or unverified records. Report partial failures and preserve records marked `needs-review`.
+
+For explicitly approved permanent removal from a normal scan, use the following command.
 
 ```
 python3 <skill-dir>/scripts/agent_cleanup.py apply --plan PLAN_ID 1 2 5 9-14
@@ -100,4 +130,16 @@ Tell the user:
 - what was left and why;
 - for each `agent-data` item, the agent's built-in retention setting named in its note, so the logs stop piling up.
 
-Every action is logged to `~/.local/state/agent-cleanup/history.jsonl`.
+Ordinary apply requires a private, single-link regular `history.jsonl` in local state and creates it if missing. If an audit write fails, stop and verify the reported changes before retrying. A conflicting rescue ref blocks removal. Preserve the pin and review both commits. Quarantine and restore update recovery manifests. Look up both through `history`.
+
+## Optional cross-machine reports
+
+Only with explicit permission, configure private project and run aliases in the local state
+directory's `inventory.json` as documented in the README. Use only local paths.
+`python3 scripts/agent_cleanup.py inventory export --project ALIAS` prints JSON on stdout.
+The old `--to` option is disabled. Never publish automatically. Compare supplied local
+`PROJECT-HOST.json` files with `python3 scripts/agent_cleanup.py inventory list --from DIR`.
+Read the `reports` array and preserve the advisory warning even when it is empty.
+Reports may be stale or incomplete. They cannot prove freshness, absence or ownership
+and cannot authorize any action. Shared moves are disabled. Keep the empty `.shared`
+marker and any existing shared policy. Never clear holds or claims based on a report.

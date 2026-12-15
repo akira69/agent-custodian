@@ -9,7 +9,10 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 import uuid
+import zlib
+from contextlib import nullcontext
 from pathlib import Path
 
 TOOLS = {"git", "gh", "du", "lsof", "docker", "npm", "pnpm", "yarn", "bun", "pip3", "uv", "go", "brew"}
@@ -135,7 +138,7 @@ def digest(path):
 
 
 def stamp(info):
-    return info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_size
+    return info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_dev, info.st_ino, info.st_mode
 
 
 def inspect_runs(root, pins=(), watch=None):
@@ -241,16 +244,130 @@ def volume(destination):
     return mount, mount.stat().st_dev, destination.stat().st_ino
 
 
-def store(run, entries, destination, identity):
+MAX_MEMBERS = 200_000
+MAX_BYTES = 64 * 1024**3
+MAX_RECEIPT = 64 * 1024**2
+PACKAGE = "run.tar.gz"
+
+
+class _Header(tarfile.TarInfo):
+    """Reject unsupported headers before tarfile allocates extension data."""
+    def _proc_gnusparse_10(self, *_):
+        # PAX 1.0 reads an unbounded extent map before yielding a member.
+        raise ValueError("Unsupported sparse file")
+
+    @classmethod
+    def frombuf(cls, *args, **kwargs):
+        item = super().frombuf(*args, **kwargs)
+        if item.type == tarfile.XHDTYPE:
+            if not 0 < item.size <= 16384:
+                raise ValueError("Invalid PAX header")
+        elif item.type not in (tarfile.DIRTYPE, tarfile.REGTYPE, tarfile.AREGTYPE):
+            raise ValueError("Unsupported tar member")
+        return item
+
+
+def _portable(part):
+    stem = part.partition(".")[0].rstrip().upper()
+    return (part and not part.endswith((" ", ".")) and part.casefold() != ".git"
+            and not any(c in '\\:*?"<>|' or ord(c) < 32 for c in part)
+            and stem not in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+            and not (len(stem) == 4 and stem[:3] in ("COM", "LPT") and stem[3] in "0123456789¹²³"))
+
+
+def _stream_file(data, member, target):
+    checksum = hashlib.sha256()
+    with data.extractfile(member) as source, target.open("xb") if target else nullcontext() as output:
+        while chunk := source.read(1024 * 1024):
+            checksum.update(chunk)
+            if output:
+                output.write(chunk)
+        if output:
+            output.flush()
+            os.fsync(output.fileno())
+    expected = checksum.hexdigest()
+    if target and (not stat.S_ISREG(target.lstat().st_mode) or digest(target) != expected):
+        raise ValueError("Restored file failed checksum verification")
+    return expected
+
+
+def read_package(path, destination=None):
+    if destination is not None:
+        raise ValueError("Restore requires a local recovery record")
+    return _read_package(path)
+
+
+def _read_package(path, destination=None):
+    """Validate and optionally replay a single run. Never delegate paths or links to tar extraction."""
+    files, seen = {}, set()
+    total = 0
+    name = None
+    try:
+        with tarfile.open(path, "r:gz", tarinfo=_Header, errors="strict") as data:
+            for member in data:
+                parts = member.name.split("/")
+                directory = member.isdir()
+                total += member.size
+                if (len(files) >= MAX_MEMBERS or total > MAX_BYTES or member.size < 0
+                        or len(parts) > 128 or not all(map(_portable, parts)) or member.sparse is not None
+                        or (member.size if directory else not member.isreg())):
+                    raise ValueError("Unsafe run member or archive limit exceeded")
+                if name is None:
+                    name = parts[0]
+                    if not directory or len(parts) != 1:
+                        raise ValueError("Missing run directory")
+                rel = "/".join(parts[1:]) or "."
+                parent = rel.rpartition("/")[0] or "."
+                canonical = unicodedata.normalize("NFC", rel).casefold()
+                if (name != parts[0] or canonical in seen or
+                        (rel != "." and files.get(parent, {}).get("sha256", False) is not None)):
+                    raise ValueError("Duplicate, misplaced or colliding run member")
+                seen.add(canonical)
+                target = destination / rel if destination else None
+                if target:
+                    check_windows_path(target.parent)
+                    if target.parent.resolve(strict=True) != target.parent:
+                        raise ValueError("Linked destination parent")
+                    if directory:
+                        target.mkdir(mode=0o700)
+                mode = stat.S_IMODE(member.mode)
+                files[rel] = {"size": member.size, "mode": mode,
+                              "sha256": None if directory else _stream_file(data, member, target)}
+                if target and not directory and os.name == "posix":
+                    target.chmod(0o600 | (mode & 0o100))
+    except (tarfile.TarError, EOFError, OverflowError, zlib.error, IndexError, RecursionError) as error:
+        raise ValueError("Unreadable run package") from error
+    if files.get(".archive-ready", {}).get("sha256") != hashlib.sha256().hexdigest():
+        raise ValueError("Missing run marker")
+    return name, files
+
+
+def receipt_for(name, files, expected):
+    return {"product": "agent-custodian", "schema": 1, "kind": "run", "name": name,
+            "archive": PACKAGE, "sha256": expected, "files": files}
+
+
+def store(run, entries, destination, identity, *, state=None):
     """Write a fresh receipt only after reading the published archive back."""
+    import inventory
+
+    if state is None:
+        from agent_cleanup import STATE_DIR as state
+    inventory.require_local(state, run, entries)
     with tempfile.TemporaryDirectory() as tmp:
-        package = Path(tmp) / "run.tar.gz"
+        package = Path(tmp) / PACKAGE
         with tarfile.open(package, "w:gz", compresslevel=3) as archive:
             for path in sorted(entries):
                 archive.add(path, arcname=path.relative_to(run.parent).as_posix(), recursive=False)
         expected = digest(package)
+        name, files = read_package(package)
+        receipt = receipt_for(name, files, expected)
+        encoded = json.dumps(receipt).encode("ascii")
+        if len(encoded) > MAX_RECEIPT:
+            raise ValueError("Run receipt too large")
         if volume(destination) != identity:
             raise ValueError("Archive volume changed")
+        inventory.require_local(state, run, entries)
         if os.name == "nt":
             # Inherit the dedicated share's ACL. Some SMB servers reject a custom 0700 ACL.
             folder = destination / (time.strftime("%Y-%m-%d-") + uuid.uuid4().hex)
@@ -264,30 +381,44 @@ def store(run, entries, destination, identity):
             os.fsync(out.fileno())
         if digest(remote) != expected:
             raise ValueError(f"Checksum mismatch at {remote}")
-        receipt = {"source": str(run), "archive": str(remote), "sha256": expected}
         manifest = folder / "receipt.json"
-        with manifest.open("x") as stream:
-            json.dump(receipt, stream, indent=2)
-        if json.loads(manifest.read_text()) != receipt:
+        with manifest.open("xb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if manifest.read_bytes() != encoded:
             raise ValueError(f"Unreadable receipt at {manifest}")
         return remote, expected
 
 
-def remove_verified(entries):
+def remove_verified(entries, *, state=None):
+    import inventory
+
+    # This primitive also removes ordinary quarantine payloads.
+    for path in entries:
+        if path.name.casefold() in {".archive-ready", ".shared"}:
+            if state is None:
+                from agent_cleanup import STATE_DIR as state
+            inventory.require_local(state, path.parent, entries)
+            break
     # A late addition must survive even if it arrives during cleanup.
     for path in sorted(entries, reverse=True):
         info = path.lstat()
-        if stat.S_ISDIR(info.st_mode):
+        current = stamp(info)
+        # Removing children changes directory timestamps and size, never its device, inode or mode.
+        if stat.S_ISDIR(info.st_mode) and entries[path][3:] == current[3:]:
             path.rmdir()
-        elif entries[path] == stamp(info):
+        elif stat.S_ISREG(info.st_mode) and entries[path] == current:
             path.unlink()
         else:
             raise ValueError(f"Source changed during cleanup at {path}")
 
 
-def command(opts, protected_paths=None):
+def command(opts, protected_paths=None, state=None, move_run=None):
     if protected_paths is None:
+        from agent_cleanup import STATE_DIR as state
         from agent_cleanup import protected_paths
+        from recovery import archive_run as move_run
 
     try:
         check_windows_path(opts.runs)
@@ -302,6 +433,11 @@ def command(opts, protected_paths=None):
                 print("CANDIDATE", run)
             print(f"{len(plan)} candidate(s). Move checks open files and the destination.")
             return 0
+        import inventory
+
+        for run, entries in plan.items():
+            inventory.require_local(state, run, entries)
+        check_windows_path(opts.destination)
         destination = opts.destination.resolve(strict=True)
         identity = volume(destination)
         if destination == root or root in destination.parents or root.stat().st_dev == identity[1]:
@@ -318,24 +454,20 @@ def command(opts, protected_paths=None):
             if not unchanged(run, entries):
                 print("SKIP", run)
                 continue
-            remote, expected = store(run, entries, destination, identity)
-            print("VERIFIED", remote)
-            published = stamp(remote.lstat())
-            if digest(remote) != expected or volume(destination) != identity:
-                raise ValueError("Archive or receipt changed before removal")
+
             # Adding a sibling link changes its containing directory. Existing links
             # can also be redirected through an intermediate target outside this tree.
-            if (not unchanged(run, entries) or siblings != set(root.iterdir())
-                    or any((p.resolve() if isinstance(old, Path) else stamp(p.lstat())) != old
-                           for p, old in watch.items())
-                    or volume(destination) != identity):
+            def stable(run=run, entries=entries):
+                inventory.require_local(state, run, entries)
+                return (unchanged(run, entries) and siblings == set(root.iterdir())
+                        and all((p.resolve() if isinstance(old, Path) else stamp(p.lstat())) == old
+                                for p, old in watch.items()) and volume(destination) == identity)
+
+            inventory.require_local(state, run, entries)
+            moved = move_run(state, run, entries, destination, identity, stable)
+            if not moved:
                 print("RETAINED", run)
                 continue
-            receipt = json.loads((remote.parent / "receipt.json").read_text())
-            if (receipt != {"source": str(run), "archive": str(remote), "sha256": expected}
-                    or stamp(remote.lstat()) != published or not stat.S_ISREG(remote.lstat().st_mode)):
-                raise ValueError("Archive or receipt changed before removal")
-            remove_verified(entries)
             siblings.remove(run)
             for path in entries:
                 watch.pop(path, None)

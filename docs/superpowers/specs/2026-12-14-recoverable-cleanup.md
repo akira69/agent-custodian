@@ -35,7 +35,9 @@ Keep the 24-hour cleanup plan limit. Revalidate fingerprints, scope, repository 
 
 Reversible mode must never fall back to deletion. External cache purges, remote branch deletion, emptying trash and destructive database work cannot promise full recovery. Keep these clearly separate, with explicit confirmation for irreversible operations. Reject unsupported metadata and files whose contents or privacy cannot be preserved. Never log file contents, tokens or conversation text.
 
-## Release test
+## Agent Custodian 1.0.0 release test
+
+Agent Custodian has its own release sequence. The first stable release is `1.0.0` once the implementation and release checks are complete. Keep the development version distinct from the stable release. Retain product and schema checks across the migration.
 
 Demonstrate a round trip using a disposable Git repository and a separate private test volume. Compare restored bytes to the original inventory, verify the branch and registration, and measure real free space before and after. Pilot one reproducible build workflow only after these checks. Measure time, bytes, skips and failed recoveries. Stop rollout on any lost byte, wrong target, unexpected overwrite or cross-machine action. Leave mixed historical data under manual review.
 

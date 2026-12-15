@@ -2,7 +2,6 @@
 
 Run: python3 -m unittest discover -s tests -v
 """
-import hashlib
 import json
 import os
 import shutil
@@ -14,6 +13,9 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "cleanup" / "scripts" / "agent_cleanup.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import agent_cleanup as cleanup
+
 OLD = time.time() - 60 * 86400
 
 
@@ -600,7 +602,7 @@ class ApplyTests(Fixture):
 
     def rewrite_plan(self, plan):
         raw = json.dumps(plan).encode()
-        self.plan_id = hashlib.sha256(raw).hexdigest()[:24]
+        self.plan_id = cleanup.plan_id(raw)
         (self.tmp / "state/agent-cleanup" / f"{self.plan_id}.json").write_bytes(raw)
 
     def test_apply_requires_a_local_platform_plan(self):

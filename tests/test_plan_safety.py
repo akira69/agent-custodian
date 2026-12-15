@@ -1,4 +1,5 @@
 """Safety regressions for approvals shared by concurrent clients."""
+import hashlib
 import json
 import os
 import sys
@@ -13,6 +14,46 @@ import agent_cleanup as cleanup
 
 
 class PlanTests(Fixture):
+    def test_legacy_apply_cannot_accept_new_token(self):
+        raw = b'{"product":"agent-custodian","schema":1}'
+        self.assertNotEqual(cleanup.plan_id(raw), hashlib.sha256(raw).hexdigest()[:24])
+
+    def test_state_repositories_are_never_offered(self):
+        self.env["XDG_STATE_HOME"] = str(self.dev)
+        nested = self.dev / "agent-cleanup/recovery/project"
+        nested.parent.mkdir(parents=True)
+        self.sh("git", "clone", "-q", str(self.origin), str(nested))
+        self.git("branch", "local-copy", cwd=nested)
+        for flags in ((), ("--repo", str(nested)), ("--root", str(nested.parent))):
+            rows = self.scan("--only", "git", *flags)
+            self.assertNotIn(str(nested), [row.get("repo") for row in rows])
+
+    def test_installation_binding_and_legacy_plan(self):
+        target = self.old_file(self.dev / "report.zip")
+        self.scan("--only", "archives")
+        state = self.tmp / "state/agent-cleanup"
+        plan = json.loads((state / f"{self.plan_id}.json").read_bytes())
+        self.assertEqual(plan["product"], "agent-custodian")
+        self.assertEqual(plan["schema"], 1)
+        self.assertRegex(plan["host_id"], "^[0-9a-f]{32}$")
+        for changed in ({"product": "other"}, {"schema": 0}, {"host_id": "0" * 32},
+                        {"version": "0"}, {"created_ts": cleanup.NOW + 3600}, {"created_ts": None}):
+            raw = json.dumps({**plan, **changed}).encode()
+            token = cleanup.plan_id(raw)
+            (state / f"{token}.json").write_bytes(raw)
+            self.assertEqual(self.cli("apply", "--plan", token, "1", check=False).returncode, 2)
+            self.assertTrue(target.is_file())
+
+    def test_diagnostics_cannot_open_a_live_wal_database(self):
+        db = self.tmp / "session.db"
+        db.write_bytes(b" " * 18 + b"\x02\x02")
+        wal = db.with_name("session.db-wal")
+        wal.touch()
+        with patch.object(cleanup.sqlite3, "connect", side_effect=AssertionError("opened live database")), \
+                self.assertRaises(OSError):
+            cleanup.session_metadata(db, metadata_only=True)
+        self.assertFalse(db.with_name("session.db-shm").exists())
+
     def old_file(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"original")
@@ -70,6 +111,24 @@ class PlanTests(Fixture):
         self.env["AGENT_CLEANUP_TREE_LIMIT"] = "1"
         self.assertFalse(self.scan("--only", "archives"))
 
+    def test_quarantine_requires_review_of_regenerable_bytes(self):
+        self.commit(self.repo, ".gitignore", "node_modules/\ndist/\n", old=True)
+        module = self.old_file(self.repo / "node_modules/index.js")
+        output = self.old_file(self.repo / "dist/app.js")
+        self.age(self.repo)
+        row = self.find(self.scan("--only", "artifacts"), "artifacts", str(self.repo))
+        self.assertNotEqual(self.cli("apply", "--quarantine", str(row["id"]), check=False).returncode, 0)
+        rows = self.scan("--only", "artifacts", "--quarantine")
+        module.write_bytes(b"replaced")
+        os.utime(module, (OLD, OLD))
+        result = self.cli("apply", "--quarantine", str(self.find(rows, "artifacts", str(self.repo))["id"]))
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(module.exists())
+        row = self.find(rows, "build-output", str(self.repo))
+        result = self.cli("apply", "--quarantine", str(row["id"]))
+        self.assertFalse(output.exists(), result.stdout)
+        self.assertTrue(module.exists())
+
     def test_replaced_release_with_preserved_timestamp_survives(self):
         self.commit(self.repo, ".gitignore", "dist/\n", old=True)
         release = self.old_file(self.repo / "dist/release.zip")
@@ -100,6 +159,29 @@ class PlanTests(Fixture):
         self.scan("--only", "archives")
         result = self.cli("apply", "--recommended", "1", "--dry-run", check=False)
         self.assertEqual(result.returncode, 2)
+
+    def test_review_reloads_plan_and_rechecks_target_after_confirmation(self):
+        target = self.old_file(self.dev / "old.zip")
+        state = self.tmp / "state/agent-cleanup"
+        for replace_plan in (True, False):
+            self.scan("--only", "archives")
+            path = state / f"{self.plan_id}.json"
+
+            def answers(path=path, replace_plan=replace_plan):
+                yield "1"
+                if replace_plan:
+                    path.write_bytes(path.read_bytes() + b" ")
+                else:
+                    (self.dev / ".keep").touch()
+                yield "DELETE"
+
+            with patch.dict(os.environ, self.env, clear=True), patch.object(cleanup, "STATE_DIR", state), \
+                    patch.object(cleanup, "LOG_FILE", state / "history.jsonl"), \
+                    patch.object(sys.stdin, "isatty", return_value=True), \
+                    patch.object(sys.stdout, "isatty", return_value=True), \
+                    patch("builtins.input", side_effect=answers()):
+                self.assertEqual(cleanup.main(["review", "--plan", self.plan_id]), 2 if replace_plan else 1)
+            self.assertTrue(target.exists())
 
     def test_force_is_visible_in_preview(self):
         wt = self.worktree("changes", "draft")

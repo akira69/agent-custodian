@@ -46,6 +46,32 @@ class VSCodeTests(Fixture):
     def worktree_row(self):
         return self.find(self.scan("--recent-hours", "0"), "worktree", str(self.wt))
 
+    def test_reactivation_blocks_worktree_quarantine(self):
+        path = self.session("saved", **self.metadata, isArchived="1")
+        rows = self.scan("--only", "git", "--quarantine", "--recent-hours", "0")
+        row = self.find(rows, "worktree", str(self.wt))
+        args = ("apply", "--quarantine", str(row["id"]))
+        self.assertEqual(self.cli(*args, "--dry-run").returncode, 0)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE session_metadata SET value='0' WHERE key='isArchived'")
+        self.assertNotEqual(self.cli(*args, check=False).returncode, 0)
+        self.assertTrue(self.wt.exists())
+        self.assertEqual(self.git("for-each-ref", "refs/agent-cleanup/recovery"), "")
+
+    def test_restore_archived_checkout_rechecks_session_identity(self):
+        path = self.session("saved", **self.metadata, isArchived="1")
+        rows = self.scan("--only", "git", "--quarantine", "--recent-hours", "0")
+        row = self.find(rows, "worktree", str(self.wt))
+        self.assertEqual(self.cli("apply", "--quarantine", str(row["id"])).returncode, 0)
+        record, = json.loads(self.cli("history", "--json").stdout)["items"]
+        args = ("restore", record["id"], "--apply")
+        with closing(sqlite3.connect(path)) as db:
+            for archived in ("0", "1"):
+                db.execute("UPDATE session_metadata SET value=? WHERE key='isArchived'", (archived,))
+                db.commit()
+                self.assertEqual(self.cli(*args, check=False).returncode, 2 if archived == "0" else 0)
+        self.assertEqual((self.wt / "feature").read_text(), "merged")
+
     def test_discover_without_root_and_prefer_active_session(self):
         self.session("older", **self.metadata, isArchived="true")
         self.session("live", **self.metadata, isArchived="")
