@@ -58,7 +58,7 @@ from recovery import gitdir_target, linked_checkout
 if os.name == "nt":
     from run_archive import reparse, windows_idle
 
-VERSION = "1.0.0.dev0"
+VERSION = "1.0.0"
 HOME = Path.home()
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "agent-cleanup"
 LOG_FILE = STATE_DIR / "history.jsonl"

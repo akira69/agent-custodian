@@ -70,8 +70,9 @@ class InventoryTest(ArchiveFixture):
         self.assertEqual(before, {p: p.read_bytes() for p in self.dest.iterdir()})
 
     def test_removed_destination_rejected_before_access(self):
-        import inventory
         from argparse import Namespace
+
+        import inventory
 
         with patch.object(Path, "lstat", side_effect=AssertionError), patch.object(inventory, "policies") as policy:
             private = str(self.dest / "private-canary")

@@ -25,6 +25,7 @@ class WindowsTest(unittest.TestCase):
         self.project = self.root / "my project é"
         self.project.mkdir()
 
+    @patch.dict(os.environ, GIT_CONFIG_COUNT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     def test_git_paths_and_vscode_pin(self):
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)
         self.assertTrue(cleanup.owned_checkout(self.project, self.project))
