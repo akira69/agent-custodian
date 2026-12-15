@@ -47,8 +47,13 @@ def accesses(fd, watched):
             events = os.read(fd, 65536)
         except BlockingIOError:
             return seen
-        for watch, mask, _, length in struct.iter_unpack("iIII", events):
-            assert mask == 1 and length == 0 and watch in watched
+        offset = 0
+        while offset < len(events):
+            watch, mask, _, length = struct.unpack_from("iIII", events, offset)
+            offset += 16 + length
+            assert (
+                mask in (1, 0x40000001) and watch in watched
+            )  # IN_ACCESS [+ IN_ISDIR]
             seen.add(watched[watch])
 
 
@@ -197,6 +202,45 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     assert before == snapshot()
     snapshot_reads = frozenset(opened)
     assert accesses(monitor, watched) == canaries
+    if run_report:
+        # Independent window after the positive snapshot control. Include
+        # directory enumeration and local Git indirection in the watch set.
+        (root / "payload").write_bytes(b"abcd")
+        expected = 4 if checkout != root else 4 + (root / ".git").stat().st_size
+        baseline = snapshot()
+        assert accesses(monitor, watched) == canaries
+        for extra in (checkout / ".git", workspace / "chatSessions", protection):
+            wd = libc.inotify_add_watch(monitor, os.fsencode(extra), 1)
+            assert wd >= 0
+            watched[wd] = extra
+        helper = subprocess.run(  # noqa: S603 - fixed isolated helper and synthetic input
+            [
+                "/usr/bin/python3",
+                "-I",
+                "-S",
+                "-B",
+                str(Path.cwd() / "vscode/folder.py"),
+                "--root",
+                str(root),
+            ],
+            input=b"yes\n",
+            capture_output=True,
+            timeout=5,
+            cwd="/",
+            env={},
+            check=True,
+        )
+        assert accesses(monitor, watched) == set()
+        ready, result = helper.stdout.splitlines()
+        assert ready == b"ready" and not helper.stderr
+        report = json.loads(result)
+        assert report["logical_bytes"] == expected
+        assert report["scope"] == "direct-files-v1" and report["incomplete"] is True
+        assert baseline == snapshot()
+        list(protection.iterdir())
+        list((workspace / "chatSessions").iterdir())
+        assert accesses(monitor, watched) == set(watched.values())
+        print("Folder helper logical bytes", expected, "reads 0, positive control 10")
     os.close(monitor)
     print(
         "Kernel reads in handler window",

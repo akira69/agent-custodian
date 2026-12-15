@@ -12,11 +12,17 @@ DEPENDENCIES = {"node_modules", "venv", ".venv"}
 
 
 def _row(kind, path, status, size=0, **details):
-    return dict(kind=kind, path=str(path), status=status, size=size,
+    return dict(kind=kind, path=str(path), status=status, size=size, protected=status == "protected",
                 action="report-only", reclaimable_bytes=None, **details)
 
 
-def _checkpoints(repo):
+def _protect(row):
+    row["protected"] = True
+    if row["status"] != "incomplete":
+        row["status"] = "protected"
+
+
+def _checkpoints(repo, scoped=False):
     # Reading object dates in a partial clone can download missing objects.
     fmt = "%(objectname)"
     config = cleanup.run(["git", "-C", str(repo), "config", "--name-only", "--get-regexp",
@@ -24,14 +30,14 @@ def _checkpoints(repo):
     if config and config.returncode == 1:  # No partial clone configuration.
         fmt += "%09%(committerdate:iso-strict)"
     refs = cleanup.git(repo, "for-each-ref", f"--format={fmt}", CHECKPOINTS)
-    if refs == "":
+    if refs == "" and not scoped:
         return None
     targets = []
     for line in (refs or "").splitlines():
         oid, _, date = line.partition("\t")
         targets.append({"oid": oid, "commit_date": date or None})
-    return _row("codex-checkpoints", repo, "shared" if refs else "incomplete", None,
-                repo=str(repo), count=len(targets) if refs else None, targets=targets, agent="codex")
+    return _row("codex-checkpoints", repo, "shared" if refs is not None else "incomplete", None,
+                repo=str(repo), count=len(targets) if refs is not None else None, targets=targets, agent="codex")
 
 
 def _stores():
@@ -43,6 +49,7 @@ def _stores():
 
 def diagnose(opts):
     """Discover groups to the requested depth and measure their exclusive logical bytes."""
+    scoped = getattr(opts, "scoped", False)
     roots = set()
     rows = []
     state = cleanup.STATE_DIR.resolve()
@@ -80,7 +87,7 @@ def diagnose(opts):
             repo = cleanup.main_repo_of(path)
             if repo and repo not in repos:
                 repos[repo] = {Path(w["path"]): w["locked"] for w in cleanup.worktrees(repo) if not w["bare"]}
-                if (not selected or "codex" in selected) and (refs := _checkpoints(repo)):
+                if (not selected or "codex" in selected) and (refs := _checkpoints(repo, scoped)):
                     rows.append(refs)
             if repo and path in repos[repo]:
                 kind = "worktree"
@@ -162,24 +169,24 @@ def diagnose(opts):
                                     hardlinks[key] = child, info, row
                             else:
                                 account(child, info, row)
-                        if row and child.name in cleanup.MARKERS and row["status"] != "incomplete":
-                            row["status"] = "protected"
+                        if row and child.name in cleanup.MARKERS:
+                            _protect(row)
                 if row and row["kind"] == "dependencies" and row["status"] != "incomplete":
                     row["stale"] = row.get("stale", True) and newest < stale_before
-                if row and row["kind"] == "worktree" and newest >= recent_after and row["status"] == "measured":
-                    row["status"] = "protected"
             except OSError:
                 if row:
                     row["status"] = "incomplete"
                     row.pop("stale", None)
                 else:
                     rows.append(_row("storage", path, "incomplete", None))
+            if row and row["kind"] == "worktree" and newest >= recent_after:
+                _protect(row)
 
     # Assign each shared file to its smallest eligible path before applying the threshold.
     for child, info, row in hardlinks.values():
         account(child, info, row)
     return sorted((r for r in rows if r["status"] == "incomplete" or r["size"] is None
-                   or (r["size"] >= opts.min_size and (r["size"] or r["kind"] != "storage"))),
+                   or (r["size"] >= opts.min_size and (scoped or r["size"] or r["kind"] != "storage"))),
                   key=lambda r: (-(r["size"] or 0), r["path"]))
 
 

@@ -34,6 +34,17 @@ test('whole UTC seconds, leap day and share results', () => {
   assert.ok(rowsFor({ holds: Number.MAX_SAFE_INTEGER }).includes('Machine-wide holds: 9007199254740991'))
 })
 
+test('offline shares require partial results', () => {
+  const offline = { shares_checked: 1, offline_shares: 1 }
+  refused(JSON.stringify({ ...sample, ...offline, incomplete: false }))
+  const partial = rowsFor({ ...offline, incomplete: true })
+  assert.equal(partial[0], 'Partial results')
+  assert.ok(partial.includes('Shares checked: 1 (1 offline)'))
+  const online = rowsFor({ shares_checked: 1, offline_shares: 0, incomplete: false })
+  assert.ok(online.includes('Shares checked: 1 (0 offline)'))
+  assert.ok(!online.includes('Partial results'))
+})
+
 test('strict shape and fixed error', () => {
   for (const key of Object.keys(sample)) refused(JSON.stringify({ ...sample, [key]: undefined }))
   for (const input of [null, 'private!', 'null', '[]', '{"secret":0,' + text.slice(1),
@@ -63,4 +74,42 @@ test('counts are exact and internally consistent', () => {
 test('64 KiB inclusive in UTF-8', () => {
   reportRows(text.padEnd(65536))
   refused(text.padEnd(65537))
+})
+
+const scoped = {
+  ...sample, scope: 'recovery-only-v1', incomplete: false,
+  logical_bytes: null, protected_bytes: null, checkpoints: null,
+  shares_checked: null, offline_shares: null
+}
+
+test('legacy zero warns while scoped reports distinguish absent and measured values', () => {
+  assert.ok(rowsFor({ logical_bytes: 0, protected_bytes: 0 }).includes('Legacy report: zero may mean unmeasured'))
+  for (const [scope, label] of [
+    ['recovery-only-v1', 'Storage unmeasured (no roots requested)'],
+    ['excluded-v1', 'Storage unmeasured (excluded or filtered)'],
+    ['unavailable-v1', 'Storage unavailable (scan incomplete)']
+  ]) {
+    const rows = rowsFor({ ...scoped, scope, incomplete: scope === 'unavailable-v1' })
+    assert.ok(rows.includes(label))
+    assert.ok(rows.includes('Logical: unavailable'))
+    assert.ok(rows.includes('Protected: unavailable'))
+    assert.ok(rows.includes('Checkpoints: unavailable'))
+    assert.ok(rows.includes('Machine-wide holds: 1'))
+  }
+  for (const size of [0, 6]) {
+    const rows = rowsFor({ ...scoped, scope: 'diagnostics-v1', logical_bytes: size, protected_bytes: 0 })
+    assert.ok(rows.includes('Logical: ' + size + ' bytes'))
+    assert.ok(rows.includes('Storage measured (selected diagnostic groups)'))
+    assert.ok(!rows.some(row => row.includes('may mean unmeasured')))
+  }
+})
+
+test('scoped reports reject inconsistent metrics and private refresh scope', () => {
+  for (const change of [
+    { scope: 'direct-files-v1' }, { scope: 'diagnostics-v1' }, { scope: 'unavailable-v1' },
+    { logical_bytes: 0 }, { protected_bytes: 0 }, { checkpoints: 0 }, { holds: null },
+    { shares_checked: 1 }, { offline_shares: 0 }, { shares_checked: 1, offline_shares: 1 },
+    { scope: 'diagnostics-v1', logical_bytes: 1, protected_bytes: 2 }
+  ]) refused(JSON.stringify({ ...scoped, ...change }))
+  refused('{"scope":"excluded-v1",' + JSON.stringify(scoped).slice(1))
 })

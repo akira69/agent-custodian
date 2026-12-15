@@ -9,7 +9,8 @@ to display a new snapshot.
 
 ## Example
 
-Use the supplied `test/sample.json` for identical bytes across hosts.
+Save the JSON below in a disposable local file. The source archive also
+includes this example in `vscode/test/sample.json`.
 
 ```json
 {
@@ -29,9 +30,14 @@ a measurement. No value indicates reclaimable space or authorizes changes.
 
 ## Limits
 
-This private viewer targets the ten fields produced by Agent Custodian
-1.0.0 in `skills/cleanup/scripts/reporting.py`. The format has no version
-marker. Extra or missing fields, duplicate keys, invalid UTC dates,
+The viewer accepts the original ten fields and saved reports from
+`report --scoped` with an additional versioned `scope` field. Scoped
+reports distinguish selected diagnostic groups from absent, excluded or
+unavailable storage. Unavailable byte and checkpoint counts appear as
+unavailable. A legacy zero may mean unmeasured. The private direct-file
+refresh format is separate.
+
+Extra or missing fields, duplicate keys, invalid UTC dates,
 counts outside the safe integer range, non-decimal-integer notation,
 inconsistent totals and buffers over 64 KiB UTF-8 are refused. Timestamps
 use +00:00 and either whole seconds or six fractional digits.
@@ -42,7 +48,22 @@ non-file or authority-bearing URIs. It never opens paths, scans roots,
 launches Python, refreshes reports, saves results or performs cleanup.
 It has no dependencies beyond the desktop extension API and Node.
 
-## Offline acceptance checklist
+## Private preview and refresh decision
+
+Only **Show Report** is available. Refresh is disabled. In Agent Custodian
+1.0.0 the selected root limits measurement but cannot confine other reads.
+In an offline Linux fixture, the report consulted a separate VS Code profile,
+resolved a configured protection path, read recovery manifests and history,
+and queried the main Git repository outside a selected linked checkout.
+A trusted window and a folder picker cannot enforce that boundary.
+
+No Python or Git is required to view an already-open report.
+
+## Developer checks (source only)
+
+The VSIX excludes tests, build tools and the Python producer.
+
+### Offline acceptance checklist
 
 1. Verify the supplied archive SHA-256 and Git comment. Extract into an
    empty disposable directory. From its root run the commands below with
@@ -59,8 +80,9 @@ It has no dependencies beyond the desktop extension API and Node.
    disposable profile and the extracted `vscode` directory as the extension
    development path. No installation is needed. The provisional desktop
    minimum is 1.85.0 pending native matrix verification.
-3. Hash the example, open it, invoke the command by keyboard and check
-   the totals and warnings above. Verify the rows have no actions.
+3. Hash `vscode/test/sample.json`, open it and invoke the command by
+   keyboard. Check the totals and warnings above. Verify the rows have
+   no actions.
 4. Switch files, edit and close the source in separate trials, showing
    the example again before each trial. Check immediate clearing. Retry
    with malformed JSON and verify no old rows or input fragments appear.
@@ -72,25 +94,14 @@ It has no dependencies beyond the desktop extension API and Node.
    Record any missing desktop coverage. Close the development host to
    disable the prototype.
 
-## Private preview and refresh decision
+### Linux regression check
 
-Only **Show Report** is available. Refresh is disabled. In Agent Custodian
-1.0.0 the selected root limits measurement but cannot confine other reads.
-In an offline Linux fixture, the report consulted a separate VS Code profile,
-resolved a configured protection path, read recovery manifests and history,
-and queried the main Git repository outside a selected linked checkout.
-A trusted window and a folder picker cannot enforce that boundary.
+From the root of the disposable source tree, run the four-mode loop in
+`vscode/REFRESH.md`. It checks for known reads outside the selected root
+and does not certify isolation.
 
-For the Linux regression check, overlay the source archive on the approved
-1.0.0 snapshot in an empty disposable directory. With Python 3.11+ and
-/usr/bin/git run `python3 -I -B vscode/test/boundary.py` from its root.
-This calls the real report handler in process with synthetic settings,
-redirects the fixed Vibe Kanban location, observes Python file opens and
-Git calls and compares fixture filenames and contents. It checks for the
-known out-of-root reads. It does not certify isolation.
+### Private VSIX build
 
-Build the private VSIX from that same directory with
-`python3 -I -B vscode/package_vsix.py`. The package excludes tests, build
-tools and the Python producer. In a disposable development host confirm
-there is no refresh command or interpreter setting. No Python or Git is
-required to view an already-open report.
+From the same source root, run `python3 -I -B vscode/package_vsix.py`.
+In a disposable development host confirm there is no refresh command or
+interpreter setting.

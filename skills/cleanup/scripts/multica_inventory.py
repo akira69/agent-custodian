@@ -486,6 +486,32 @@ def number(value, nullable=False):
     return value
 
 
+def validated_totals(totals, references):
+    counts = {key: number(totals["counts"][key]) for key in STATES}
+    measured = number(totals["measured"])
+    logical = number(totals["logical_bytes"], True)
+    allocated = number(totals["allocated_bytes"], True)
+    # Missing paths consume references but cannot be measured. Only unknown
+    # workspaces may have no history, and several references may share a path.
+    workspaces = sum(counts.values())
+    if (
+        measured > workspaces - counts["missing"]
+        or measured < counts["local_work"] + counts["review"]
+        or measured + counts["missing"] > references
+        or workspaces - counts["unknown"] > references
+        or (references and not workspaces)
+        or (logical is None) != (measured == 0)
+        or (not measured and allocated is not None)
+    ):
+        raise ValueError
+    return {
+        "counts": counts,
+        "measured": measured,
+        "logical_bytes": logical,
+        "allocated_bytes": allocated,
+    }
+
+
 def combine(reports):
     """Use positional runner aliases. Never forward strings from an imported report."""
     if not isinstance(reports, list) or not reports:
@@ -497,29 +523,25 @@ def combine(reports):
     for index, report in enumerate(reports, 1):
         runner = {"alias": f"runner-{index}", "coverage": "unknown", "totals": None}
         runners.append(runner)
-        if (
-            not report
-            or index > len(RUNNERS)
-            or report.get("runner") != runner["alias"]
-            or report.get("version") != 1
-            or report.get("advisory") is not True
-            or report.get("errors") != []
-        ):
+        try:
+            if (
+                not isinstance(report, dict)
+                or index > len(RUNNERS)
+                or report.get("runner") != runner["alias"]
+                or number(report.get("version")) != 1
+                or report.get("advisory") is not True
+                or report.get("errors") != []
+            ):
+                raise ValueError
+            references = number(report["references"])
+            runner.update(
+                coverage="reported",
+                observed=number(report["observed"]),
+                references=references,
+                totals=validated_totals(report["totals"], references),
+            )
+        except (KeyError, TypeError, ValueError):
             errors.add("runner_unavailable_or_incomplete")
-            continue
-        totals = report["totals"]
-        counts = {key: number(totals["counts"][key]) for key in STATES}
-        runner.update(
-            coverage="reported",
-            observed=number(report["observed"]),
-            references=number(report["references"]),
-            totals={
-                "counts": counts,
-                "measured": number(totals["measured"]),
-                "logical_bytes": number(totals["logical_bytes"], True),
-                "allocated_bytes": number(totals["allocated_bytes"], True),
-            },
-        )
     combined = None
     if not errors:
         values = [entry["totals"] for entry in runners]

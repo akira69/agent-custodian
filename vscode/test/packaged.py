@@ -1,0 +1,106 @@
+"""From the source root run python3 -I -B vscode/test/packaged.py (Node 20+).
+
+Use --legacy-only to test the original ten-field report format alone.
+Run only in a disposable local extraction.
+"""
+
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from zipfile import ZipFile
+
+TEST = Path(__file__).resolve().parent
+ROOT = TEST.parents[1]
+CASES = ("recovery", "empty", "excluded", "missing", "positive", "protected")
+
+
+def produce(case, mode):
+    # One interpreter per home. The producer captures home and limits at import.
+    home = Path.cwd()
+    root = home / "dev" / "selected"
+    args = ["report", "--json"]
+    if mode == "scoped":
+        args.append("--scoped")
+    if case == "excluded":
+        root /= ".git"
+    if case != "missing":
+        root.mkdir(parents=True)
+    if case != "recovery":
+        args.extend(["--root", str(root)])
+    if case == "positive":
+        (root / "item").write_bytes(b"data")
+    if case == "protected":
+        (root.parent / ".keep").touch()
+        for name in ("one", "two", "three"):
+            (root / name).write_bytes(b"data")
+        os.environ["AGENT_CLEANUP_TREE_LIMIT"] = "2"
+
+    sys.path.insert(0, str(ROOT / "skills/cleanup/scripts"))
+    import agent_cleanup as cli
+
+    cli.AGENT_WORKTREE_ROOTS["vibe-kanban"] = str(home / "vibe")
+    if case == "recovery":
+        cli.recovery.write_record(cli.STATE_DIR / "recovery", {
+            "id": "a" * 32, "host_id": "b" * 32, "plan_id": "c" * 24,
+            "kind": "archive", "state": "quarantined", "hold": False,
+            "at": "2020-01-01T00:00:00+00:00", "expires": "2020-01-31T00:00:00+00:00",
+            "path": "synthetic",
+        })
+    return cli.main(args)
+
+
+def run(folder, *args, output=None):
+    env = {
+        key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ
+    }
+    for key in (
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+    ):
+        env[key] = str(folder)
+    env["PATH"] = str(folder)
+    subprocess.run(args, cwd=folder, env=env, stdout=output, check=True, timeout=30)  # noqa: S603 - local test tools, no shell
+
+
+def check(base, modes):
+    node = shutil.which("node")
+    if not node:
+        raise SystemExit("Requires Node 20+")
+    python = (sys.executable, "-I", "-B")
+    run(base, *python, TEST.parent / "package_vsix.py")
+    (package,) = base.glob("*.vsix")
+    print(package.name, hashlib.sha256(package.read_bytes()).hexdigest(), flush=True)
+    with ZipFile(package) as archive:
+        archive.extractall(base)
+    for mode in modes:
+        for case in CASES:
+            folder = base / mode / case
+            folder.mkdir(parents=True)
+            with folder.with_suffix(".json").open("xb") as output:
+                run(folder, *python, TEST / "packaged.py", case, mode, output=output)
+        run(base, node, TEST / "packaged.js", mode, *sys.argv[1:])
+
+
+if __name__ == "__main__":
+    if not sys.flags.isolated or not sys.dont_write_bytecode:
+        raise SystemExit("Use python3 -I -B")
+    modes = ("legacy", "scoped")
+    if len(sys.argv) == 3 and sys.argv[1] in CASES and sys.argv[2] in modes:
+        if Path.cwd() != Path(os.environ["HOME"]) or any(Path.cwd().iterdir()):
+            raise SystemExit("Expected empty fixture home")
+        raise SystemExit(produce(*sys.argv[1:]))
+    if sys.argv[1:] == ["--legacy-only"]:
+        modes = ("legacy",)
+    elif len(sys.argv) != 1:
+        raise SystemExit("Only --legacy-only is supported")
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        check(Path(directory), modes)

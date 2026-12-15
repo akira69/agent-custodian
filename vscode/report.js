@@ -15,20 +15,48 @@ function validTime(at) {
   return Number.isFinite(date.valueOf()) && date.toISOString().startsWith(seconds)
 }
 
+const scopes = new Map([
+  ['recovery-only-v1', 'Storage unmeasured (no roots requested)'],
+  ['excluded-v1', 'Storage unmeasured (excluded or filtered)'],
+  ['unavailable-v1', 'Storage unavailable (scan incomplete)'],
+  ['diagnostics-v1', 'Storage measured (selected diagnostic groups)']
+])
+
+const count = value => Number.isSafeInteger(value) && value >= 0
+
+function validScoped(r) {
+  if (!scopes.has(r.scope) || !counts.every(key => Object.hasOwn(r, key))) return false
+  if (![r.holds, r.expired_candidates, r.failed_restores].every(count)) return false
+  if (r.checkpoints !== null && (!count(r.checkpoints) || r.scope === 'recovery-only-v1')) return false
+  if (r.shares_checked === null) {
+    if (r.offline_shares !== null) return false
+  } else if (!count(r.shares_checked) || !r.shares_checked || !count(r.offline_shares) ||
+             r.offline_shares > r.shares_checked || (r.offline_shares && !r.incomplete)) return false
+  if (r.scope === 'diagnostics-v1') {
+    return count(r.logical_bytes) && count(r.protected_bytes) && r.protected_bytes <= r.logical_bytes
+  }
+  return r.logical_bytes === null && r.protected_bytes === null &&
+    (r.scope !== 'unavailable-v1' || r.incomplete)
+}
+
 function validReport(r, text) {
+  const scoped = r != null && Object.hasOwn(r, 'scope')
+  const fields = counts.length + (scoped ? 3 : 2)
   if (!r || Array.isArray(r) || typeof r !== 'object' ||
-      Object.keys(r).length !== counts.length + 2 ||
+      Object.keys(r).length !== fields ||
       !Object.hasOwn(r, 'at') || !validTime(r.at) ||
       !Object.hasOwn(r, 'incomplete') || typeof r.incomplete !== 'boolean') return false
 
   // JSON.parse collapses duplicate keys and can round a fraction to an integer.
-  // Outside quoted strings this flat producer emits only booleans and decimal digits.
+  // Outside quoted strings this flat producer emits only null, booleans and decimal digits.
   const tokens = text.replace(/"(?:[^"\\]|\\.)*"/g, '')
-  if (tokens.split(':').length !== counts.length + 3 || /[.eE+-]/.test(tokens.replace(/true|false/g, ''))) {
+  if (tokens.split(':').length !== fields + 1 || /[.eE+-]/.test(tokens.replace(/true|false/g, ''))) {
     return false
   }
+  if (scoped) return validScoped(r)
   return counts.every(key => Object.hasOwn(r, key) && Number.isSafeInteger(r[key]) && r[key] >= 0) &&
-    r.protected_bytes <= r.logical_bytes && r.offline_shares <= r.shares_checked
+    r.protected_bytes <= r.logical_bytes && r.offline_shares <= r.shares_checked &&
+    (r.offline_shares === 0 || r.incomplete)
 }
 
 function reportRows(text) {
@@ -45,15 +73,17 @@ function reportRows(text) {
   return [
     ...(r.incomplete ? ['Partial results'] : []),
     'Snapshot may be stale',
-    'Coverage unknown',
+    scopes.get(r.scope) || 'Coverage unknown',
+    ...(!r.scope && [r.logical_bytes, r.protected_bytes, r.checkpoints].includes(0)
+      ? ['Legacy report: zero may mean unmeasured'] : []),
     'Reported at: ' + r.at,
-    'Logical: ' + r.logical_bytes + ' bytes',
-    'Protected: ' + r.protected_bytes + ' bytes (included in total)',
-    'Checkpoints: ' + r.checkpoints,
+    r.logical_bytes === null ? 'Logical: unavailable' : 'Logical: ' + r.logical_bytes + ' bytes',
+    r.protected_bytes === null ? 'Protected: unavailable' : 'Protected: ' + r.protected_bytes + ' bytes (included in total)',
+    'Checkpoints: ' + (r.checkpoints ?? 'unavailable'),
     'Machine-wide holds: ' + r.holds,
     'Expired candidates: ' + r.expired_candidates,
     'Failed restores: ' + r.failed_restores,
-    r.shares_checked === 0 ? 'Share availability unknown' :
+    !r.shares_checked ? 'Share availability unknown' :
       'Shares checked: ' + r.shares_checked + ' (' + r.offline_shares + ' offline)'
   ]
 }

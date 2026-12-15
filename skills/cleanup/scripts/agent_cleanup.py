@@ -2214,6 +2214,7 @@ def main(argv=None):
     output = report.add_mutually_exclusive_group(required=True)
     output.add_argument("--json", action="store_true", help="print JSON to stdout")
     output.add_argument("--output", type=Path, metavar="FILE", help="create a new private JSON file")
+    report.add_argument("--scoped", action="store_true", help="include measurement scope and null unavailable metrics")
     report.add_argument("--share", type=Path, action="append", default=[], help="check mounted folder (repeatable)")
     diagnose = sub.add_parser("diagnose", help="report storage and checkpoints without saving a cleanup plan")
     diagnose.add_argument("--json", action="store_true")

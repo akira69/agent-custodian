@@ -2,13 +2,16 @@
 
 const { reportRows, MAX_BYTES } = require('./report')
 
-function register(api, context) {
+function register(api, context, refresh) {
   const { window, workspace, commands } = api
   const changes = new api.EventEmitter()
+  let pending
   let source
   let rows = []
 
   function clear() {
+    pending?.abort()
+    pending = undefined
     source = undefined
     rows = []
     changes.fire(undefined)
@@ -37,6 +40,33 @@ function register(api, context) {
     source = new WeakSet([doc])
     changes.fire(undefined)
     return commands.executeCommand('agentCustodian.report.focus')
+  }
+
+  // Only the offline harness supplies refresh. Activation remains viewer-only
+  // until the packaged native host and its filesystem are qualified.
+  if (refresh) {
+    context.subscriptions.push(
+      commands.registerCommand('agentCustodian.refreshFolder', async () => {
+        clear()
+        const request = new AbortController()
+        pending = request
+        try {
+          const result = await refresh(api, request.signal)
+          if (pending !== request || !result || !workspace.isTrusted || api.env.remoteName ||
+              api.env.uiKind !== api.UIKind.Desktop) return
+          rows = result
+          changes.fire(undefined)
+          return commands.executeCommand('agentCustodian.report.focus')
+        } catch {
+          if (pending === request) {
+            clear()
+            return window.showWarningMessage('Folder measurement cancelled or unavailable.')
+          }
+        }
+      }),
+      workspace.onDidChangeWorkspaceFolders(() => { if (pending) clear() }),
+      { dispose: clear }
+    )
   }
 
   context.subscriptions.push(

@@ -2,7 +2,7 @@
   "name": "agent-custodian",
   "displayName": "Agent Custodian",
   "description": "View an advisory Agent Custodian JSON report from the active editor.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },

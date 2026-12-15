@@ -308,13 +308,85 @@ class Inventory(unittest.TestCase):
             self.assertEqual(len(items), 1 if alias.samefile(original) else 2)
             self.assertEqual(sum(i["state"] == "protected" for i in items), 1)
 
-    def test_combined_totals(self):
-        (self.workspace / "draft").write_bytes(b"private")
+    def runner_reports(self, *, busy=False):
         reports = []
         for runner in mi.RUNNERS:
             data = self.snapshot()
             data["runtimes"] = dict.fromkeys(data["runtimes"], runner)
+            if busy:
+                data["pages"][0]["rows"][0]["status"] = "running"
             reports.append(mi.inventory(data, [str(self.root)]))
+        return reports
+
+    def test_zero_workspaces_cannot_contribute_bytes(self):
+        (self.workspace / "draft").write_bytes(b"x" * 300)
+        reports = self.runner_reports()
+        self.assertEqual(mi.combine(reports)["totals"]["logical_bytes"], 1200)
+        for report in reports:
+            report.update(references=0, workspaces=[])
+            report["totals"]["counts"] = dict.fromkeys(mi.STATES, 0)
+        result = self.run_cli(json.dumps(reports), "combine", "--json")
+        self.assertEqual(result.returncode, 2)
+        output = json.loads(result.stdout)
+        self.assertTrue(output["errors"])
+        self.assertIsNone(output["totals"])
+        self.assertTrue(all(slot["totals"] is None for slot in output["runners"]))
+
+    def test_one_impossible_summary_suppresses_combined_totals(self):
+        empty = dict.fromkeys(mi.STATES, 0)
+        for change in (
+            {"measured": 2},
+            {"logical_bytes": None},
+            {"measured": 0, "allocated_bytes": None},
+            {"measured": 0, "logical_bytes": None},
+            {"counts": empty},
+            {"counts": dict(empty, missing=1)},
+            {"counts": dict(empty, review=1), "measured": 0, "logical_bytes": None, "allocated_bytes": None},
+            {"measured": True},
+            {"logical_bytes": -1},
+        ):
+            with self.subTest(change=change):
+                reports = self.runner_reports()
+                reports[1]["totals"].update(change)
+                output = mi.combine(reports)
+                self.assertTrue(output["errors"])
+                self.assertIsNone(output["totals"])
+                self.assertEqual(
+                    [slot["coverage"] for slot in output["runners"]],
+                    ["reported", "unknown", "reported", "reported"],
+                )
+                self.assertIsNone(output["runners"][1]["totals"])
+
+    def test_references_allow_unowned_workspaces_but_not_unreferenced_measurements(self):
+        (self.root / "unowned").mkdir()
+        reports = self.runner_reports()
+        totals = mi.combine(reports)["totals"]
+        self.assertEqual(totals["counts"]["unknown"], 8)
+        self.assertEqual(totals["measured"], 4)
+        reports[1]["references"] = 0
+        self.assertIsNone(mi.combine(reports)["totals"])
+
+    def test_zero_unmeasured_and_unavailable(self):
+        reports = self.runner_reports()
+        reports[0]["totals"]["allocated_bytes"] = None
+        totals = mi.combine(reports)["totals"]
+        self.assertEqual((totals["measured"], totals["logical_bytes"]), (4, 0))
+        self.assertIsNone(totals["allocated_bytes"])
+        reports[0] = self.runner_reports(busy=True)[0]
+        output = mi.combine(reports)
+        self.assertFalse(output["errors"])
+        self.assertEqual(output["runners"][0]["coverage"], "reported")
+        self.assertEqual(output["totals"]["measured"], 3)
+        self.assertIsNone(output["totals"]["logical_bytes"])
+        self.assertIsNone(output["totals"]["allocated_bytes"])
+        reports[0] = None
+        output = mi.combine(reports)
+        self.assertEqual(output["runners"][0]["coverage"], "unknown")
+        self.assertIsNone(output["totals"])
+
+    def test_combined_totals(self):
+        (self.workspace / "draft").write_bytes(b"private")
+        reports = self.runner_reports()
         report = reports[0]
         self.assertIsNone(mi.combine([report])["totals"])
         self.assertIsNone(mi.combine([report] * 4)["totals"])

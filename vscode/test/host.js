@@ -1,0 +1,70 @@
+const assert = require('node:assert/strict')
+const sample = require('./sample.json')
+
+function host(connect) {
+  let reads = 0
+  let command, provider, close, edit, switchEditor
+  const warnings = []
+  const subscriptions = []
+  const focus = []
+  const doc = {
+    uri: { scheme: 'file', authority: '' },
+    lineCount: 2,
+    text: JSON.stringify(sample),
+    offsetAt(pos) {
+      assert.equal(pos.line, this.lineCount)
+      return this.text.length
+    },
+    getText() { reads++; return this.text }
+  }
+  const disposable = { dispose() {} }
+  const api = {
+    env: { uiKind: 1 }, UIKind: { Desktop: 1 },
+    Position: class { constructor(line) { this.line = line } },
+    EventEmitter: class {
+      event = fn => { this.listener = fn }
+      fire() { this.listener?.() }
+      dispose() {}
+    },
+    TreeItem: class { constructor(label) { this.label = label } },
+    commands: {
+      registerCommand(id, fn) {
+        assert.equal(id, 'agentCustodian.showReport')
+        command = fn
+        return disposable
+      },
+      executeCommand(id) { focus.push(id) }
+    },
+    workspace: {
+      isTrusted: true,
+      onDidCloseTextDocument(fn) { close = fn; return disposable },
+      onDidChangeTextDocument(fn) { edit = fn; return disposable }
+    },
+    window: {
+      activeTextEditor: { document: doc },
+      registerTreeDataProvider(id, tree) {
+        assert.equal(id, 'agentCustodian.report')
+        provider = tree
+        return disposable
+      },
+      onDidChangeActiveTextEditor(fn) { switchEditor = fn; return disposable },
+      showWarningMessage(message) { warnings.push(message) }
+    }
+  }
+  connect(api, { subscriptions })
+  assert.equal(subscriptions.length, 6)
+  assert.ok(subscriptions.every(item => typeof item.dispose === 'function'))
+  let labels = []
+  provider.onDidChangeTreeData(() => {
+    labels = provider.getChildren().map(row => {
+      const item = provider.getTreeItem(row)
+      assert.equal(item.command, undefined)
+      assert.equal(provider.getChildren(row).length, 0)
+      return item.label
+    })
+  })
+  return { api, doc, command, close, edit, switchEditor, warnings, focus,
+    reads: () => reads, labels: () => labels }
+}
+
+module.exports = host

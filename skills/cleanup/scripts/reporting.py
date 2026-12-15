@@ -34,7 +34,8 @@ def build_report(rows: list, records: Iterable[dict]) -> dict:
     return {
         "at": now.isoformat(), "incomplete": incomplete,
         "logical_bytes": sum(row["size"] or 0 for row in rows),
-        "protected_bytes": sum(row["size"] or 0 for row in rows if row["status"] == "protected"),
+        "protected_bytes": sum(row["size"] or 0 for row in rows
+                               if row.get("protected", row["status"] == "protected")),
         "checkpoints": sum(row.get("count") or 0 for row in rows if row["kind"] == "codex-checkpoints"),
         "holds": holds, "expired_candidates": expired, "failed_restores": failed,
         "shares_checked": 0, "offline_shares": 0,
@@ -59,6 +60,25 @@ def _report_records(root):
         yield {"state": "unavailable"}
 
 
+def _add_scope(report, rows, requested):
+    # A failed listing may leave an initialized zero on an incomplete row.
+    measured = any(r["size"] or (r["size"] == 0 and r["status"] != "incomplete") for r in rows)
+    if measured:
+        report["scope"] = "diagnostics-v1"
+    else:
+        if not requested:
+            report["scope"] = "recovery-only-v1"
+        elif any(r["status"] == "incomplete" for r in rows):
+            report["scope"] = "unavailable-v1"
+        else:
+            report["scope"] = "excluded-v1"
+        report["logical_bytes"] = report["protected_bytes"] = None
+    if not any(r["kind"] == "codex-checkpoints" and r.get("count") is not None for r in rows):
+        report["checkpoints"] = None
+    if not report["shares_checked"]:
+        report["shares_checked"] = report["offline_shares"] = None
+
+
 def command(opts, state):
     try:
         rows = diagnostics.diagnose(opts) if opts.root else []
@@ -75,6 +95,8 @@ def command(opts, state):
         except (OSError, RuntimeError, ValueError):
             report["offline_shares"] += 1
             report["incomplete"] = True
+    if opts.scoped:
+        _add_scope(report, rows, bool(opts.root))
     text = json.dumps(report) + "\n"
     if opts.output:
         _publish(opts.output, text)

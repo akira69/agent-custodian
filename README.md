@@ -236,6 +236,12 @@ python3 -B "$S" report --json
 python3 -B "$S" report --root "$HOME/projects" --output "$HOME/private-reports/week-01.json"
 ```
 
+Add `--scoped` to either command for a versioned `scope` field and JSON `null` for unavailable measurements. The default ten-field format uses zero for both unavailable and measured zero.
+
+- `diagnostics-v1` sums selected diagnostic groups after filtering. Zero includes a successfully measured empty folder. Partial totals cover only observed data.
+- `recovery-only-v1` means no roots were requested. `excluded-v1` means no groups qualified, for example a requested `.git` directory. `unavailable-v1` means an incomplete scan yielded no usable size. All three return null for both byte counts.
+- Checkpoints are null without a successful checkpoint query. Both share counts are null without a requested check. Recovery reminders remain machine-wide.
+
 Without roots you get local recovery reminders only. Repeat `--root` to measure directories and `--agent` to filter diagnostics as in `diagnose`. Recovery counts always cover the local history. The summary omits names, paths, conversation text and archive contents. Keep roots separate from archives. Use `diagnose` directly for item paths.
 
 - `logical_bytes` includes `protected_bytes`. Checkpoint counts imply no space savings. Treat all totals as partial when `incomplete` is true, even on exit code zero.
