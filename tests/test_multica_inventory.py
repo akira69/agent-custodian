@@ -185,6 +185,7 @@ class Inventory(unittest.TestCase):
         self.assertEqual(totals["allocated_bytes"], None if blocks is None else blocks * 512)
         self.assertNotIn("private", json.dumps(result))
 
+    @patch.dict(os.environ, GIT_CONFIG_COUNT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     def test_clean_commit_preserved(self):
         def git(*args):
             return subprocess.check_output(

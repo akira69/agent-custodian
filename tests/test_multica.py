@@ -104,7 +104,8 @@ class Protection(Fixture):
             with self.assertRaises(ValueError):
                 inventory.guard_multica(self.state, self.other)
         file.unlink()
-        with self.assertRaises(OSError):
+        # Windows rejects an inaccessible path during the reparse check.
+        with self.assertRaises(ValueError if os.name == "nt" else FileNotFoundError):
             inventory.guard_multica(self.state, self.other)
 
     def test_task_metadata_never_releases_root(self):
