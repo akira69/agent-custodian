@@ -6,7 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const {setTimeout: delay} = require('node:timers/promises')
 const {scan} = require('../dist/scanner')
-const {refresh} = require('../folder')
+const {refresh, progressMessage} = require('../folder')
 
 function setup(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-')))
@@ -35,10 +35,10 @@ test('small folder shows initial, elapsed, first and final count',async t=>{
   })
   const rows=await refresh(api,new AbortController().signal)
   assert.ok(rows.includes('Logical size · 6 bytes'))
-  assert.ok(messages.includes('0 entries checked · 0s'))
-  assert.ok(messages.includes('0 entries checked · 1s'))
-  assert.ok(messages.some(m=>m.startsWith('1 entry checked')))
-  assert.match(messages.at(-1),/^3 entries checked/)
+  assert.ok(messages.includes('0 entries · 0/s · 0 B · 0s'))
+  assert.ok(messages.includes('0 entries · 0/s · 0 B · 1s'))
+  assert.ok(messages.some(m=>m.startsWith('1 entry · ')))
+  assert.match(messages.at(-1),/^3 entries · .+[/]s · 6 B · [0-9]+s$/)
 })
 
 test('UI ticks do not extend a blocked filesystem call or continue after timeout',async t=>{
@@ -59,4 +59,46 @@ test('EPERM is a folder error and the progress popup closes before the warning',
   await refresh(api,new AbortController().signal)
   assert.match(warning,/access denied/)
   assert.doesNotMatch(warning,/private/)
+})
+
+test('progress shows the average rate, binary size and elapsed time beyond five minutes',()=>{
+  assert.equal(progressMessage(620,310,2,2**30),'620 entries · 2/s · 1 GiB · 310s')
+  assert.equal(progressMessage(1,600,1/600,1024),'1 entry · <0.1/s · 1 KiB · 600s')
+})
+
+test('skips and folders count toward rate but only measured files contribute bytes',async t=>{
+  const {dir}=setup(t)
+  fs.mkdirSync(path.join(dir,'build'))
+  fs.writeFileSync(path.join(dir,'build','asset'),Buffer.alloc(1024))
+  fs.writeFileSync(path.join(dir,'other'),Buffer.alloc(256))
+  fs.mkdirSync(path.join(dir,'.git'))
+  fs.writeFileSync(path.join(dir,'.git','hidden'),Buffer.alloc(99))
+  const events=[]
+  const rows=await scan(dir,async()=>true,new AbortController().signal,undefined,
+    (n,s,rate,bytes)=>events.push({n,s,rate,bytes}))
+  assert.deepEqual(rows,[2,1,1,0,1024,0,256])
+  assert.deepEqual(events[0],{n:0,s:0,rate:0,bytes:0})
+  const last=events.at(-1)
+  assert.equal(last.n,4)
+  assert.equal(last.bytes,1280)
+  assert.ok(Number.isFinite(last.rate) && last.rate>0)
+})
+
+test('the notification Cancel button still aborts an in-flight scan',async t=>{
+  const {api}=setup(t)
+  let cancel
+  let disposed=false
+  api.window.withProgress=(opts,run)=>{
+    assert.equal(opts.cancellable,true)
+    return run({report(){}},{onCancellationRequested(fn){
+      cancel=fn
+      return {dispose(){disposed=true}}
+    }})
+  }
+  t.mock.method(fs.promises,'opendir',()=>{
+    cancel()
+    return new Promise(()=>{})
+  })
+  assert.equal(await refresh(api,new AbortController().signal),undefined)
+  assert.equal(disposed,true)
 })

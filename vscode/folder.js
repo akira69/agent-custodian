@@ -31,6 +31,20 @@ async function measure(...args) {
   return folderRows(JSON.stringify(values) + '\n')
 }
 
+function progressMessage(count, seconds, rate, bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
+  let unit = 0
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024
+    unit++
+  }
+  const size = bytes.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' ' + units[unit]
+  const speed = rate > 0 && rate < 0.1 ? '<0.1' :
+    rate.toLocaleString(undefined, { maximumFractionDigits: rate < 10 ? 1 : 0 })
+  const label = count === 1 ? ' entry' : ' entries'
+  return count.toLocaleString() + label + ' · ' + speed + '/s · ' + size + ' · ' + seconds + 's'
+}
+
 function trusted(api) {
   return api.workspace.isTrusted && !api.env.remoteName &&
     api.env.uiKind === api.UIKind.Desktop
@@ -67,10 +81,9 @@ async function refresh(api, signal) {
         if (!current() || controller.signal.aborted) return false
         stage = 'scanning'
         return true
-      }, controller.signal, 30000, (count, seconds) => {
+      }, controller.signal, 30000, (count, seconds, rate, bytes) => {
         entries = count
-        const unit = count === 1 ? 'entry' : 'entries'
-        progress.report({ message: count.toLocaleString() + ' ' + unit + ' checked · ' + seconds + 's' })
+        progress.report({ message: progressMessage(count, seconds, rate, bytes) })
       })
       if (current() && !controller.signal.aborted) {
         record(api, stage, 'complete', started, entries)
@@ -84,7 +97,6 @@ async function refresh(api, signal) {
         ['open', 'Cannot open this folder. Choose an accessible local folder outside links or synced placeholders.'],
         ['Unsupported folder', 'Choose a local project folder below the drive root.'],
         ['idle', 'No scan progress for 30 seconds. Try a smaller local subfolder.'],
-        ['deadline', 'Scan reached the five-minute limit. Try a smaller subfolder.'],
         ['measurement', 'A directory changed or could not be measured. Pause writes or try a smaller subfolder.']
       ])
       const code = reasons.has(error.message) ? error.message : 'unexpected'
@@ -101,4 +113,4 @@ async function refresh(api, signal) {
   })
 }
 
-module.exports = { registerDiagnostics, refresh, measure, folderRows }
+module.exports = { progressMessage, registerDiagnostics, refresh, measure, folderRows }

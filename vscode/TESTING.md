@@ -1,4 +1,4 @@
-# Building and checking the 0.5.1 preview
+# Building and checking the 0.5.2 preview
 
 Use Node 20+, npm and Python 3 on the build machine. Desktop users only need VS Code. The root of the source repository is the working directory for these commands.
 
@@ -10,7 +10,7 @@ python3 -I -B vscode/test/packaged.py
 python3 -I -B vscode/package_vsix.py
 ```
 
-The Python script writes an exclusive, deterministic agent-custodian-0.5.1.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
+The Python script writes an exclusive, deterministic agent-custodian-0.5.2.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
 
 ## Desktop acceptance
 
@@ -23,3 +23,7 @@ Path and identity rechecks can detect many changes but cannot prevent a concurre
 ## Saved reports
 
 Open vscode/test/sample.json and run **Agent Custodian · Show Report**. Expect 1,024 logical bytes including 256 protected bytes, a partial snapshot and three expired candidates. Editing or closing the document clears its results.
+
+## Long-running scan regression
+
+Run `node vscode/test/long-scan.js PATH_TO_EXTRACTED_EXTENSION_DIRECTORY` separately. Allow about six minutes. The first test delays 31 real directory reads by ten seconds apiece and checks that 62 entries and 124 logical bytes are reported after the old five-minute cutoff. The second stalls a directory read until the default inactivity timeout fires. Neither test changes the scanner clock.

@@ -36,17 +36,16 @@ function stable(a: BigIntStats, b: BigIntStats) {
 }
 
 export async function scan(folder: string, canStart: () => Promise<boolean>, signal: AbortSignal,
-  timeout = 30000, progress: (count: number, seconds: number) => void = () => {}) {
+  timeout = 30000, progress: (count: number, seconds: number, entriesPerSecond: number, bytes: number) => void = () => {}) {
   if (signal.aborted) throw new Error('Unsupported folder')
   const {root, parts} = selection(folder)
   const totals = [0, 0, 0, 0]
-  let files = 0, folders = 0, skipped = 0
+  let files = 0, folders = 0, skipped = 0, bytes = 0
   let lastActivity = performance.now()
   let stage = 'open'
   let finished = false
   let timer: NodeJS.Timeout | undefined
   let ticker: NodeJS.Timeout | undefined
-  let deadline: NodeJS.Timeout | undefined
   let interrupt!: (error: Error) => void
   const interrupted = new Promise<never>((_, reject) => { interrupt = reject })
   const cancel = () => interrupt(new Error('cancelled'))
@@ -78,11 +77,13 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
 
   let started = 0, lastCount = -1, lastSecond = -1
   function report() {
-    const seconds = Math.floor((performance.now() - started) / 1000)
+    const elapsed = (performance.now() - started) / 1000
+    const seconds = Math.floor(elapsed)
     if (finished || signal.aborted || (lastCount === count() && lastSecond === seconds)) return
     lastCount = count()
     lastSecond = seconds
-    progress(lastCount, seconds)
+    const rate = elapsed > 0 ? lastCount / elapsed : 0
+    progress(lastCount, seconds, rate, bytes)
   }
 
   async function verify(path: string, before: BigIntStats) {
@@ -114,7 +115,8 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
             skipped++
           } else if (stat.isFile()) {
             const size = Number(stat.size)
-            if (size < 0 || !Number.isSafeInteger(totals[group] + size)) throw new Error('overflow')
+            if (size < 0 || !Number.isSafeInteger(bytes + size)) throw new Error('overflow')
+            bytes += size
             totals[group] += size
             files++
           } else if (stat.isDirectory() && depth < 64) {
@@ -141,7 +143,6 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     if (!await canStart()) throw new Error('cancelled')
     check()
     stage = 'measurement'
-    deadline = setTimeout(() => interrupt(new Error('deadline')), 300000)
     started = performance.now()
     report()
     ticker = setInterval(report, 250)
@@ -149,7 +150,6 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     await visit(folder, original[original.length-1], 0, 3)
     await chain(original)
     check()
-    if (!Number.isSafeInteger(totals.reduce((a,b) => a+b))) throw new Error('overflow')
     report()
     return [files, folders, skipped, ...totals]
   }
@@ -158,14 +158,13 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     return await Promise.race([run(), interrupted])
   } catch (err) {
     const error = err as NodeJS.ErrnoException
-    const reason = ['idle','cancelled','deadline','changed','overflow'].includes(error.message)
+    const reason = ['idle','cancelled','changed','overflow'].includes(error.message)
       ? error.message : stage
     throw Object.assign(new Error(reason), {code: error.code, entries: count(),
       idleMs: Math.round(performance.now() - lastActivity)})
   } finally {
     finished = true
     clearTimeout(timer)
-    clearTimeout(deadline)
     clearInterval(ticker)
     signal.removeEventListener('abort', cancel)
   }
