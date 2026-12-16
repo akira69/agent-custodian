@@ -68,10 +68,17 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
       Buffer.from(folder).toString() !== folder || Buffer.byteLength(folder)>4095 || /[\x00-\x1f\x7f]/.test(folder)) {
     throw new Error('Unsupported folder')
   }
-  const child = spawn(join(__dirname, win ? 'list.exe' : 'list'), [folder], {
-    cwd: __dirname, env: win ? { SystemRoot: process.env.SystemRoot } : {},
-    windowsHide: true, shell: false
-  })
+  // Windows can deny launch before spawn returns a ChildProcess.
+  let child
+  try {
+    child = spawn(join(__dirname, win ? 'list.exe' : 'list'), [folder], {
+      cwd: __dirname, env: win ? { SystemRoot: process.env.SystemRoot } : {},
+      windowsHide: true, shell: false
+    })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    throw Object.assign(new Error('launch'), { code, entries: 0 })
+  }
   const scan = new Scan()
   let stopped = false
   const stop = () => {

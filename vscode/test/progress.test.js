@@ -90,3 +90,11 @@ test('progress closes on failure while the warning is still open', { timeout: 20
   assert.match(warning, /could not be measured/)
   assert.ok(finished)
 })
+
+test('synchronous EPERM launching the helper is distinct from folder access', async t => {
+  t.mock.method(childProcess, 'spawn', () => {
+    throw Object.assign(new Error('spawn PRIVATE_PATH EPERM'), { code: 'EPERM' })
+  })
+  await assert.rejects(scan(process.cwd(), async () => true, new AbortController().signal),
+    { message: 'launch', code: 'EPERM', entries: 0 })
+})
