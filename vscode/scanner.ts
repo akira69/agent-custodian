@@ -79,6 +79,8 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
     child.kill('SIGKILL')
   }
   let failure = 'open'
+  let helperError: string | undefined
+  let lastActivity = performance.now()
   let count = 0
   let lastCount = -1
   let lastSecond = -1
@@ -102,7 +104,7 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
     ticker = setInterval(report, 250)
     deadline = setTimeout(() => { failure = 'deadline'; stop() }, 300000)
   }
-  child.on('error', () => { failure = 'launch' })
+  child.on('error', (err: NodeJS.ErrnoException) => { failure = 'launch'; helperError = err.code })
   signal.addEventListener('abort', stop, { once: true })
   const closed = new Promise<boolean>(resolve => child.once('close', code => resolve(code === 0)))
   for (const stream of [child, child.stdin, child.stdout, child.stderr]) stream.on('error', stop)
@@ -112,6 +114,7 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
   try {
     for await (const line of lines) {
       check(!stopped)
+      lastActivity = performance.now()
       idle.refresh()
       if (!ready) {
         check(line === 'R')
@@ -141,7 +144,10 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
   } catch (error) {
     if (signal.aborted) throw new Error("cancelled")
     if (error instanceof Error && error.message === 'cancelled') throw error
-    throw new Error(failure)
+    throw Object.assign(new Error(failure), {
+      exitCode: child.exitCode, code: helperError, entries: count,
+      idleMs: Math.round(performance.now() - lastActivity)
+    })
   } finally {
     clearTimeout(idle)
     clearTimeout(deadline)

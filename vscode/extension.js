@@ -84,7 +84,10 @@ function register(api, context, refresh) {
 }
 
 function activate(context) {
-  register(require('vscode'), context, require('./folder').refresh)
+  const api = require('vscode')
+  const folder = require('./folder')
+  folder.registerDiagnostics(api, context)
+  register(api, context, folder.refresh)
 }
 
 module.exports = { activate, register }

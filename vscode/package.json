@@ -3,7 +3,7 @@
   "displayName": "Agent Custodian",
   "icon": "icon.png",
   "description": "Scan a local folder offline or view a saved Agent Custodian report.",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },
@@ -15,6 +15,8 @@
   },
   "contributes": {
     "commands": [
+      { "command": "agentCustodian.showDiagnostics", "title": "Agent Custodian · Show Diagnostics" },
+      { "command": "agentCustodian.copyDiagnostics", "title": "Agent Custodian · Copy Diagnostics" },
       { "command": "agentCustodian.refreshFolder", "title": "Agent Custodian · Scan Folder", "icon": "$(refresh)" },
       { "command": "agentCustodian.showReport", "title": "Agent Custodian · Show Report" }
     ],

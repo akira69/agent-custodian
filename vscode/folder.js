@@ -1,6 +1,7 @@
 'use strict'
 
 const app = 'Agent Custodian ' + require('./package.json').version
+const { record, warn, registerDiagnostics } = require('./diagnostics')
 const { scan } = require('./dist/scanner')
 
 function folderRows(text) {
@@ -52,6 +53,9 @@ async function refresh(api, signal) {
   return window.withProgress({
     location: api.ProgressLocation.Notification, title: 'Measuring folder', cancellable: true
   }, async (progress, token) => {
+    let stage = 'opening'
+    let entries = 0
+    const started = performance.now()
     const controller = new AbortController()
     const cancel = () => controller.abort()
     const listener = token.onCancellationRequested(cancel)
@@ -61,15 +65,22 @@ async function refresh(api, signal) {
       progress.report({ message: 'Opening folder…' })
       const result = await measure(uri.fsPath, async () => {
         if (!current() || controller.signal.aborted) return false
+        stage = 'confirmation'
         progress.report({ message: 'Waiting for confirmation…' })
         const choice = await window.showInformationMessage(
           app + ' · Scan this folder and its subfolders? Only file metadata will be measured.', { modal: true, detail: uri.fsPath }, 'Scan')
-        return choice === 'Scan' && current()
+        if (choice !== 'Scan' || !current()) return false
+        stage = 'scanning'
+        return true
       }, controller.signal, 30000, (count, seconds) => {
+        entries = count
         const unit = count === 1 ? 'entry' : 'entries'
         progress.report({ message: count.toLocaleString() + ' ' + unit + ' checked · ' + seconds + 's' })
       })
-      if (current() && !controller.signal.aborted) return result
+      if (current() && !controller.signal.aborted) {
+        record(api, stage, 'complete', started, entries)
+        return result
+      }
     } catch (error) {
       if (!current() || controller.signal.aborted || error.message === 'cancelled') return
       const reasons = new Map([
@@ -81,8 +92,14 @@ async function refresh(api, signal) {
         ['deadline', 'Scan reached the five-minute limit. Try a smaller subfolder.'],
         ['measurement', 'A directory changed or could not be measured. Pause writes or try a smaller subfolder.']
       ])
+      const code = reasons.has(error.message) ? error.message : 'unexpected'
+      const text = record(api, stage, code, started, entries, error)
+      const exit = error.exitCode >>> 0
+      let reason = reasons.get(code) || 'Could not measure this local folder.'
+      if (exit === 21) reason = 'A directory changed during measurement. Pause writes and retry.'
+      if (exit === 0xc0000022 || exit === 0x80070005) reason = 'Windows denied folder access. Try an accessible subfolder.'
       // An undismissed warning must not keep the progress notification running.
-      void window.showWarningMessage(app + ' · ' + (reasons.get(error.message) || 'Could not measure this local folder.'))
+      void warn(api, app + ' · ' + reason, text)
     } finally {
       listener.dispose()
       signal.removeEventListener('abort', cancel)
@@ -90,4 +107,4 @@ async function refresh(api, signal) {
   })
 }
 
-module.exports = { refresh, measure, folderRows }
+module.exports = { registerDiagnostics, refresh, measure, folderRows }

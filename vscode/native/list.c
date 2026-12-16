@@ -25,6 +25,10 @@ static int descend(const char *name) {
 #include <winternl.h>
 #include <wchar.h>
 
+// Windows diagnostics use numeric statuses only. 1000+ identifies a failed check.
+#undef CHECK
+#define CHECK(ok) do { if (!(ok)) ExitProcess(1000 + __LINE__); } while (0)
+
 static FILE_ID_INFO identity(HANDLE h) {
     FILE_ID_INFO id;
     FILE_BASIC_INFO basic;
@@ -42,8 +46,9 @@ static HANDLE child(HANDLE parent, WCHAR *name, size_t length) {
     OBJECT_ATTRIBUTES attrs = {.Length=sizeof attrs,.RootDirectory=parent,.ObjectName=&text,.Attributes=0x1000}; // OBJ_DONT_REPARSE
     IO_STATUS_BLOCK status;
     HANDLE h;
-    CHECK(NtOpenFile(&h, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, &attrs, &status,
-          FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT) == 0);
+    NTSTATUS result = NtOpenFile(&h, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, &attrs, &status,
+          FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT);
+    if (result != 0) ExitProcess((DWORD)result);
     identity(h);
     return h;
 }
@@ -91,11 +96,12 @@ static void visit(HANDLE h, int depth) {
             offset += e->NextEntryOffset;
         }
     }
-    CHECK(GetLastError()==ERROR_NO_MORE_FILES);
+    DWORD error=GetLastError();
+    if (error!=ERROR_NO_MORE_FILES) ExitProcess(0x80070000 | (error & 0xffff));
     free(page);
     CHECK(GetFileInformationByHandleEx(h, FileBasicInfo, &after, sizeof after));
-    CHECK(before.ChangeTime.QuadPart==after.ChangeTime.QuadPart &&
-          before.LastWriteTime.QuadPart==after.LastWriteTime.QuadPart);
+    if (before.ChangeTime.QuadPart!=after.ChangeTime.QuadPart ||
+        before.LastWriteTime.QuadPart!=after.LastWriteTime.QuadPart) ExitProcess(21);
     puts("U");
 }
 

@@ -78,7 +78,7 @@ test('desktop entry activates without starting a scan', async () => {
   const { runInNewContext } = require('node:vm')
   const manifest = require('../package.json')
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false)
-  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.refreshFolder', 'agentCustodian.showReport'])
+  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.showDiagnostics', 'agentCustodian.copyDiagnostics', 'agentCustodian.refreshFolder', 'agentCustodian.showReport'])
   assert.equal(manifest.contributes.configuration, undefined)
   assert.equal(manifest.dependencies, undefined)
   assert.equal(manifest.contributes.views.explorer[0].id, 'agentCustodian.report')
@@ -98,7 +98,7 @@ test('desktop entry activates without starting a scan', async () => {
   }
   const h = host((api, context) => {
     const report = load('../report', {})
-    load('../' + manifest.main, { './report': report, vscode: api, './folder': {} }).activate(context)
+    load('../' + manifest.main, { './report': report, vscode: api, './folder': { registerDiagnostics() {} } }).activate(context)
   })
   await h.command()
   assert.deepEqual(imports, ['./report', 'vscode', './folder'])
