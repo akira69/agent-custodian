@@ -1,8 +1,8 @@
-# Agent Custodian 1.0 RC 2
+# Agent Custodian 1.0 RC 3
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
-**Preview before you act.** Scans are read-only. On Windows, you can separately request a move to the Recycle Bin for selected local folders after confirmation. macOS and Linux remain read-only.
+**Preview before you act.** Scans are read-only. Windows has separate confirmation steps for Git worktree removal and Recycle Bin moves. Git worktree removal is permanent. macOS and Linux remain read-only.
 
 ## Start on Windows
 
@@ -13,7 +13,7 @@ Find what takes up space in local projects and agent folders. Compare scans, pre
 
 ## Windows support
 
-**Windows x64** — RC 1 passed automated clean-install and upgrade checks for measurements, rankings, preview, receipts and recovery verification. RC 2 adds the analysis and Windows workflow below. Test it first with disposable data.
+**Windows x64** — RC 1 passed automated clean-install and upgrade checks for measurements, rankings, preview, receipts and recovery verification. RC 3 adds two Git cleanup commands. Test it first with disposable data.
 
 **Still being verified on Windows**
 
@@ -38,6 +38,17 @@ A project-relative path in a spec or a plan with open tasks is a reason to keep 
 
 The check reads at most 128 Markdown files of up to 256 KiB each and 4 MiB overall. Changed, linked, unreadable or oversized documents can leave gaps. It never executes instructions or follows links from the documents. Results stay in memory with the scan, outside diagnostics, exports and trend history. They never authorize cleanup.
 
+## Git cleanup on Windows
+
+Install Git for Windows in its standard location. Run **Scan Folder** on the main checkout of a trusted local repository under your Windows profile. Only items inside the scan are considered. Close terminals, editors and tools using the targets. Run **Check Superpowers plans and specs** first if you want document checks.
+
+- **Cleanup → Check and remove merged worktrees** checks registration, local branch history, locks, pending Git operations and working files. Select a local base if prompted. Only a clean linked checkout with a commit already reachable from that base can proceed. Staged, unstaged, untracked and ignored files block the action. Squash or rebase merges can remain unproven. The extension does not fetch or contact a hosting provider.
+- **Cleanup → Check and recycle local artifacts** checks immediate files and subfolders in recognized artifact folders, including `local_artifacts`. Tracked files, staged changes, unignored files and detected sensitive material block the action. A Git ignore rule cannot prove something is disposable. Only choose items you can recreate. The picker includes up to 1,000 direct artifact files.
+
+Choose up to ten items to check. Review the reasons for any exclusions. Select again from the eligible items and confirm the full paths. The extension checks each target again before acting. A failure stops the batch. Previous operations may already have completed.
+
+**Worktrees bypass the Recycle Bin.** Git removes the selected checkout and its registration using `git worktree remove` without force. The branch stays. Git cannot recover ignored or unsaved files that changed after the checks. Artifact cleanup requests the Windows Recycle Bin separately. Never use these actions on a shared, synced or changing folder. The checks cannot prove exclusive access, identify all running tools, or make inspection and removal atomic.
+
 ## Windows Recycle Bin
 
 1. Scan a local folder within your own Windows profile on the system drive. Choose **Cleanup → Select items for preview**. Pick up to ten older dependency, build or cache folders you know how to recreate.
@@ -46,11 +57,11 @@ The check reads at most 128 Markdown files of up to 256 KiB each and 4 MiB overa
 
 There is no permanent-delete retry. Windows controls retention and recovery. The extension cannot guarantee recovery, exclusive access or detection of every mount, sync location or alternate stream. Use only stable, private folders. Keep backups. Avoid changing files while the operation runs.
 
-Detected Git trees, agent storage, shared markers, worktrees and local artifact collections stay protected. **Other** is for inspection only. The extension never selects files for removal based solely on age.
+The ordinary folder preview excludes Git trees and local artifact collections. Use the separate commands above for those. Agent history and shared storage remain protected. **Other** is for inspection only. The extension never selects files for removal based solely on age.
 
 ## Installation
 
-Use **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. The TypeScript scanner runs inside VS Code without Python, external executables or runtime downloads.
+Use **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. The TypeScript scanner runs inside VS Code without Python or external executables. Only the separate Git cleanup commands call installed Git.
 
 ## Explorer → Agent Custodian
 
@@ -58,7 +69,7 @@ Choose **Scan Folder** for a local project, or **Scan Agent Storage** to pick a 
 
 - **Report** shows measured totals and expandable categories. Open **Other** to browse its folder sizes, file types and 20 largest files. File types are inferred from extensions. The largest-file list also appears in the other totals, so do not add these numbers together.
 - **Report → Largest Folders** ranks folders by total logical size within their parent. Expand a folder to drill down, with 50 entries per page. Use the folder action to reveal it in VS Code or the system file manager. A file row reveals its containing folder.
-- **Agents & Worktrees** shows known folder conventions, possible worktrees and session storage inside your selection. Names are hints. The extension does not verify ownership, Git registrations, merge state or active sessions.
+- **Agents & Worktrees** shows known folder conventions, possible worktrees and session storage inside your selection. Names are hints. Only the separate Git commands check registration and merge state. Ownership and active sessions still require your review.
 - **Cleanup** groups dependency, build and cache folders unchanged for at least the configured age (14 days by default). It excludes recent, incomplete and marked trees, detected agent and session locations and certain sensitive or hard-linked files. Expand exclusions to see the reason. The size is the logical total to review. It is neither guaranteed savings nor a deletion recommendation. Git tracking, process usage, holds and recovery have not been checked. Selecting folders only prepares a preview.
 
 - **Report → Overview** opens the editor dashboard. Use Name and Size to sort. Report also ranks the largest 20 files and file types across all categories.
@@ -88,7 +99,7 @@ Select one or more local project folders in Scan Folder. Duplicate and nested se
 
 Under User Settings search for Agent Custodian. Set maximum depth (0 to 64), minimum file size in bytes, exact excluded names (case insensitive), review age in days or additional agent locations. Excluded entries count as skipped. The agent picker also includes VS Code Insiders, chat locations and Vibe Kanban on Linux. Locations are suggestions and are never scanned without selection.
 
-Agents & Worktrees → Repository review lists directories with a .git marker and possible worktrees. It never follows a gitfile or inspects Git internals. Unknown registration, ownership, activity, change, merge and lock status block cleanup. Checkpoint folders and possible database sidecars are metadata hints.
+Agents & Worktrees → Repository review lists directories with a .git marker and possible worktrees. This metadata view never follows a gitfile or inspects Git internals. Unknown registration, ownership, activity, change, merge and lock status block cleanup. Checkpoint folders and possible database sidecars are metadata hints.
 
 Report → Export summary as JSON opens an unsaved plain-text editor containing JSON with aggregate counts and filter parameters. Use Save As with a .json extension to keep the report privately. Show Report reads this summary in the active editor. The folder-summary-v1 format is specific to VS Code and carries no recovery state or cleanup authorization.
 

@@ -122,7 +122,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         if (detail) {
           if (key === '.archive-ready') detail.ready = 'invalid'
           if (key === '.hold' || key === '.hg' || key === '.svn' || key === '.git') detail.containsProtected = true
-          if (key === '.keep') detail.keep = true
+          if (key === '.keep' || key === '.hold') detail.keep = true
           if (key === '.shared') detail.shared = true
           if (key === '.active') detail.active = true
           if (detail.keep || detail.shared || detail.active) detail.containsProtected = true

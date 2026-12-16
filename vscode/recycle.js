@@ -117,4 +117,4 @@ async function recycle(api,index,picks,current,invalidate,allow=personal) {
   invalidate()
   return window.showInformationMessage('Moved '+moved+' folders to the Recycle Bin. Scan again for updated totals.')
 }
-module.exports={recycle,personal,canonical}
+module.exports={recycle,personal,canonical,inside,unsafe}

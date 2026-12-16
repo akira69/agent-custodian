@@ -2,7 +2,7 @@
 
 Set the test temp directory to a disposable local folder outside protected paths, agent roots and Git trees. A protected ancestor will correctly block even the mock provider positive controls.
 
-Use Node 20+, npm and Python 3 on the build machine. Desktop users only need VS Code. The root of the source repository is the working directory for these commands.
+Use Node 20+, npm, Git and Python 3 on the build machine. The Git integration suite creates disposable repositories, runs a non-forced removal of a synthetic linked checkout and mocks Windows trash. Desktop scans need only VS Code. The two Git commands also need installed Git. The root of the source repository is the working directory for these commands.
 
 ```sh
 npm ci --prefix vscode/build --ignore-scripts

@@ -1,0 +1,143 @@
+'use strict'
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const fs=require('node:fs')
+const path=require('node:path')
+const os=require('node:os')
+const {execFileSync}=require('node:child_process')
+const {Inventory}=require('../dist/inventory')
+const {scan}=require('../dist/scanner')
+const {cleanup,inspect,candidates}=require('../gitCleanup')
+const {repository}=require('../gitChecks')
+
+async function project(t,worktree=true) {
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ac-git-')))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const tree=path.join(root,'.worktrees','done')
+  const artifacts=path.join(root,'local_artifacts')
+  const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+    '-c','commit.gpgSign=false','-c','core.hooksPath='+path.join(root,'empty-hooks'),...args],
+    {cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+  const write=(file,text)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text)}
+  git('init','-b','main')
+  write(path.join(root,'.gitignore'),'.worktrees/\nlocal_artifacts/output/\nlocal_artifacts/*.log\n*.temp\n')
+  write(path.join(root,'source.txt'),'baseline')
+  write(path.join(artifacts,'record.txt'),'tracked')
+  git('add','.')
+  git('commit','-m','baseline')
+  if(worktree) git('worktree','add','-b','feature',tree)
+  write(path.join(artifacts,'output','render.bin'),'generated')
+  write(path.join(artifacts,'trace.log'),'generated')
+  write(path.join(artifacts,'draft.txt'),'unknown')
+  const measure=async()=>{
+    const index=new Inventory(root)
+    await scan(root,async()=>true,new AbortController().signal,30000,undefined,index)
+    return index
+  }
+  const h={root,tree,artifacts,git,write,measure,live:true,trash:[],messages:[],confirm:true}
+  h.api={env:{uiKind:1},UIKind:{Desktop:1},Uri:{file:fsPath=>({scheme:'file',fsPath})},ProgressLocation:{Notification:1},
+    workspace:{isTrusted:true,textDocuments:[],workspaceFolders:[],getConfiguration:()=>({get:()=>true}),
+      fs:{delete:async(uri,options)=>h.trash.push({uri,options})}},
+    window:{showInformationMessage:m=>h.messages.push(m),
+      showWarningMessage:async(m,opts,yes)=>{h.messages.push(m,opts?.detail);if(yes==='Review Eligible Items')return yes;if(yes){h.modal=opts;await h.before?.();return h.confirm?yes:undefined}},
+      showQuickPick:(items,opts)=>opts.canPickMany?items.filter(o=>!h.pick||h.pick.includes(o.item.name)):items[0],
+      withProgress:(_,run)=>run({report(){}},{isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})})}}
+  h.run=async isTree=>cleanup(h.api,await measure(),isTree,()=>h.live,()=>{h.invalidated=true},p=>p.startsWith(root+path.sep))
+  return h
+}
+
+test('approved clean merged linked worktree removal keeps branch and primary checkout',async t=>{
+  const h=await project(t)
+  h.git('-C',h.tree,'commit','--allow-empty','-m','work')
+  h.git('merge','--ff-only','feature')
+  const original=h.git('rev-parse','feature')
+  await h.run(true)
+  assert.equal(fs.existsSync(h.tree),false,h.messages.join(' '))
+  assert.equal(h.git('rev-parse','feature'),original)
+  assert.equal(h.git('worktree','list','--porcelain').split('worktree ').length,2)
+  assert.equal(h.invalidated,true)
+  assert.ok(h.modal.modal && h.modal.detail.includes(h.tree) && h.modal.detail.includes('No Recycle Bin'))
+  assert.equal(h.trash.length,0)
+})
+
+test('dirty, locked, unmerged, ignored and hidden changes stay protected',async t=>{
+  const h=await project(t)
+  const file=path.join(h.tree,'source.txt')
+  const verify=async pattern=>{
+    h.messages=[]
+    await h.run(true)
+    assert.ok(fs.existsSync(h.tree))
+    assert.match(h.messages.join(' '),pattern)
+    assert.equal(h.modal,undefined)
+  }
+  h.git('worktree','lock',h.tree)
+  await verify(/Locked/)
+  h.git('worktree','unlock',h.tree)
+  h.write(path.join(h.tree,'local.temp'),'ignored')
+  await verify(/ignored files/)
+  fs.unlinkSync(path.join(h.tree,'local.temp'))
+  h.write(path.join(h.tree,'other'),'new')
+  await verify(/untracked files/)
+  fs.unlinkSync(path.join(h.tree,'other'))
+  h.write(file,'changed')
+  await verify(/unstaged/)
+  h.git('-C',h.tree,'update-index','--assume-unchanged','source.txt')
+  await verify(/Hidden index/)
+  h.git('-C',h.tree,'update-index','--no-assume-unchanged','source.txt')
+  h.git('-C',h.tree,'add','source.txt')
+  await verify(/staged/)
+  h.git('-C',h.tree,'commit','-m','unmerged')
+  await verify(/merge.*not proven/)
+})
+
+test('decline, superseded scan, open editor and late ignored file prevent removal',async t=>{
+  const h=await project(t)
+  h.confirm=false
+  await h.run(true)
+  assert.ok(h.modal)
+  h.confirm=true
+  h.before=()=>{h.live=false}
+  await h.run(true)
+  assert.ok(fs.existsSync(h.tree))
+  h.live=true
+  h.api.workspace.textDocuments.push({uri:h.api.Uri.file(path.join(h.tree,'source.txt'))})
+  h.modal=undefined
+  await h.run(true)
+  assert.equal(h.modal,undefined)
+  h.api.workspace.textDocuments=[]
+  h.before=()=>h.write(path.join(h.tree,'late.temp'),'local')
+  await h.run(true)
+  assert.ok(fs.existsSync(path.join(h.tree,'late.temp')))
+  assert.equal(h.invalidated,undefined)
+})
+
+test('only selected ignored artifact files and subfolders go to simulated trash',async t=>{
+  const h=await project(t,false)
+  h.pick=['trace.log','output','record.txt','draft.txt']
+  await h.run(false)
+  assert.match(h.messages.join(' '),/Tracked or staged/)
+  assert.match(h.messages.join(' '),/Untracked work/)
+  assert.deepEqual(h.trash.map(r=>path.basename(r.uri.fsPath)).sort(),['output','trace.log'],h.messages.join(' '))
+  assert.ok(h.trash.every(r=>r.options.useTrash))
+  assert.ok(!h.modal.detail.includes('draft.txt'))
+  assert.ok(h.invalidated)
+})
+
+test('changes, new tracked files and an open Superpowers plan block artifact moves',async t=>{
+  const h=await project(t,false)
+  h.pick=['output']
+  const file=path.join(h.artifacts,'output','render.bin')
+  h.before=()=>h.write(file,'changed')
+  await h.run(false)
+  assert.ok(h.modal)
+  assert.deepEqual(h.trash,[])
+  const index=await h.measure()
+  const repo=await repository(h.root)
+  const item=candidates(index,repo,false).find(d=>d.name==='output')
+  index.evidence={linked:new Map([[item,[{plan:true,open:1}]]])}
+  await assert.rejects(inspect(h.api,index,repo,item,null,false,new AbortController().signal),/unfinished/)
+  h.git('add','-f',file)
+  await h.run(false)
+  assert.deepEqual(h.trash,[])
+  assert.match(h.messages.join(' '),/Tracked or staged/)
+})

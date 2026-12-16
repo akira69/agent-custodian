@@ -89,7 +89,7 @@ def check(base, modes):
             expat.ParserCreate("UTF-8").Parse(data, True)
         expected.update("extension/" + name for name in (
             "LICENSE.txt", "README.md", "icon.png", "package.json", "extension.js",
-            "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
+            "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
         ))
         if sorted(archive.namelist()) != sorted(expected):
             raise AssertionError("Unexpected VSIX payload")
@@ -98,7 +98,11 @@ def check(base, modes):
                 raise AssertionError("Executable in VSIX")
             if entry.filename.endswith(".js"):
                 source = archive.read(entry)
-                if any(marker in source for marker in (b"child_process", b"list.exe", b"process.dlopen", b".node'")):
+                if entry.filename == "extension/gitChecks.js":
+                    assert source.count(b"require('node:child_process').execFile") == 1 and b"shell:false" in source
+                elif b"child_process" in source:
+                    raise AssertionError("Only the explicit Git cleanup check may launch Git")
+                if any(marker in source for marker in ( b"list.exe", b"process.dlopen", b".node'")):
                     raise AssertionError("External process or native dependency in VSIX")
         archive.extractall(base)
     # Run the recovery host double against the extracted modules with an empty tool path.

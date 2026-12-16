@@ -145,6 +145,8 @@ export class Inventory {
   agentRoots: Directory[] = []
   worktrees: Directory[] = []
   artifacts: Directory[] = []
+  artifactFiles: {parent:Directory,name:string,bytes:number,dev:bigint,ino:bigint}[] = []
+  omittedArtifactFiles = 0
   sessions: Directory[] = []
   types = new Map<string,number>()
   largest: {name:string, bytes:number, parent:Directory}[] = []
@@ -197,6 +199,10 @@ export class Inventory {
       if (this.documents.length<128 && stat.nlink===1n && size<=256*1024 && stat.ino)
         this.documents.push({dir,name,stat})
       else this.omittedDocuments++
+    }
+    if (artifactFolder.test(dir.name)) {
+      if (this.artifactFiles.length<1000) this.artifactFiles.push({parent:dir,name,bytes:size,dev:stat.dev,ino:stat.ino})
+      else this.omittedArtifactFiles++
     }
     dir.direct += size
     dir.files++

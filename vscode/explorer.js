@@ -137,7 +137,7 @@ function reportTree(index, values, snapshot, samples=[]) {
     section('Checkpoint folders','history',String(index.checkpoints.length),()=>
       index.checkpoints.length ? folders(index.checkpoints,false,true) : [note('No known checkpoint folders')]),
     {label:'Possible database sidecars',description:size(index.sidecarBytes),tooltip:'Included in totals. File names ending in -wal, -shm or -journal.'},
-    note('Session history and worktrees are review only')
+    note('Session history is protected. Check linked worktrees under Cleanup.')
   ])
   const tips = ['Verify a lockfile and reinstall procedure. Keep custom packages.',
     'Check for release artifacts and hand-built exports before rebuilding.',
@@ -145,8 +145,11 @@ function reportTree(index, values, snapshot, samples=[]) {
   const cleanup = section('Cleanup','checklist',size(preview.bytes)+' to review',()=>[
     {label:process.platform==='win32' ? 'Preview first · Recycle Bin requires confirmation' : 'Read-only · no cleanup authorized',icon:'shield',
       tooltip:'Logical sizes only. Git status, active processes, holds and recovery are unverified.'},
+    action('Check and remove merged worktrees…','git-branch','agentCustodian.cleanWorktrees'),
+    action('Check and recycle local artifacts…','archive','agentCustodian.cleanArtifacts'),
+    ...(index.omittedArtifactFiles ? [note(index.omittedArtifactFiles+' files beyond the 1,000 direct artifact file limit')] : []),
     action('Select items for preview…','checklist','agentCustodian.previewPlan'),
-    note('Git, usage and holds unverified'),
+    note('Ordinary previews do not check Git or running processes.'),
     section('Archives and backups','archive',size(index.archiveBytes)+' in files',()=>[
       note('Review only · may contain unique data'),
       {label:'Archive and backup files',description:index.archiveCount.toLocaleString()},
@@ -207,7 +210,7 @@ function createPanel(api,context,notify=()=>{}) {
   let selection, recycling=false, picker=0
   let checking=false
   async function checkSuperpowers() {
-    if (!live() || checking) return
+    if (!live() || checking || recycling) return
     if (!index || index.agent || !index.documents?.length)
       return api.window.showInformationMessage('Scan the project root with Scan Folder. Include docs/superpowers/plans or specs and the worktrees or local artifacts to compare. Only small local Markdown files qualify.')
     const original=index, batch=scans
@@ -228,6 +231,18 @@ function createPanel(api,context,notify=()=>{}) {
       active=new WeakSet()
       notify()
     } finally { checking=false }
+  }
+  async function gitCleanup(tree) {
+    if (recycling || checking || !live()) return
+    if (!index) return api.window.showInformationMessage('Scan your main Git checkout first.')
+    const original=index, batch=scans
+    recycling=true
+    try {
+      await require('./gitCleanup').cleanup(api,index,tree,
+        ()=>live() && original===index && batch===scans,()=>{
+          if (batch===scans) { set([]); notify() }
+        })
+    } finally { recycling=false }
   }
   async function recycleSelected() {
     if (process.platform!=='win32' || recycling || !live()) return
@@ -310,6 +325,8 @@ function createPanel(api,context,notify=()=>{}) {
     try { await saved } catch { void api.window.showWarningMessage('Could not clear saved trends.') }
   }
   context.subscriptions.push(
+    api.commands.registerCommand('agentCustodian.cleanWorktrees',()=>gitCleanup(true)),
+    api.commands.registerCommand('agentCustodian.cleanArtifacts',()=>gitCleanup(false)),
     api.commands.registerCommand('agentCustodian.checkSuperpowers',checkSuperpowers),
     api.commands.registerCommand('agentCustodian.recycleSelected',recycleSelected),
     api.commands.registerCommand('agentCustodian.previewPlan', selectItems),
