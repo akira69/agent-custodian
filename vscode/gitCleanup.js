@@ -27,6 +27,13 @@ async function identity(index,item,tree) {
   const target=path.join(index.folder,relative(item))
   check(inside(index.folder,target) && !unsafe.test(target) && !target.split(path.sep).some(p=>forbidden.test(p)),'Protected location')
   check(!index.agent && !index.root.protected && !index.root.active && !index.root.shared && !index.root.keep,'Protected scan root')
+  for(let p=path.dirname(index.folder);;p=path.dirname(p)) {
+    const stat=await fs.lstat(p,{bigint:true})
+    check(stat.isDirectory() && !stat.isSymbolicLink() &&
+      (process.platform!=='win32' || stat.dev===index.root.dev),'Nonlocal or linked ancestor')
+    for (const marker of holds) check(await absent(path.join(p,marker)),'Active, shared or held ancestor')
+    if (p===path.dirname(p)) break
+  }
   const chain=[]
   for(let d=item;d;d=d.parent) chain.unshift(d)
   let p=index.folder
@@ -37,6 +44,7 @@ async function identity(index,item,tree) {
       same(p,await fs.realpath(p)))
     if (stat.isFile()) { check(d===item && !tree && !d.children && stat.nlink===1n);continue }
     check(stat.isDirectory())
+    if (!tree && d===item) check(!d.protected,'Protected artifact directory')
     for (const marker of holds) check(await absent(path.join(p,marker)),'Active, shared or held folder')
     if (d!==index.root && !(tree && d===item)) check(await absent(path.join(p,'.git')),'Nested checkout')
     check(!d.agent && !d.active && !d.keep && !d.shared,'Agent, active or shared location')
@@ -151,7 +159,7 @@ async function cleanup(api,index,tree,current,invalidate,allow=personal) {
     const kept=checked.filter(o=>!o.result)
     const eligible=checked.filter(o=>o.result)
     if (kept.length) {
-      const response=await window.showWarningMessage('Keeping '+kept.length+' items',{modal:true,
+      const response=await window.showWarningMessage('Keeping '+kept.length+(kept.length===1?' item':' items'),{modal:true,
         detail:kept.map(o=>o.label+' — '+o.detail).join('\n')},...(eligible.length?['Review Eligible Items']:[]))
       if (response!=='Review Eligible Items') return
     }

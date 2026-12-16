@@ -11,8 +11,10 @@ const {cleanup,inspect,candidates}=require('../gitCleanup')
 const {repository}=require('../gitChecks')
 
 async function project(t,worktree=true) {
-  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ac-git-')))
-  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const box=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ac-git-')))
+  t.after(()=>fs.rmSync(box,{recursive:true,force:true}))
+  const root=path.join(box,'test project')
+  fs.mkdirSync(root)
   const tree=path.join(root,'.worktrees','done')
   const artifacts=path.join(root,'local_artifacts')
   const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
@@ -140,4 +142,33 @@ test('changes, new tracked files and an open Superpowers plan block artifact mov
   await h.run(false)
   assert.deepEqual(h.trash,[])
   assert.match(h.messages.join(' '),/Tracked or staged/)
+})
+
+test('a new shared marker above the repository blocks both confirmed actions',async t=>{
+  const h=await project(t)
+  const marker=path.join(path.dirname(h.root),'.shared')
+  for(const tree of [true,false]){
+    h.pick=tree?['done']:['trace.log']
+    h.modal=undefined
+    h.before=()=>h.write(marker,'hold')
+    await h.run(tree)
+    assert.ok(h.modal)
+    assert.ok(fs.existsSync(h.tree))
+    assert.deepEqual(h.trash,[])
+    assert.match(h.messages.join(' '),/shared or held ancestor/)
+    fs.unlinkSync(marker)
+  }
+})
+
+test('protected directories directly inside local artifacts never reach confirmation or trash',async t=>{
+  const h=await project(t)
+  h.pick=['file-history','session-state','checkpoints']
+  for(const name of h.pick) {
+    const folder=path.join(h.artifacts,name)
+    fs.mkdirSync(folder)
+    h.write(path.join(folder,'case.temp'),'protected')
+  }
+  await h.run(false)
+  assert.equal(h.modal,undefined,h.messages.join(' '))
+  assert.deepEqual(h.trash,[])
 })
