@@ -28,7 +28,7 @@ test('counts ordinary files, excludes links and .git, and groups by outermost ma
   assert.deepEqual(await scan(dir,yes,signal),[4,4,2,11,2,3,5])
 })
 
-test('refuses linked ancestors, linked root, drive root, git metadata and relative paths before confirmation', async t => {
+test('refuses linked ancestors, linked root, drive root, git metadata and relative paths before starting', async t => {
   const dir = tree(t)
   const link = dir+'-link'
   fs.mkdirSync(path.join(dir,'nested'))
@@ -40,7 +40,7 @@ test('refuses linked ancestors, linked root, drive root, git metadata and relati
   }
 })
 
-test('a folder replaced by a junction during confirmation cannot be scanned', async t => {
+test('a folder replaced by a junction before traversal cannot be scanned', async t => {
   const dir = tree(t)
   await assert.rejects(scan(dir,async()=>{
     fs.renameSync(dir, dir+'-old')

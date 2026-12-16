@@ -35,7 +35,7 @@ function stable(a: BigIntStats, b: BigIntStats) {
     a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
 }
 
-export async function scan(folder: string, confirm: () => Promise<boolean>, signal: AbortSignal,
+export async function scan(folder: string, canStart: () => Promise<boolean>, signal: AbortSignal,
   timeout = 30000, progress: (count: number, seconds: number) => void = () => {}) {
   if (signal.aborted) throw new Error('Unsupported folder')
   const {root, parts} = selection(folder)
@@ -59,7 +59,7 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
     timer?.refresh()
   }
 
-  // Recheck all selected ancestors after the modal and before publishing.
+  // Recheck all selected ancestors before traversal and before publishing.
   async function chain(previous?: BigIntStats[]) {
     const pathStats: BigIntStats[] = []
     let current = root
@@ -138,16 +138,10 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
     timer = setTimeout(idle, timeout)
     const original = await chain()
     check()
-    clearTimeout(timer)
-    timer = undefined
-    stage = 'confirmation'
-    deadline = setTimeout(() => interrupt(new Error('confirmation')), 120000)
-    if (!await confirm()) throw new Error('cancelled')
+    if (!await canStart()) throw new Error('cancelled')
     check()
-    clearTimeout(deadline)
     stage = 'measurement'
     deadline = setTimeout(() => interrupt(new Error('deadline')), 300000)
-    timer = setTimeout(idle, timeout)
     started = performance.now()
     report()
     ticker = setInterval(report, 250)
@@ -164,7 +158,7 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
     return await Promise.race([run(), interrupted])
   } catch (err) {
     const error = err as NodeJS.ErrnoException
-    const reason = ['idle','confirmation','cancelled','deadline','changed','overflow'].includes(error.message)
+    const reason = ['idle','cancelled','deadline','changed','overflow'].includes(error.message)
       ? error.message : stage
     throw Object.assign(new Error(reason), {code: error.code, entries: count(),
       idleMs: Math.round(performance.now() - lastActivity)})

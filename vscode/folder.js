@@ -40,7 +40,7 @@ async function refresh(api, signal) {
   const { window } = api
   if (!trusted(api)) throw new Error('Local desktop required')
   const picked = await window.showOpenDialog({
-    title: app + ' · Scan Folder', openLabel: 'Select folder',
+    title: app + ' · Scan Folder', openLabel: 'Scan Folder',
     canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
     availableFileSystems: ['file']
   })
@@ -65,11 +65,6 @@ async function refresh(api, signal) {
       progress.report({ message: 'Opening folder…' })
       const result = await measure(uri.fsPath, async () => {
         if (!current() || controller.signal.aborted) return false
-        stage = 'confirmation'
-        progress.report({ message: 'Waiting for confirmation…' })
-        const choice = await window.showInformationMessage(
-          app + ' · Scan this folder and its subfolders? Only file metadata will be measured.', { modal: true, detail: uri.fsPath }, 'Scan')
-        if (choice !== 'Scan' || !current()) return false
         stage = 'scanning'
         return true
       }, controller.signal, 30000, (count, seconds) => {
@@ -89,7 +84,6 @@ async function refresh(api, signal) {
         ['open', 'Cannot open this folder. Choose an accessible local folder outside links or synced placeholders.'],
         ['Unsupported folder', 'Choose a local project folder below the drive root.'],
         ['idle', 'No scan progress for 30 seconds. Try a smaller local subfolder.'],
-        ['confirmation', 'Confirmation expired after two minutes. Start Scan Folder again.'],
         ['deadline', 'Scan reached the five-minute limit. Try a smaller subfolder.'],
         ['measurement', 'A directory changed or could not be measured. Pause writes or try a smaller subfolder.']
       ])

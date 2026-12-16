@@ -17,7 +17,7 @@ function setup(t) {
     ProgressLocation:{Notification:15},
     window:{
       showOpenDialog:async()=>[{scheme:'file',fsPath:dir}],
-      showInformationMessage:async()=> 'Scan',
+      showInformationMessage:assert.fail,
       withProgress:(_,run)=>run({report: v=>messages.push(v.message)},
         {onCancellationRequested:()=>({dispose(){}})})
     }
