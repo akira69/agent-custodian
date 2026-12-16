@@ -1,6 +1,7 @@
 {
   "name": "agent-custodian",
   "displayName": "Agent Custodian",
+  "icon": "icon.png",
   "description": "Scan a local folder offline or view a saved Agent Custodian report.",
   "version": "0.4.0",
   "private": true,
