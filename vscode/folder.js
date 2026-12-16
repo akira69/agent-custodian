@@ -50,7 +50,7 @@ async function refresh(api, signal) {
     throw new Error('Invalid folder')
   }
   return window.withProgress({
-    location: api.ProgressLocation.Notification, title: app + ' · Measuring folder', cancellable: true
+    location: api.ProgressLocation.Notification, title: 'Measuring folder', cancellable: true
   }, async (progress, token) => {
     const controller = new AbortController()
     const cancel = () => controller.abort()
@@ -58,12 +58,17 @@ async function refresh(api, signal) {
     signal.addEventListener('abort', cancel)
     try {
       if (!current() || token.isCancellationRequested) return
+      progress.report({ message: 'Opening folder…' })
       const result = await measure(uri.fsPath, async () => {
         if (!current() || controller.signal.aborted) return false
+        progress.report({ message: 'Waiting for confirmation…' })
         const choice = await window.showInformationMessage(
           app + ' · Scan this folder and its subfolders? Only file metadata will be measured.', { modal: true, detail: uri.fsPath }, 'Scan')
         return choice === 'Scan' && current()
-      }, controller.signal, 30000, count => progress.report({ message: count.toLocaleString() + ' entries checked' }))
+      }, controller.signal, 30000, (count, seconds) => {
+        const unit = count === 1 ? 'entry' : 'entries'
+        progress.report({ message: count.toLocaleString() + ' ' + unit + ' checked · ' + seconds + 's' })
+      })
       if (current() && !controller.signal.aborted) return result
     } catch (error) {
       if (!current() || controller.signal.aborted || error.message === 'cancelled') return
@@ -76,7 +81,8 @@ async function refresh(api, signal) {
         ['deadline', 'Scan reached the five-minute limit. Try a smaller subfolder.'],
         ['measurement', 'A directory changed or could not be measured. Pause writes or try a smaller subfolder.']
       ])
-      await window.showWarningMessage(app + ' · ' + (reasons.get(error.message) || 'Could not measure this local folder.'))
+      // An undismissed warning must not keep the progress notification running.
+      void window.showWarningMessage(app + ' · ' + (reasons.get(error.message) || 'Could not measure this local folder.'))
     } finally {
       listener.dispose()
       signal.removeEventListener('abort', cancel)

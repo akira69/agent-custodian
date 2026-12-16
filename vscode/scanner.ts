@@ -61,7 +61,7 @@ export class Scan {
   }
 }
 
-export async function scan(folder: string, confirm: () => Promise<boolean>, signal: AbortSignal, timeout = 30000, progress: (count: number) => void = () => {}) {
+export async function scan(folder: string, confirm: () => Promise<boolean>, signal: AbortSignal, timeout = 30000, progress: (count: number, seconds: number) => void = () => {}) {
   const win = process.platform === 'win32'
   if (signal.aborted || !isAbsolute(folder) || (win && !/^[A-Za-z]:\\[^\\]/.test(folder)) ||
       (!win && (!/^\/[^/]/.test(folder) || folder.split('/').some(p => ['.', '..', '.git'].includes(p.toLowerCase())))) ||
@@ -80,11 +80,26 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
   }
   let failure = 'open'
   let count = 0
-  let lastUpdate = 0
+  let lastCount = -1
+  let lastSecond = -1
+  let startedAt = 0
+  let ticker: NodeJS.Timeout | undefined
+  // UI ticks never refresh the idle timeout. Only helper output does.
+  const report = () => {
+    if (stopped || signal.aborted) return
+    const seconds = Math.floor((performance.now() - startedAt) / 1000)
+    if (count === lastCount && seconds === lastSecond) return
+    lastCount = count
+    lastSecond = seconds
+    progress(count, seconds)
+  }
   let deadline: NodeJS.Timeout | undefined
   let idle = setTimeout(() => { failure = 'idle'; stop() }, timeout)
   const started = () => {
     failure = 'measurement'
+    startedAt = performance.now()
+    report()
+    ticker = setInterval(report, 250)
     deadline = setTimeout(() => { failure = 'deadline'; stop() }, 300000)
   }
   child.on('error', () => { failure = 'launch' })
@@ -115,15 +130,14 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
         ready = true
       } else {
         const answer = scan.accept(line)
-        if (line !== 'U' && line !== 'E' && ++count % 1000 === 0 && Date.now() - lastUpdate >= 200) {
-          progress(count)
-          lastUpdate = Date.now()
-        }
+        if (line !== 'U' && line !== 'E' && ++count === 1) report()
         if (answer) child.stdin.write(answer)
       }
     }
     check(await closed && !stopped && ready)
-    return scan.result()
+    const result = scan.result()
+    report()
+    return result
   } catch (error) {
     if (signal.aborted) throw new Error("cancelled")
     if (error instanceof Error && error.message === 'cancelled') throw error
@@ -131,6 +145,7 @@ export async function scan(folder: string, confirm: () => Promise<boolean>, sign
   } finally {
     clearTimeout(idle)
     clearTimeout(deadline)
+    clearInterval(ticker)
     signal.removeEventListener('abort', stop)
     lines.close()
     if (child.exitCode === null) stop()
