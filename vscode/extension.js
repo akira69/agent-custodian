@@ -58,7 +58,7 @@ function register(api, context, refresh) {
         } catch {
           if (pending === request) {
             clear()
-            return window.showWarningMessage('Scan stopped. Choose a stable, accessible folder on a local fixed drive (up to 250,000 entries).')
+            return window.showWarningMessage('Scan unavailable. Choose a local folder in a trusted desktop window.')
           }
         }
       }),
@@ -84,7 +84,7 @@ function register(api, context, refresh) {
 }
 
 function activate(context) {
-  register(require('vscode'), context, require('./windows').refresh)
+  register(require('vscode'), context, require('./folder').refresh)
 }
 
 module.exports = { activate, register }

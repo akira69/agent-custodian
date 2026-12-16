@@ -1,14 +1,13 @@
-// Run with Node on Windows x64, passing an extracted VSIX extension directory.
+// Run with Node, passing an extracted VSIX extension directory.
 'use strict'
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
-const { measure } = require(path.resolve(process.argv[2], 'windows.js'))
+const { measure } = require(path.resolve(process.argv[2], 'folder.js'))
 
 async function run() {
-  assert.equal(process.platform, 'win32')
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'custodian-'))
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'custodian-')))
   const selected = path.join(home, 'Test Ω')
   try {
     for (const [name, size] of [['node_modules/a', 120], ['build/b', 60],
@@ -26,7 +25,7 @@ async function run() {
     assert.ok(rows.includes('Logical size · 383 bytes'))
     assert.ok(rows.includes('4 files · 3 subfolders'))
     assert.ok(rows.some(row => row.startsWith('2 entries skipped')))
-    console.log('Windows packaged scan passed')
+    console.log('Native packaged scan passed')
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }

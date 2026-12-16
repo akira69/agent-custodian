@@ -98,10 +98,10 @@ test('desktop entry activates without starting a scan', async () => {
   }
   const h = host((api, context) => {
     const report = load('../report', {})
-    load('../' + manifest.main, { './report': report, vscode: api, './windows': {} }).activate(context)
+    load('../' + manifest.main, { './report': report, vscode: api, './folder': {} }).activate(context)
   })
   await h.command()
-  assert.deepEqual(imports, ['./report', 'vscode', './windows'])
+  assert.deepEqual(imports, ['./report', 'vscode', './folder'])
   assert.deepEqual(h.focus, ['agentCustodian.report.focus'])
   assert.ok(h.labels().includes('Expired candidates: 3'))
 })

@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict')
 const test = require('node:test')
-const { folderRows, refresh, measure } = require('../windows')
+const { folderRows, refresh, measure } = require('../folder')
 const { register } = require('../extension')
 const host = require('./host')
 
@@ -16,7 +16,7 @@ test('scan groups are advisory and totals use exact integer bytes', () => {
 
 test('reject malformed, unbounded or extra output', () => {
   for (const text of ['null', '[]', '[1,1,1,-1,0,0,0]', '[1,2,3,4,5,6,7,8]',
-    '[250000,1,0,0,0,0,0]', '[1,0,0,9007199254740991,1,0,0]', '[1,0,0,1,0,0,0]\nextra']) {
+    '[9007199254740991,1,0,0,0,0,0]', '[1,0,0,9007199254740991,1,0,0]', '[1,0,0,1,0,0,0]\nextra']) {
     assert.throws(() => folderRows(text + '\n'))
   }
 })

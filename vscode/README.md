@@ -1,13 +1,11 @@
-# Agent Custodian 0.3.0 for Windows x64
+# Agent Custodian 0.4.0 preview
 
-Install the single VSIX with **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. No Python, Git, Node installation, repository or network connection is required for scanning.
+Download the VSIX matching your desktop and install it from **Extensions → … → Install from VSIX** in VS Code 1.85 or later. The TypeScript scanner runs in VS Code. A small bundled native helper lists directory metadata. No Python, external Node installation, Git, repository, report file or network connection is required.
 
-1. In a trusted local window press **Ctrl+Shift+P** and run **Agent Custodian · Scan Folder**.
-2. Pick a local project folder and confirm **Scan**. Start with a small, stable folder on NTFS.
-3. Inspect **Explorer → Agent Custodian Report**. Use the refresh icon to choose and measure again. **Show Report** still opens a saved Agent Custodian JSON report from the active editor.
+1. In a trusted local window run **Agent Custodian · Scan Folder** from the Command Palette.
+2. Pick a small, stable local project and confirm **Scan**.
+3. Open **Explorer → Agent Custodian Report**. Use the refresh icon to choose and measure again. **Show Report** still accepts saved Agent Custodian JSON from the active editor.
 
-This preview only measures metadata on demand. Totals are logical bytes per file name, including repeated hard links. They do not indicate reclaimable space. The outermost matching folder determines the group. Dependencies include node_modules, vendor and virtual environments. Build output includes build, dist, out, target and .next. Cache folders include .cache, __pycache__, .pytest_cache and .turbo.
+The scan is read-only. It reports logical bytes per file name, including repeated hard links. The outermost matching folder determines the group. Dependencies include node_modules, vendor and virtual environments. Build output includes build, dist, target, out and .next. Caches include .cache, __pycache__, .pytest_cache and .turbo. Totals do not indicate reclaimable space.
 
-The scanner skips .git, reparse points (including junctions), offline entries and subfolders beyond depth 64. Drive roots, shares, mapped drives and remote windows are unsupported. Inaccessible or changing folders, a 30-second timeout including confirmation, or more than 250,000 entries can stop a scan. Retry with a smaller folder. No file contents are read during scanning. No cleanup, recovery actions, uploads or scheduled scans are included.
-
-The bundled Python 3.13.12 Windows embeddable distribution includes its license in runtime/LICENSE.txt. For source builds only, set CUSTODIAN_RUNTIME to the absolute path of the [official archive](https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip) and run `python vscode/package_vsix.py` from the repository root. The build verifies the archive SHA-256 before packaging.
+Use local folders only. Drive roots, shares and remote windows are unsupported. The scanner skips .git, links and subfolders beyond depth 64. Windows also excludes reparse points and offline files. A changed or inaccessible folder can stop a scan. Large scans stream results with progress updates and a five-minute time limit. There is no fixed entry-count cutoff. Confirmation expires after two minutes. A scan with no progress for 30 seconds stops. Retry on a smaller, stable folder. No file contents are read during measurement. No cleanup, recovery actions, uploads or scheduled scans are included.

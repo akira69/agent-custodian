@@ -1,8 +1,6 @@
 'use strict'
 
-const { spawn } = require('node:child_process')
-const path = require('node:path')
-const { MAX_BYTES } = require('./report')
+const { scan } = require('./dist/scanner')
 
 function folderRows(text) {
   const values = JSON.parse(text)
@@ -11,7 +9,7 @@ function folderRows(text) {
       JSON.stringify(values) + '\n' !== text) throw new Error('Invalid snapshot')
   const [files, folders, skipped, ...groups] = values
   const total = groups.reduce((a, b) => a + b)
-  if (!Number.isSafeInteger(total) || files + folders + skipped > 250000) throw new Error('Invalid totals')
+  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(files + folders + skipped)) throw new Error('Invalid totals')
   function format(bytes) {
     const exact = bytes.toLocaleString() + ' bytes'
     return bytes < 1048576 ? exact : (bytes / 1048576).toFixed(1) + ' MiB · ' + exact
@@ -21,59 +19,14 @@ function folderRows(text) {
     'Logical size · ' + format(total),
     files + ' files · ' + folders + ' subfolders',
     ...['Dependencies', 'Build output', 'Caches', 'Other'].map((name, i) => name + ' · ' + format(groups[i])),
-    skipped + ' entries skipped · excludes links, offline items and .git',
+    skipped + ' entries skipped · excludes links and .git',
     'Protection and recovery status unknown · no cleanup authorization'
   ]
 }
 
-function measure(folder, confirm, signal, timeout = 30000) {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted || process.platform !== 'win32' || process.arch !== 'x64' ||
-        !/^[A-Za-z]:\\[^\\]/.test(folder) || Buffer.from(folder).toString() !== folder ||
-        Buffer.byteLength(folder) > 4095 || /[\x00-\x1f\x7f]/.test(folder)) {
-      throw new Error('Unsupported folder')
-    }
-    const child = spawn(path.join(__dirname, 'runtime', 'python.exe'),
-      ['-I', '-S', '-B', path.join(__dirname, 'windows.py'), folder],
-      { cwd: __dirname, env: { SystemRoot: process.env.SystemRoot }, windowsHide: true, shell: false })
-    let output = ''
-    let size = 0
-    let ready = false
-    let confirmed = false
-    let stopped = false
-    function stop() {
-      if (stopped) return
-      stopped = true
-      child.kill('SIGKILL')
-      reject(new Error('Folder measurement stopped'))
-    }
-    const timer = setTimeout(stop, timeout)
-    signal.addEventListener('abort', stop, { once: true })
-    for (const stream of [child, child.stdin, child.stdout, child.stderr]) {
-      stream.on('error', stop)
-    }
-    child.stderr.on('data', stop)
-    child.stdout.on('data', chunk => {
-      size += chunk.length
-      if (size > MAX_BYTES || stopped) return stop()
-      output += chunk.toString('latin1').replaceAll('\r', '')
-      if (ready || output.length < 6) return
-      if (output !== 'ready\n') return stop()
-      ready = true
-      output = ''
-      Promise.resolve().then(confirm).then(ok => {
-        if (!ok || stopped) return stop()
-        confirmed = true
-        child.stdin.end('yes\n')
-      }).catch(stop)
-    })
-    child.once('close', code => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', stop)
-      if (stopped || !confirmed || code !== 0) return stop()
-      try { resolve(folderRows(output)) } catch (error) { reject(error) }
-    })
-  })
+async function measure(...args) {
+  const values = await scan(...args)
+  return folderRows(JSON.stringify(values) + '\n')
 }
 
 function trusted(api) {
@@ -97,7 +50,7 @@ async function refresh(api, signal) {
   }
   return window.withProgress({
     location: api.ProgressLocation.Notification, title: 'Measuring folder', cancellable: true
-  }, async (_, token) => {
+  }, async (progress, token) => {
     const controller = new AbortController()
     const cancel = () => controller.abort()
     const listener = token.onCancellationRequested(cancel)
@@ -109,8 +62,20 @@ async function refresh(api, signal) {
         const choice = await window.showInformationMessage(
           'Scan this folder and its subfolders? Only file metadata will be measured.', { modal: true, detail: uri.fsPath }, 'Scan')
         return choice === 'Scan' && current()
-      }, controller.signal)
+      }, controller.signal, 30000, count => progress.report({ message: count.toLocaleString() + ' entries checked' }))
       if (current() && !controller.signal.aborted) return result
+    } catch (error) {
+      if (!current() || controller.signal.aborted || error.message === 'cancelled') return
+      const reasons = new Map([
+        ['launch', 'VS Code could not launch the bundled helper. Check the VSIX platform and workplace app policy.'],
+        ['open', 'Cannot open this folder. Choose an accessible local folder outside links or synced placeholders.'],
+        ['Unsupported folder', 'Choose a local project folder below the drive root.'],
+        ['idle', 'No scan progress for 30 seconds. Try a smaller local subfolder.'],
+        ['confirmation', 'Confirmation expired after two minutes. Start Scan Folder again.'],
+        ['deadline', 'Scan reached the five-minute limit. Try a smaller subfolder.'],
+        ['measurement', 'A directory changed or could not be measured. Pause writes or try a smaller subfolder.']
+      ])
+      await window.showWarningMessage(reasons.get(error.message) || 'Could not measure this local folder.')
     } finally {
       listener.dispose()
       signal.removeEventListener('abort', cancel)

@@ -55,7 +55,7 @@ def produce(case, mode):
 
 def run(folder, *args, output=None):
     env = {
-        key: os.environ[key] for key in ("SystemRoot", "WINDIR", "CUSTODIAN_RUNTIME") if key in os.environ
+        key: os.environ[key] for key in ("SystemRoot", "WINDIR", "CUSTODIAN_TARGET") if key in os.environ
     }
     for key in (
         "HOME",
