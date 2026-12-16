@@ -63,3 +63,23 @@ test('oversized and changed docs are skipped, cancellation does not publish part
   assert.match(describe(result,index.artifacts[0]).label,/Unknown.*partial/)
   assert.equal(await analyze(index,()=>false,()=>{}),undefined)
 })
+
+test('cancellation while the last document opens discards the result',async t=>{
+  const index=await fixture(t,{'docs/superpowers/plans/change.md':'- [ ] unfinished'})
+  let active=true
+  const open=fs.open
+  t.mock.method(fs,'open',async(...args)=>{
+    const handle=await open(...args)
+    active=false
+    return handle
+  })
+  assert.equal(await analyze(index,()=>active,()=>{}),undefined)
+})
+
+test('numbered open tasks override checked bullet steps and fenced examples',async t=>{
+  const index=await fixture(t,{'docs/superpowers/plans/mixed.md':'- [x] Check .worktrees/demo/code\n1. [ ] finish\n2) [ ] validate\n~~~\n- [x] sample\n~~~',
+    '.worktrees/demo/code':'retain'})
+  const result=describe(await check(index),index.worktrees[0])
+  assert.match(result.label,/Keep/)
+  assert.match(result.rows[0].description,/2 open, 1 checked/)
+})

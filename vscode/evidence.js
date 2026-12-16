@@ -53,7 +53,7 @@ function references(text,project,entry,lookup,targets) {
       continue
     }
     if (!fence && entry.plan) {
-      const step=line.match(/^\s*[-*+]\s+\[([ xX])\]\s+/)
+      const step=line.match(/^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s|$)/)
       if (step) step[1]===' ' ? entry.open++ : entry.done++
     }
     // Accept project-relative paths in code spans, Markdown links and plain text.
@@ -105,6 +105,7 @@ async function analyze(index,current,report) {
     map.get(key).push(entry)
     report(++readCount)
   }
+  if (!current()) return
   return {linked,topics,readCount,skipped}
 }
 
