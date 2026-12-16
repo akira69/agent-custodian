@@ -54,10 +54,19 @@ function dashboard(index,values,samples) {
   const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
   const {kinds,ages,olderGenerated}=require('./artifacts').artifactTables(index)
   const total = index.root.bytes
-  const rows = (data,base) => data.map(([label,n])=>
-    '<tr><td>'+esc(label)+'</td><td><meter value="'+n+'" max="'+(base||1)+'"></meter></td><td data-n="'+n+'">'+size(n)+'</td></tr>').join('')
+  const rows = (id,data,base) => data.map(([label,n],i)=>{
+    const row = id+'-'+i
+    return '<tr><td id="'+row+'">'+esc(label)+'</td>'+
+      '<td><meter aria-labelledby="'+row+' '+id+'-share" value="'+n+'" max="'+(base||1)+'"></meter></td>'+
+      '<td data-n="'+n+'">'+size(n)+'</td></tr>'
+  }).join('')
   const sortable = label=>'<th><button>'+label+' <span aria-hidden="true">↕</span></button></th>'
-  const table = (label,data,base=total)=>'<h2>'+label+'</h2><table><thead><tr>'+sortable('Name')+'<th>Share</th>'+sortable('Size')+'</tr></thead><tbody>'+rows(data,base)+'</tbody></table>'
+  const table = (label,data,base=total)=>{
+    const id = label.toLowerCase().replaceAll(' ','-')
+    return '<h2 id="'+id+'">'+label+'</h2><table aria-labelledby="'+id+'"><thead><tr>'+
+      sortable('Name')+'<th id="'+id+'-share">Share</th>'+sortable('Size')+
+      '</tr></thead><tbody>'+rows(id,data,base)+'</tbody></table>'
+  }
   const [a,b] = samples
   const summary = !b ? 'Scan the same folder again to compare.' :
     delta(a.bytes-b.bytes)+' since '+date(b.at)+(a.skipped||b.skipped?' · Skipped entries may affect this comparison.':'')
@@ -71,7 +80,7 @@ function dashboard(index,values,samples) {
     td:first-child,th:first-child{width:45%;padding-right:8px}
     td:last-child,th:last-child{text-align:right;font-variant-numeric:tabular-nums}
     meter{width:100%}button{cursor:pointer;color:var(--vscode-textLink-foreground);font:inherit;padding:0;border:none;background:none}
-    button:focus-visible{outline:1px solid var(--vscode-focusBorder)}
+    button:focus-visible{outline:1px solid var(--vscode-focusBorder, currentColor)}
   </style></head><body><header>Agent Custodian · Read-only · ${date(a.at)}</header>
   <h1>${size(total)} measured</h1>
   <p>${values[0].toLocaleString()} files · ${values[1].toLocaleString()} folders · ${values[2].toLocaleString()} skipped</p>
@@ -81,9 +90,10 @@ function dashboard(index,values,samples) {
     (olderGenerated.count ? '<p><strong>'+size(olderGenerated.bytes)+' worth reviewing</strong> · '+olderGenerated.count.toLocaleString()+' likely generated files last modified at least '+olderGenerated.days+' days ago. Check that you can recreate them.</p>' : '')+
     table('Other by likely purpose',kinds,index.root.other)+table('Other by last modification',ages,index.root.other)+
     '<p>Age does not show last use. Look under Agents &amp; Worktrees for individual worktrees and under Report for local artifact folders.</p>' : ''}
-  <h2>Storage Trends</h2><p>${summary}</p>
+  <h2 id="trends">Storage Trends</h2><p>${summary}</p>
   ${changes(samples).map(r=>esc(r.label)+' &nbsp; '+r.description).join('<br>')}
-  <table><tbody>${rows(samples.map(r=>[date(r.at)+' · '+r.skipped+' skipped',r.bytes]),Math.max(...samples.map(r=>r.bytes)))}</tbody></table>
+  <table aria-labelledby="trends"><thead><tr><th>Sample</th><th id="trends-share">Share of peak</th><th>Size</th></tr></thead>
+  <tbody>${rows('trends',samples.map((r,i)=>['Sample '+(i+1)+' · '+date(r.at)+' · '+r.skipped+' skipped',r.bytes]),Math.max(...samples.map(r=>r.bytes)))}</tbody></table>
   ${table('Largest top-level folders',index.root.children.slice().sort((a,b)=>b.bytes-a.bytes).slice(0,20).map(d=>[d.name,d.bytes]))}
   ${table('Largest files',index.allLargest.map(f=>[f.name,f.bytes]))}
   ${table('Other by file type',[...index.types],index.root.other)}

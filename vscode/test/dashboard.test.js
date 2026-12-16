@@ -81,3 +81,40 @@ test('activating another table leaves the first table sorted',()=>{
   first.check('bca',null,'ascending')
   second.check('abc','ascending')
 })
+
+const sample = {at:0,bytes:10,skipped:0,groups:[0,0,0,10],agents:{}}
+const full = dashboard({root:{bytes:10,other:10,children:[{name:'a',bytes:10}]},
+  kinds:[['Unclassified',{bytes:10}]],ages:new Map([['Under 30 days',{bytes:10}]]),
+  types:[['.txt',10]],allLargest:[{name:'" <x> &',bytes:10}]},
+  [1,1,0,0,0,0,10],[sample,{...sample,bytes:20}])
+
+test('each table references its own heading and each meter its row and share header',()=>{
+  const ids = [...full.matchAll(/ id="([^"]+)"/g)].map(m=>m[1])
+  assert.equal(new Set(ids).size,ids.length)
+  const tables = [...full.matchAll(/<table aria-labelledby="([^"]+)">([\s\S]*?)<\/table>/g)]
+  assert.equal(tables.length,7)
+  assert.equal(new Set(tables.map(m=>m[1])).size,7)
+  for(const [,id,body] of tables) {
+    assert.ok(full.includes('<h2 id="'+id+'">'))
+    const share = body.match(/<th id="([^"]+)">Share/)[1]
+    for(const [,row] of body.matchAll(/<tr>(<td.*?)<\/tr>/g)) {
+      const label = row.match(/<td id="([^"]+)">/)[1]
+      assert.ok(row.includes('aria-labelledby="'+label+' '+share+'"'))
+    }
+  }
+  assert.ok(full.includes('" &lt;x&gt; &amp;'))
+  assert.equal(full.match(/<meter /g).length,11)
+})
+
+test('Trends distinguishes equal timestamps and compares against the largest sample without controls',()=>{
+  const trends = full.split('Storage Trends</h2>')[1].split('</table>')[0]
+  assert.match(trends,/<thead><tr><th>Sample<\/th><th [^>]+>Share of peak<\/th><th>Size<\/th>/)
+  assert.match(trends,/Sample 1 · .*?value="10" max="20"/)
+  assert.match(trends,/Sample 2 · .*?value="20" max="20"/)
+  assert.doesNotMatch(trends,/button|aria-sort|tabindex/)
+  assert.equal(full.match(/<button>/g).length,12)
+})
+
+test('keyboard focus uses the host border with a visible fallback',()=>{
+  assert.ok(full.includes('button:focus-visible{outline:1px solid var(--vscode-focusBorder, currentColor)}'))
+})
