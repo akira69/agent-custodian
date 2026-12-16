@@ -1,6 +1,6 @@
-import {spawn} from 'node:child_process'
-import {join, isAbsolute} from 'node:path'
-import {createInterface} from 'node:readline'
+import { lstat, opendir, realpath } from 'node:fs/promises'
+import type { BigIntStats } from 'node:fs'
+import { join, parse, relative, sep, isAbsolute } from 'node:path'
 
 const groups = [
   new Set(['node_modules', '.venv', 'venv', 'vendor']),
@@ -8,159 +8,171 @@ const groups = [
   new Set(['.cache', '__pycache__', '.pytest_cache', '.turbo'])
 ]
 
-function check(valid: unknown): asserts valid {
-  if (!valid) throw new Error('Invalid or incomplete folder measurement')
+function validName(name: string) {
+  if (!name || name === '.' || name === '..' || name.includes('\uFFFD') ||
+      name.includes('/') || name.includes('\0')) return false
+  return process.platform !== 'win32' || (!/[\\:*?"<>|\x00-\x1f]|[ .]$/.test(name) &&
+    !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name))
 }
 
-// Consume a depth-first directory cursor. Only request descent after checking
-// the entry limit, depth and exclusions. Names never enter the result.
-export class Scan {
-  private stack = [3]
-  private totals = [0, 0, 0, 0]
-  private files = 0
-  private folders = 0
-  private skipped = 0
-  private complete = false
-
-  accept(line: string): 'Y' | 'N' | undefined {
-    check(!this.complete)
-    if (line === 'E') {
-      check(!this.stack.length)
-      this.complete = true
-      return
-    }
-    const group = this.stack.at(-1)
-    check(group !== undefined)
-    if (line === 'U') {
-      this.stack.pop()
-      return
-    }
-    if (line === 'S') {
-      this.skipped++
-    } else if (/^F(0|[1-9]\d{0,15})$/.test(line)) {
-      this.totals[group] += Number(line.slice(1))
-      check(Number.isSafeInteger(this.totals[group]))
-      this.files++
-    } else {
-      check(/^D(?:[a-f0-9]{2}){1,1024}$/.test(line))
-      const name = Buffer.from(line.slice(1), 'hex').toString('utf8').toLowerCase()
-      if (name === '.git' || this.stack.length > 64) {
-        this.skipped++
-        return 'N'
-      }
-      const index = groups.findIndex(set => set.has(name))
-      this.stack.push(group === 3 && index >= 0 ? index : group)
-      this.folders++
-      return 'Y'
-    }
-  }
-
-  result(): number[] {
-    check(this.complete && Number.isSafeInteger(this.totals.reduce((a,b) => a+b)))
-    return [this.files, this.folders, this.skipped, ...this.totals]
-  }
-}
-
-export async function scan(folder: string, confirm: () => Promise<boolean>, signal: AbortSignal, timeout = 30000, progress: (count: number, seconds: number) => void = () => {}) {
-  const win = process.platform === 'win32'
-  if (signal.aborted || !isAbsolute(folder) || (win && !/^[A-Za-z]:\\[^\\]/.test(folder)) ||
-      (!win && (!/^\/[^/]/.test(folder) || folder.split('/').some(p => ['.', '..', '.git'].includes(p.toLowerCase())))) ||
-      Buffer.from(folder).toString() !== folder || Buffer.byteLength(folder)>4095 || /[\x00-\x1f\x7f]/.test(folder)) {
+function selection(folder: string) {
+  const root = parse(folder).root
+  const parts = folder.slice(root.length).split(sep)
+  if (!isAbsolute(folder) || (process.platform === 'win32' && !/^[A-Za-z]:\\$/.test(root)) ||
+      Buffer.byteLength(folder) > 4095 || Buffer.from(folder).toString() !== folder ||
+      parts.length > 100 || parts.some(p => !validName(p) || p.toLowerCase() === '.git')) {
     throw new Error('Unsupported folder')
   }
-  // Windows can deny launch before spawn returns a ChildProcess.
-  let child
-  try {
-    child = spawn(join(__dirname, win ? 'list.exe' : 'list'), [folder], {
-      cwd: __dirname, env: win ? { SystemRoot: process.env.SystemRoot } : {},
-      windowsHide: true, shell: false
-    })
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code
-    throw Object.assign(new Error('launch'), { code, entries: 0 })
-  }
-  const scan = new Scan()
-  let stopped = false
-  const stop = () => {
-    stopped = true
-    child.kill('SIGKILL')
-  }
-  let failure = 'open'
-  let helperError: string | undefined
+  return {root, parts}
+}
+
+function same(a: BigIntStats, b: BigIntStats) {
+  return a.dev === b.dev && a.ino === b.ino && a.ino !== 0n
+}
+
+function stable(a: BigIntStats, b: BigIntStats) {
+  return same(a,b) && b.isDirectory() && !b.isSymbolicLink() &&
+    a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
+}
+
+export async function scan(folder: string, confirm: () => Promise<boolean>, signal: AbortSignal,
+  timeout = 30000, progress: (count: number, seconds: number) => void = () => {}) {
+  if (signal.aborted) throw new Error('Unsupported folder')
+  const {root, parts} = selection(folder)
+  const totals = [0, 0, 0, 0]
+  let files = 0, folders = 0, skipped = 0
   let lastActivity = performance.now()
-  let count = 0
-  let lastCount = -1
-  let lastSecond = -1
-  let startedAt = 0
+  let stage = 'open'
+  let finished = false
+  let timer: NodeJS.Timeout | undefined
   let ticker: NodeJS.Timeout | undefined
-  // UI ticks never refresh the idle timeout. Only helper output does.
-  const report = () => {
-    if (stopped || signal.aborted) return
-    const seconds = Math.floor((performance.now() - startedAt) / 1000)
-    if (count === lastCount && seconds === lastSecond) return
-    lastCount = count
-    lastSecond = seconds
-    progress(count, seconds)
-  }
   let deadline: NodeJS.Timeout | undefined
-  let idle = setTimeout(() => { failure = 'idle'; stop() }, timeout)
-  const started = () => {
-    failure = 'measurement'
-    startedAt = performance.now()
+  let interrupt!: (error: Error) => void
+  const interrupted = new Promise<never>((_, reject) => { interrupt = reject })
+  const cancel = () => interrupt(new Error('cancelled'))
+  const idle = () => interrupt(new Error('idle'))
+  signal.addEventListener('abort', cancel, {once: true})
+  const count = () => files + folders + skipped
+  function check() {
+    if (finished || signal.aborted) throw new Error('cancelled')
+    lastActivity = performance.now()
+    timer?.refresh()
+  }
+
+  // Recheck all selected ancestors after the modal and before publishing.
+  async function chain(previous?: BigIntStats[]) {
+    const pathStats: BigIntStats[] = []
+    let current = root
+    for (const part of parts) {
+      check()
+      current = join(current, part)
+      const stat = await lstat(current, {bigint: true})
+      if (!stat.isDirectory() || stat.isSymbolicLink() || !stat.ino ||
+          (previous && !same(previous[pathStats.length], stat))) throw new Error('changed')
+      pathStats.push(stat)
+    }
+    check()
+    if (relative(folder, await realpath(folder)) !== '') throw new Error('changed')
+    return pathStats
+  }
+
+  let started = 0, lastCount = -1, lastSecond = -1
+  function report() {
+    const seconds = Math.floor((performance.now() - started) / 1000)
+    if (finished || signal.aborted || (lastCount === count() && lastSecond === seconds)) return
+    lastCount = count()
+    lastSecond = seconds
+    progress(lastCount, seconds)
+  }
+
+  async function verify(path: string, before: BigIntStats) {
+    check()
+    if (relative(path, await realpath(path)) !== '') throw new Error('changed')
+    check()
+    if (!stable(before, await lstat(path, {bigint:true}))) throw new Error('changed')
+    check()
+  }
+
+  async function visit(path: string, before: BigIntStats, depth: number, group: number) {
+    await verify(path, before)
+    const dir = await opendir(path, {bufferSize: 64})
+    try {
+      await verify(path, before)
+      for (;;) {
+        check()
+        const item = await dir.read()
+        check()
+        if (!item) break
+        const key = item.name.toLowerCase()
+        if (key === '.git' || item.isSymbolicLink() || !validName(item.name)) {
+          skipped++
+        } else {
+          const child = join(path, item.name)
+          const stat = await lstat(child, {bigint: true})
+          check()
+          if (stat.isSymbolicLink() || stat.dev !== before.dev) {
+            skipped++
+          } else if (stat.isFile()) {
+            const size = Number(stat.size)
+            if (size < 0 || !Number.isSafeInteger(totals[group] + size)) throw new Error('overflow')
+            totals[group] += size
+            files++
+          } else if (stat.isDirectory() && depth < 64) {
+            const index = groups.findIndex(names => names.has(key))
+            folders++
+            if (count() === 1) report()
+            await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group)
+          } else {
+            skipped++
+          }
+        }
+        if (count() === 1) report()
+      }
+    } finally {
+      await dir.close()
+    }
+    await verify(path, before)
+  }
+
+  async function run() {
+    timer = setTimeout(idle, timeout)
+    const original = await chain()
+    check()
+    clearTimeout(timer)
+    timer = undefined
+    stage = 'confirmation'
+    deadline = setTimeout(() => interrupt(new Error('confirmation')), 120000)
+    if (!await confirm()) throw new Error('cancelled')
+    check()
+    clearTimeout(deadline)
+    stage = 'measurement'
+    deadline = setTimeout(() => interrupt(new Error('deadline')), 300000)
+    timer = setTimeout(idle, timeout)
+    started = performance.now()
     report()
     ticker = setInterval(report, 250)
-    deadline = setTimeout(() => { failure = 'deadline'; stop() }, 300000)
-  }
-  child.on('error', (err: NodeJS.ErrnoException) => { failure = 'launch'; helperError = err.code })
-  signal.addEventListener('abort', stop, { once: true })
-  const closed = new Promise<boolean>(resolve => child.once('close', code => resolve(code === 0)))
-  for (const stream of [child, child.stdin, child.stdout, child.stderr]) stream.on('error', stop)
-  child.stderr.on('data', stop)
-  const lines = createInterface({input: child.stdout, crlfDelay: Infinity})
-  let ready = false
-  try {
-    for await (const line of lines) {
-      check(!stopped)
-      lastActivity = performance.now()
-      idle.refresh()
-      if (!ready) {
-        check(line === 'R')
-        clearTimeout(idle)
-        const choiceTimer = setTimeout(() => { failure = 'confirmation'; stop() }, 120000)
-        try {
-          const choice = await Promise.race([confirm(), closed.then(() => false)])
-          check(!stopped)
-          if (!choice) throw new Error('cancelled')
-        } finally {
-          clearTimeout(choiceTimer)
-        }
-        idle = setTimeout(() => { failure = 'idle'; stop() }, timeout)
-        started()
-        child.stdin.write('Y')
-        ready = true
-      } else {
-        const answer = scan.accept(line)
-        if (line !== 'U' && line !== 'E' && ++count === 1) report()
-        if (answer) child.stdin.write(answer)
-      }
-    }
-    check(await closed && !stopped && ready)
-    const result = scan.result()
+    await chain(original)
+    await visit(folder, original[original.length-1], 0, 3)
+    await chain(original)
+    check()
+    if (!Number.isSafeInteger(totals.reduce((a,b) => a+b))) throw new Error('overflow')
     report()
-    return result
-  } catch (error) {
-    if (signal.aborted) throw new Error("cancelled")
-    if (error instanceof Error && error.message === 'cancelled') throw error
-    throw Object.assign(new Error(failure), {
-      exitCode: child.exitCode, code: helperError, entries: count,
-      idleMs: Math.round(performance.now() - lastActivity)
-    })
+    return [files, folders, skipped, ...totals]
+  }
+
+  try {
+    return await Promise.race([run(), interrupted])
+  } catch (err) {
+    const error = err as NodeJS.ErrnoException
+    const reason = ['idle','confirmation','cancelled','deadline','changed','overflow'].includes(error.message)
+      ? error.message : stage
+    throw Object.assign(new Error(reason), {code: error.code, entries: count(),
+      idleMs: Math.round(performance.now() - lastActivity)})
   } finally {
-    clearTimeout(idle)
+    finished = true
+    clearTimeout(timer)
     clearTimeout(deadline)
     clearInterval(ticker)
-    signal.removeEventListener('abort', stop)
-    lines.close()
-    if (child.exitCode === null) stop()
+    signal.removeEventListener('abort', cancel)
   }
 }

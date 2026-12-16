@@ -55,7 +55,7 @@ def produce(case, mode):
 
 def run(folder, *args, output=None):
     env = {
-        key: os.environ[key] for key in ("SystemRoot", "WINDIR", "CUSTODIAN_TARGET") if key in os.environ
+        key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ
     }
     for key in (
         "HOME",
@@ -80,6 +80,20 @@ def check(base, modes):
     (package,) = base.glob("*.vsix")
     print(package.name, hashlib.sha256(package.read_bytes()).hexdigest(), flush=True)
     with ZipFile(package) as archive:
+        expected = {"extension.vsixmanifest", "[Content_Types].xml"}
+        expected.update("extension/" + name for name in (
+            "LICENSE.txt", "README.md", "icon.png", "package.json", "extension.js",
+            "report.js", "diagnostics.js", "folder.js", "dist/scanner.js",
+        ))
+        if sorted(archive.namelist()) != sorted(expected):
+            raise AssertionError("Unexpected VSIX payload")
+        for entry in archive.infolist():
+            if (entry.external_attr >> 16) & 0o111:
+                raise AssertionError("Executable in VSIX")
+            if entry.filename.endswith(".js"):
+                source = archive.read(entry)
+                if any(marker in source for marker in (b"child_process", b"list.exe", b"process.dlopen", b".node'")):
+                    raise AssertionError("External process or native dependency in VSIX")
         archive.extractall(base)
     for mode in modes:
         for case in CASES:

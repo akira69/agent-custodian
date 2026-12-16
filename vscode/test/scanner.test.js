@@ -1,38 +1,70 @@
-const assert = require('node:assert/strict')
+'use strict'
 const test = require('node:test')
-const {Scan} = require('../dist/scanner')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const {scan} = require('../dist/scanner')
 
-const directory = name => 'D' + Buffer.from(name).toString('hex')
+function tree(t) {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'custodian-')))
+  t.after(() => fs.rmSync(base, {recursive:true,force:true}))
+  const dir = path.join(base, 'Test Ω')
+  fs.mkdirSync(dir)
+  return dir
+}
 
-test('outermost match wins, links and .git excluded, complete stream required', () => {
-  const s = new Scan()
-  assert.equal(s.accept(directory('.GIT')), 'N')
-  assert.equal(s.accept(directory('Node_Modules')), 'Y')
-  for (const line of [directory('build'),'F11','U','U','S','F0','U']) s.accept(line)
-  assert.throws(() => s.result())
-  s.accept('E')
-  assert.deepEqual(s.result(), [2,2,2,11,0,0,0])
-  assert.throws(() => s.accept('F1'))
-})
+const yes = async () => true
+const signal = new AbortController().signal
 
-test('reject malformed records, overflows, and unbalanced completion', () => {
-  for (const line of ['D','Dff1','F-1','F2.0','F9007199254740992','E','R']) {
-    assert.throws(() => new Scan().accept(line))
+test('counts ordinary files, excludes links and .git, and groups by outermost match', async t => {
+  const dir = tree(t)
+  for (const [file,size] of [['node_modules/dist/b',11],['.cache/a',3],['.git/private',20],['d',5],['build/e',2]]) {
+    const name = path.join(dir,file)
+    fs.mkdirSync(path.dirname(name), {recursive:true})
+    fs.writeFileSync(name,Buffer.alloc(size))
   }
-  const s = new Scan()
-  for (let i=0; i<250000; i++) s.accept('F0')
-  s.accept('F1')
-  s.accept('U')
-  s.accept('E')
-  assert.deepEqual(s.result(), [250001,0,0,0,0,0,1])
+  fs.symlinkSync(path.dirname(dir),path.join(dir,'cycle'),'junction')
+  assert.deepEqual(await scan(dir,yes,signal),[4,4,2,11,2,3,5])
 })
 
-test('depth limit stops descent without losing previously counted files', () => {
-  const s = new Scan()
-  for (let i=0; i<64; i++) assert.equal(s.accept(directory('x')), 'Y')
-  s.accept('F5')
-  assert.equal(s.accept(directory('x')), 'N')
-  for (let i=0; i<65; i++) s.accept('U')
-  s.accept('E')
-  assert.deepEqual(s.result(), [1,64,1,0,0,0,5])
+test('refuses linked ancestors, linked root, drive root, git metadata and relative paths before confirmation', async t => {
+  const dir = tree(t)
+  const link = dir+'-link'
+  fs.mkdirSync(path.join(dir,'nested'))
+  fs.symlinkSync(dir,link,'junction')
+  for (const candidate of [link,path.join(link,'nested'),path.parse(dir).root,path.join(dir,'.git'),'relative']) {
+    let prompted = false
+    await assert.rejects(scan(candidate,async()=>{prompted=true;return true},signal))
+    assert.equal(prompted,false)
+  }
+})
+
+test('a folder replaced by a junction during confirmation cannot be scanned', async t => {
+  const dir = tree(t)
+  await assert.rejects(scan(dir,async()=>{
+    fs.renameSync(dir, dir+'-old')
+    fs.symlinkSync(dir+'-old',dir,'junction')
+    return true
+  },signal),/changed/)
+})
+
+test('cancel, retry, and stop at the depth boundary', async t => {
+  const dir = tree(t)
+  fs.mkdirSync(path.join(dir,...Array(65).fill('x')),{recursive:true})
+  const c = new AbortController()
+  await assert.rejects(scan(dir,yes,c.signal,30000,n=>{if(n===1)c.abort()}),/cancelled/)
+  assert.deepEqual(await scan(dir,yes,signal),[0,64,1,0,0,0,0])
+})
+
+test('refuses unsafe integer totals', async t => {
+  const dir = tree(t)
+  fs.writeFileSync(path.join(dir,'data'),'x')
+  const original = fs.promises.lstat
+  t.mock.method(fs.promises,'lstat',async (...args)=>{
+    const stat = await original(...args)
+    if (stat.isFile()) stat.size = 9007199254740992n
+    return stat
+  })
+  await assert.rejects(scan(dir,yes,signal),/overflow/)
 })

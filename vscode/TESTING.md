@@ -1,33 +1,25 @@
-# Building and checking 0.4.3
+# Building and checking the 0.5.0 preview
 
-Use Node 20+, npm, Python 3 and a target C compiler on the build machine. The VSIX contains compiled JavaScript and a single native directory helper. Users need only the matching desktop VS Code.
-
-From the repository root in a POSIX shell, choose one target and build the common scanner.
+Use Node 20+, npm and Python 3 on the build machine. Desktop users only need VS Code. The root of the source repository is the working directory for these commands.
 
 ```sh
-export CUSTODIAN_TARGET=win32-x64  # or linux-x64 or darwin-arm64
 npm ci --prefix vscode/build --ignore-scripts
 vscode/build/node_modules/.bin/tsc -p vscode/build
-out="vscode/dist/$CUSTODIAN_TARGET"
-mkdir -p "$out"
-case "$CUSTODIAN_TARGET" in
-  win32-x64) x86_64-w64-mingw32-gcc-posix -Os -Wall -Wextra -Werror -s -municode -Wl,--no-insert-timestamp vscode/native/list.c -lntdll -o "$out/list.exe" ;;
-  linux-x64) gcc -Wall -Wextra -Werror -Os -s vscode/native/list.c -o "$out/list" ;;
-  darwin-arm64) cc -Os vscode/native/list.c -o "$out/list" ;;
-esac
 node --test vscode/test/*.test.js
 python3 -I -B vscode/test/packaged.py
 python3 -I -B vscode/package_vsix.py
 ```
 
-Build the Linux and Mac helpers on their matching CPU and OS. The Windows command uses MinGW-w64. The packaging script refuses to overwrite an existing VSIX. Compare the SHA-256 from the packaged test with the distribution. Extract the VSIX as a ZIP preserving executable permissions. On the matching platform run `node vscode/test/native.js PATH_TO_EXTRACTED_EXTENSION_DIRECTORY` to exercise the real helper on disposable files.
+The Python script writes an exclusive, deterministic agent-custodian-0.5.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
 
-The TypeScript scanner consumes a stream of metadata and instructs the helper which directories to enter. It retains only counters and a bounded stack. The cursor skips links and opens subfolders relative to directory handles. The scanner discards incomplete streams. Test progress, cancellation and retry on a synthetic large folder. A paced scan producing entries for over 30 seconds should finish. A stalled cursor should fail at 30 seconds. The separate five-minute scan deadline starts after confirmation.
+## Desktop acceptance
 
-Install that exact VSIX into a disposable desktop profile with separate extension storage. Use an empty local window and a temporary folder containing a small known file. Check that declining the confirmation clears the report. Scan again and confirm the file count and bytes. Try a nested build folder, a junction pointing outside the selection and a .git folder. Only ordinary files under the selection should count. Repeat without external developer tools on PATH.
+Install the same checksum on Windows x64, macOS arm64 and Linux x64 with isolated user-data and extension directories. Also test an upgrade from the platform-specific 0.4.3 build. Confirm activation in a trusted local window. Check that the extension contains the icon and compiled TypeScript, no native binaries and no child process imports. Run the synthetic measurement with no developer tools on PATH.
+
+Use `node vscode/test/native.js PATH_TO_EXTRACTED_EXTENSION_DIRECTORY` with a disposable extraction. Confirm 383 bytes, four files, three subfolders, two exclusions and refusal of the linked selection. Exercise cancellation, retry, a missing folder, a directory replaced between selection and confirmation, progress below 1,000 entries, and a scan beyond 250,000 files. Verify diagnostics never include synthetic names. Confirm totals manually in the Explorer report when an interactive session is available.
+
+Path and identity rechecks can detect many changes but cannot prevent a concurrent path swap between two filesystem operations. A passing test does not establish atomic containment. Limit this preview to trusted, stable local folders.
 
 ## Saved reports
 
 Open vscode/test/sample.json and run **Agent Custodian · Show Report**. Expect 1,024 logical bytes including 256 protected bytes, a partial snapshot and three expired candidates. Editing or closing the document clears its results.
-
-The viewer accepts the original ten fields and saved reports from `report --scoped` with an additional versioned scope field. A legacy zero may mean unmeasured. The viewer rejects duplicate keys, unexpected fields, inconsistent totals, invalid UTC timestamps, unsafe numbers and buffers over 64 KiB UTF-8. Saved reports and folder measurements are independent snapshots. Neither authorizes cleanup.

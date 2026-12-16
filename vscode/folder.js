@@ -84,7 +84,8 @@ async function refresh(api, signal) {
     } catch (error) {
       if (!current() || controller.signal.aborted || error.message === 'cancelled') return
       const reasons = new Map([
-        ['launch', 'VS Code could not launch the bundled helper. Check the VSIX platform and workplace app policy.'],
+        ['changed', 'Folder identity or metadata changed, or a link was detected. Choose a stable local project.'],
+        ['overflow', 'The measured size exceeds the supported range. Choose a smaller folder.'],
         ['open', 'Cannot open this folder. Choose an accessible local folder outside links or synced placeholders.'],
         ['Unsupported folder', 'Choose a local project folder below the drive root.'],
         ['idle', 'No scan progress for 30 seconds. Try a smaller local subfolder.'],
@@ -94,10 +95,9 @@ async function refresh(api, signal) {
       ])
       const code = reasons.has(error.message) ? error.message : 'unexpected'
       const text = record(api, stage, code, started, entries, error)
-      const exit = error.exitCode >>> 0
       let reason = reasons.get(code) || 'Could not measure this local folder.'
-      if (exit === 21) reason = 'A directory changed during measurement. Pause writes and retry.'
-      if (exit === 0xc0000022 || exit === 0x80070005) reason = 'Windows denied folder access. Try an accessible subfolder.'
+      if (['EPERM','EACCES'].includes(error.code)) reason = 'Folder access denied. Choose a folder you have permission to read.'
+      if (error.code === 'ENOENT') reason = 'A folder or file disappeared. Retry on a stable local project.'
       // An undismissed warning must not keep the progress notification running.
       void warn(api, app + ' · ' + reason, text)
     } finally {

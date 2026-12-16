@@ -1,100 +1,62 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { EventEmitter } = require('node:events')
-const { PassThrough } = require('node:stream')
-const { setTimeout: delay } = require('node:timers/promises')
-const childProcess = require('node:child_process')
-const { scan } = require('../dist/scanner')
-const { refresh } = require('../folder')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const {setTimeout: delay} = require('node:timers/promises')
+const {scan} = require('../dist/scanner')
+const {refresh} = require('../folder')
 
-function cursor(t, start) {
-  const child = Object.assign(new EventEmitter(), {
-    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
-    exitCode: null,
-    kill() { this.finish(1) },
-    finish(code = 0) {
-      if (this.exitCode !== null) return
-      this.exitCode = code
-      this.stdout.end()
-      this.emit('close', code)
-    }
-  })
-  t.mock.method(childProcess, 'spawn', () => {
-    child.stdin.once('data', () => start(child))
-    child.stdout.write('R\n')
-    return child
-  })
-  return child
-}
-
-test('notification shows counts below 1000, elapsed time while paused and final count', async t => {
-  let first
-  const waiting = new Promise(resolve => { first = resolve })
-  const child = cursor(t, c => c.stdout.write('F5\nS\nD616263\n'))
+function setup(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-')))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
   const messages = []
   const api = {
-    workspace: { isTrusted: true }, env: { uiKind: 1 }, UIKind: { Desktop: 1 },
-    ProgressLocation: { Notification: 15 },
-    window: {
-      showOpenDialog: async () => [{ scheme: 'file', fsPath: process.cwd() }],
-      showInformationMessage: async () => 'Scan',
-      withProgress: (_, run) => run({ report({message}) {
-        messages.push(message)
-        if (message.startsWith('3 entries checked · 1s')) first()
-      } }, { onCancellationRequested: () => ({ dispose() {} }) })
+    workspace:{isTrusted:true}, env:{uiKind:1}, UIKind:{Desktop:1},
+    ProgressLocation:{Notification:15},
+    window:{
+      showOpenDialog:async()=>[{scheme:'file',fsPath:dir}],
+      showInformationMessage:async()=> 'Scan',
+      withProgress:(_,run)=>run({report: v=>messages.push(v.message)},
+        {onCancellationRequested:()=>({dispose(){}})})
     }
   }
-  const pending = refresh(api, new AbortController().signal)
-  const timeout = setTimeout(() => child.finish(1), 4000)
-  try {
-    await Promise.race([waiting, pending])
-    child.stdout.write('F2\nU\nU\nE\n')
-    child.finish()
-    const rows = await pending
-    assert.ok(rows.includes('Logical size · 7 bytes'))
-    assert.ok(messages.includes('0 entries checked · 0s'))
-    assert.ok(messages.includes('1 entry checked · 0s'))
-    assert.ok(messages.includes('3 entries checked · 1s'))
-    assert.match(messages.at(-1), /^4 entries checked/)
-  } finally { clearTimeout(timeout) }
-})
+  return {dir,api,messages}
+}
 
-test('elapsed ticks cannot keep a stalled scanner alive', async t => {
-  cursor(t, () => {})
-  const updates = []
-  await assert.rejects(scan(process.cwd(), async () => true, new AbortController().signal,
-    1450, (n, s) => updates.push([n, s])), /idle/)
-  assert.deepEqual(updates, [[0,0], [0,1]])
-  await delay(800)
-  assert.equal(updates.length, 2)
-})
-
-test('progress closes on failure while the warning is still open', { timeout: 2000 }, async t => {
-  cursor(t, c => c.finish(2))
-  let warning, finished = false
-  const api = {
-    workspace: { isTrusted: true }, env: { uiKind: 1 }, UIKind: { Desktop: 1 },
-    ProgressLocation: { Notification: 15 },
-    window: {
-      showOpenDialog: async () => [{ scheme: 'file', fsPath: process.cwd() }],
-      showInformationMessage: async () => 'Scan',
-      showWarningMessage: message => { warning = message; return new Promise(() => {}) },
-      withProgress: async (_, run) => {
-        await run({ report() {} }, { onCancellationRequested: () => ({ dispose() {} }) })
-        finished = true
-      }
-    }
-  }
-  await refresh(api, new AbortController().signal)
-  assert.match(warning, /could not be measured/)
-  assert.ok(finished)
-})
-
-test('synchronous EPERM launching the helper is distinct from folder access', async t => {
-  t.mock.method(childProcess, 'spawn', () => {
-    throw Object.assign(new Error('spawn PRIVATE_PATH EPERM'), { code: 'EPERM' })
+test('small folder shows initial, elapsed, first and final count',async t=>{
+  const {dir,api,messages} = setup(t)
+  for(const n of ['a','b','c']) fs.writeFileSync(path.join(dir,n),'ab')
+  const original=fs.promises.opendir
+  t.mock.method(fs.promises,'opendir',async (...args)=>{
+    await delay(1450)
+    return original(...args)
   })
-  await assert.rejects(scan(process.cwd(), async () => true, new AbortController().signal),
-    { message: 'launch', code: 'EPERM', entries: 0 })
+  const rows=await refresh(api,new AbortController().signal)
+  assert.ok(rows.includes('Logical size · 6 bytes'))
+  assert.ok(messages.includes('0 entries checked · 0s'))
+  assert.ok(messages.includes('0 entries checked · 1s'))
+  assert.ok(messages.some(m=>m.startsWith('1 entry checked')))
+  assert.match(messages.at(-1),/^3 entries checked/)
+})
+
+test('UI ticks do not extend a blocked filesystem call or continue after timeout',async t=>{
+  const {dir}=setup(t)
+  t.mock.method(fs.promises,'opendir',()=>new Promise(()=>{}))
+  const events=[]
+  await assert.rejects(scan(dir,async()=>true,new AbortController().signal,1500,
+    (n,s)=>events.push([n,s])),/idle/)
+  await delay(800)
+  assert.deepEqual(events,[[0,0],[0,1]])
+})
+
+test('EPERM is a folder error and the progress popup closes before the warning', {timeout:2000},async t=>{
+  const {api}=setup(t)
+  let warning
+  api.window.showWarningMessage=m=>{warning=m;return new Promise(()=>{})}
+  t.mock.method(fs.promises,'lstat', async()=>{throw Object.assign(new Error('private'),{code:'EPERM'})})
+  await refresh(api,new AbortController().signal)
+  assert.match(warning,/access denied/)
+  assert.doesNotMatch(warning,/private/)
 })

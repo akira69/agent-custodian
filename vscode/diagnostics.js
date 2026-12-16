@@ -19,7 +19,6 @@ function record(api, stage, outcome, started, count, error) {
     'Elapsed ms ' + Math.round(performance.now() - started),
     'Entries ' + (Number.isSafeInteger(error?.entries) ? error.entries : count)
   ]
-  if (Number.isInteger(error?.exitCode)) lines.push('Helper exit 0x' + (error.exitCode >>> 0).toString(16))
   if (Number.isSafeInteger(error?.idleMs)) lines.push('Last activity ms ago ' + error.idleMs)
   if (systemCodes.has(error?.code)) lines.push('System code ' + error.code)
   if (error) lines.push('Error type ' + (['TypeError','RangeError','SyntaxError'].includes(error.name) ? error.name : 'Error'))

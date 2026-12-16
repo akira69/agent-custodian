@@ -1,16 +1,21 @@
-# Agent Custodian 0.4.3 preview
+# Agent Custodian 0.5.0 preview
 
-Upgrading from a previous preview? Install this VSIX in the same VS Code profile, then run **Developer: Reload Window**. The scan confirmation shows **Agent Custodian 0.4.3**. The old 250,000-entry warning came from 0.3.0.
-Download the VSIX matching your desktop and install it from **Extensions → … → Install from VSIX** in VS Code 1.85 or later. The TypeScript scanner runs in VS Code. A small bundled native helper lists directory metadata. No Python, external Node installation, Git, repository, report file or network connection is required.
+Install **agent-custodian-0.5.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
 
-1. In a trusted local window run **Agent Custodian · Scan Folder** from the Command Palette.
-2. Pick a small, stable local project and confirm **Scan**.
-3. Open **Explorer → Agent Custodian Report**. Use the refresh icon to choose and measure again. **Show Report** still accepts saved Agent Custodian JSON from the active editor.
+1. In a trusted local window, open the Command Palette and run **Agent Custodian · Scan Folder**.
+2. Select a stable local project folder and check that the confirmation shows **0.5.0**. Confirm **Scan**.
+3. Follow the entry count and elapsed time. Review **Explorer → Agent Custodian Report** for logical bytes, files, folders and skipped entries. Refresh lets you select and measure again. **Show Report** still accepts saved Agent Custodian JSON.
 
-The scan is read-only. It reports logical bytes per file name, including repeated hard links. The outermost matching folder determines the group. Dependencies include node_modules, vendor and virtual environments. Build output includes build, dist, target, out and .next. Caches include .cache, __pycache__, .pytest_cache and .turbo. Totals do not indicate reclaimable space.
+## What gets counted
 
-Use local folders only. Drive roots, shares and remote windows are unsupported. The scanner skips .git, links and subfolders beyond depth 64. Windows also excludes reparse points and offline files. A changed or inaccessible folder can stop a scan. The notification counts files, subfolders and skipped entries as they arrive. Elapsed time starts after confirmation. Scans have a five-minute time limit. There is no fixed entry-count cutoff. Confirmation expires after two minutes. A scan with no progress for 30 seconds stops. Retry on a smaller, stable folder. No file contents are read during measurement. No cleanup, recovery actions, uploads or scheduled scans are included.
+The scan reads directory metadata only. Each file name counts once, including hard links. The outermost matching directory determines the group. Dependencies include node_modules, vendor and virtual environments. Build output includes build, dist, target, out and .next. Caches include .cache, __pycache__, .pytest_cache and .turbo. Totals do not indicate reclaimable space. No cleanup, recovery actions, uploads or scheduled scans are included.
+
+## Scope and limits
+
+Use trusted, stable local folders. Avoid network or mapped drives, cloud placeholders and folders that other processes are changing. The scanner rejects drive roots and UNC paths. It skips .git, detected symbolic links and junctions, device changes below the selection and subfolders beyond depth 64. It rechecks paths and directory identity and discards results on detected changes. VS Code's filesystem APIs cannot identify every Windows reparse point, mapped drive or mount, or make path checks atomic with directory access. Do not use this preview on untrusted trees.
+
+There is no fixed entry limit. Confirmation expires after two minutes. Scans stop after five minutes or 30 seconds without filesystem progress. Cancellation discards the scan. An in-flight filesystem call can take longer to return.
 
 ## Scan diagnostics
 
-After a scan fails, choose **Show Diagnostics** to review the report or **Copy Diagnostics** to put it on your clipboard. Both actions are also available under Agent Custodian in the Command Palette. The most recent completed or failed measurement is available until another result or window reload. The report includes version, platform, time, scan stage, entry count and available error codes. It excludes names, paths, file contents and raw error text. Review it before sharing. Nothing is emailed automatically.
+Choose **Show Diagnostics** to review the local report or **Copy Diagnostics** to copy it. Both actions are also available under Agent Custodian in the Command Palette. The last completed or failed measurement is available until another result or window reload. The report includes versions, platform, timing, scan stage, counts and available error codes. It excludes names, paths, file contents and raw error text. Review it before sharing. Nothing is emailed automatically.
