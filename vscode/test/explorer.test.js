@@ -1,0 +1,157 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { refresh } = require('../folder')
+const { createPanel, review } = require('../explorer')
+
+async function fixture(t, files, mode='folder') {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ac-explorer-')))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  for (const [name,n] of Object.entries(files)) {
+    const target = path.join(root,name)
+    fs.mkdirSync(path.dirname(target),{recursive:true})
+    fs.writeFileSync(target, Buffer.alloc(n))
+  }
+  const commands = {}, called = [], warnings = []
+  const api = {
+    env:{uiKind:1}, UIKind:{Desktop:1}, ProgressLocation:{Notification:1},
+    Uri:{file:fsPath=>({scheme:'file',fsPath}),joinPath:path.join},
+    TreeItemCollapsibleState:{None:0,Collapsed:1,Expanded:2},
+    TreeItem: class { constructor(label,state){this.label=label;this.collapsibleState=state} },
+    ThemeIcon: class { constructor(id){this.id=id} },
+    workspace:{isTrusted:true,getWorkspaceFolder:()=>true},
+    commands:{registerCommand:(id,fn)=>{commands[id]=fn},executeCommand:(...args)=>called.push(args)},
+    window:{
+      showOpenDialog:async()=>[api.Uri.file(root)],
+      showQuickPick:async options=>({...options[0],description:root}),
+      showWarningMessage:m=>warnings.push(m),
+      withProgress:(_,run)=>run({report(){}},{onCancellationRequested:()=>({dispose(){}})})
+    }
+  }
+  const panel = createPanel(api,{extensionUri:root,subscriptions:[]})
+  let index, values
+  const rows = await refresh(api,new AbortController().signal,mode,(i,v)=>{index=i;values=v})
+  assert.ok(rows)
+  panel.set(rows,index,values)
+  const get=(...labels)=>labels.reduce((row,label)=> {
+    const found=panel.children(row).find(item=>item.label===label)
+    assert.ok(found,label)
+    return found
+  },undefined)
+  return {panel,root,index,get,called,warnings,api,reveal:commands['agentCustodian.revealFolder']}
+}
+
+test('categories roll up without overlap and Other has file types and largest files',async t=>{
+  const {panel,get,index}=await fixture(t,{
+    'app/node_modules/pkg/build/out':11,'app/report.db':20,'app/src/index.ts':3,
+    'app/.cache/a':4,'misc/model.gguf':100,'readme.md':2,'misc/.git/private':500
+  })
+  assert.equal(index.root.bytes,140)
+  assert.equal(index.root.other,125)
+  assert.equal(get('Report','Storage by category','Dependencies').description,'11 B')
+  assert.equal(get('Report','Storage by category','Other','app').description,'23 B')
+  assert.equal(get('Report','Storage by category','Other','By file type','Source and text').description,'5 B')
+  assert.equal(panel.children(get('Report','Storage by category','Other','Largest files'))[0].label,'model.gguf')
+  assert.equal(get('Report','Largest Folders','app').description,'38 B')
+  assert.deepEqual(panel.children(get('Report','Largest Folders')).slice(1).map(r=>r.label),['misc','app'])
+  assert.equal(panel.item(get('Report')).iconPath.endsWith('icon.png'),true)
+})
+
+test('preview excludes marked, protected, incomplete and recent items and never sums nested artifacts twice',async t=>{
+  const {index,get}=await fixture(t,{
+    'a/node_modules/pkg/build/file':9, 'b/.keep':0,'b/dist/file':13,
+    '.codex/worktrees/test/.cache/log':12,'.codex/sessions/a.jsonl':18,
+    'c/build/.git/ref':2,'c/build/b':3,'e/.cache/.env':1
+  })
+  assert.equal(review(index).bytes,0)
+  const older=review(index,Date.now()+16*86400000)
+  assert.equal(older.bytes,9)
+  assert.equal(older.candidates.length,1)
+  assert.equal(older.excluded.length,4)
+  assert.equal(get('Agents & Worktrees','Session storage').description,'1')
+  assert.equal(get('Agents & Worktrees','Possible worktrees').description,'1')
+  assert.equal(get('Cleanup','Excluded from review').description,'5')
+})
+
+test('agent picker marks the selected storage as protected', async t=>{
+  const {index}=await fixture(t,{'project/build/a':10},'agent')
+  assert.equal(index.root.agent,'Codex')
+  assert.equal(review(index,Date.now()+20*86400000).bytes,0)
+})
+
+test('reveal validates the selected folder and rejects arbitrary, stale and replaced paths',async t=>{
+  const {panel,root,get,called,reveal,warnings}=await fixture(t,{'nested/item':42})
+  const row=get('Report','Largest Folders','nested')
+  panel.item(row)
+  await reveal({dir:row.dir})
+  assert.equal(called.length,0)
+  await reveal(row)
+  assert.equal(called[0][0],'revealInExplorer')
+  assert.equal(called[0][1].fsPath,path.join(root,'nested'))
+  fs.renameSync(path.join(root,'nested'),path.join(root,'old'))
+  fs.symlinkSync(path.join(root,'old'),path.join(root,'nested'),'junction')
+  await reveal(row)
+  assert.equal(warnings.length,1)
+  panel.set([])
+  await reveal(row)
+  assert.equal(called.length,1)
+})
+
+test('wide trees page by size and cap the saved largest file names',async t=>{
+  const {panel,get,index}=await fixture(t,Object.fromEntries(Array.from({length:120},(_,i)=>['d'+i+'/f',i+1])))
+  const rows=panel.children(get('Report','Largest Folders'))
+  assert.equal(rows.length,51)
+  assert.equal(rows[0].label,'d119')
+  assert.equal(panel.children(rows[50])[0].label,'d69')
+  assert.equal(index.largest.length,20)
+})
+
+const {history,changes,dashboard} = require('../dashboard')
+
+test('six sections and whole-scan rankings include files outside Other',async t=>{
+  const {panel,get}=await fixture(t,{'node_modules/big.js':500,'a.csv':25})
+  assert.deepEqual(panel.children().map(r=>r.label),
+    ['Report','Agents & Worktrees','Cleanup','Recovery & History','Runs & Inventory','Storage Trends'])
+  assert.deepEqual(panel.children().filter(r=>r.expanded).map(r=>r.label),['Report'])
+  assert.equal(get('Report','Largest files','big.js').description,'500 B')
+  assert.equal(get('Report','By file type','Source and text').description,'500 B')
+  assert.equal(get('Report','Overview').command.command,'agentCustodian.dashboard')
+})
+
+test('workspace history survives reload, compares only matching scopes and excludes names',async t=>{
+  const {index}=await fixture(t,{'.codex/a.csv':5,'private-name':3})
+  const totals=[2,1,0,0,0,0,8]
+  let data
+  const state={get:(_,fallback)=>data??fallback,update:(_,value)=>{data=value}}
+  history(state).record(index,totals)
+  assert.ok(!JSON.stringify(data).includes('private-name'))
+  assert.ok(!JSON.stringify(data).includes(index.folder))
+  const h=history(state)
+  index.agentRoots[0].bytes+=2
+  index.root.bytes+=2
+  totals[6]+=2
+  totals[2]=1
+  const {samples}=h.record(index,totals)
+  assert.equal(samples.length,2)
+  assert.equal(changes(samples).find(r=>r.label==='Other').description,'+2 B')
+  assert.equal(changes(samples).find(r=>r.label==='Agent · Codex').description,'+2 B')
+  index.allLargest[0].name='<b>unsafe & text</b>'
+  const html=dashboard(index,totals,samples)
+  assert.ok(html.includes('&lt;b&gt;unsafe &amp; text&lt;/b&gt;'))
+  assert.ok(html.includes('Skipped entries may affect'))
+  assert.ok(html.includes("default-src 'none'"))
+  assert.equal(h.record({...index,folder:index.folder+'2'},totals).samples.length,1)
+  assert.equal(h.record({...index,agent:'Codex'},totals).samples.length,1)
+  const replaced={...index,root:{...index.root,ino:index.root.ino+1n}}
+  assert.equal(h.record(replaced,totals).samples.length,1)
+  for(let i=0;i<40;i++) h.record(index,totals)
+  assert.equal(h.record(index,totals).samples.length,30)
+  for(let i=0;i<150;i++) h.record({...index,folder:'root'+i},totals)
+  assert.equal(data.length,120)
+  h.clear()
+  assert.equal(data,undefined)
+  assert.equal(h.record(index,totals).samples.length,1)
+})

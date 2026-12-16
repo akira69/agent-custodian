@@ -2,8 +2,8 @@
   "name": "agent-custodian",
   "displayName": "Agent Custodian",
   "icon": "icon.png",
-  "description": "Scan a local folder offline or view a saved Agent Custodian report.",
-  "version": "0.5.3",
+  "description": "Explore storage, inspect agent folders and preview cleanup candidates locally.",
+  "version": "0.6.0",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },
@@ -15,22 +15,34 @@
   },
   "contributes": {
     "commands": [
+      { "command": "agentCustodian.dashboard", "title": "Agent Custodian · Open Dashboard", "icon": "$(graph)" },
+      { "command": "agentCustodian.clearTrends", "title": "Agent Custodian · Clear Workspace Trends" },
+      { "command": "agentCustodian.revealFolder", "title": "Agent Custodian · Reveal Folder", "icon": "$(folder-opened)" },
+      { "command": "agentCustodian.scanAgent", "title": "Agent Custodian · Scan Agent Storage", "icon": "$(hubot)" },
       { "command": "agentCustodian.showDiagnostics", "title": "Agent Custodian · Show Diagnostics" },
       { "command": "agentCustodian.copyDiagnostics", "title": "Agent Custodian · Copy Diagnostics" },
       { "command": "agentCustodian.refreshFolder", "title": "Agent Custodian · Scan Folder", "icon": "$(refresh)" },
       { "command": "agentCustodian.showReport", "title": "Agent Custodian · Show Report" }
     ],
     "menus": {
+      "commandPalette": [
+        { "command": "agentCustodian.revealFolder", "when": "false" }
+      ],
+      "view/item/context": [
+        { "command": "agentCustodian.revealFolder", "when": "view == agentCustodian.report && viewItem == custodianFolder", "group": "inline" }
+      ],
       "view/title": [
+        { "command": "agentCustodian.dashboard", "when": "view == agentCustodian.report", "group": "navigation@3" },
+        { "command": "agentCustodian.scanAgent", "when": "view == agentCustodian.report", "group": "navigation@2" },
         { "command": "agentCustodian.refreshFolder", "when": "view == agentCustodian.report", "group": "navigation" }
       ]
     },
     "viewsWelcome": [
-      { "view": "agentCustodian.report", "contents": "Measure a local folder without changing files.\n[Scan Folder](command:agentCustodian.refreshFolder)" }
+      { "view": "agentCustodian.report", "contents": "Explore project or agent storage. No files are changed.\n[Scan Folder](command:agentCustodian.refreshFolder)\n[Scan Agent Storage](command:agentCustodian.scanAgent)\n[Show Report](command:agentCustodian.showReport)" }
     ],
     "views": {
       "explorer": [
-        { "id": "agentCustodian.report", "name": "Agent Custodian Report", "icon": "icon.png" }
+        { "id": "agentCustodian.report", "name": "Agent Custodian", "icon": "icon.png" }
       ]
     }
   }

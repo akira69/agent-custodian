@@ -1,0 +1,260 @@
+'use strict'
+const path = require('node:path')
+const fs = require('node:fs/promises')
+
+const labels = ['Dependencies', 'Build output', 'Caches', 'Other']
+const clean = text => text.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�')
+const {history,changes,dashboard,size,delta,date} = require('./dashboard')
+function localName(dir) {
+  const parts = []
+  for (let d = dir; d?.parent; d = d.parent) parts.push(d.name)
+  return parts.reverse().join(path.sep)
+}
+
+function reviewReason(dir, now) {
+  for (let d = dir; d; d = d.parent) {
+    if (d.keep) return 'Keep marker'
+    if (d.protected) return 'Agent, session or recovery data'
+  }
+  if (dir.containsProtected) return 'Protected or shared files'
+  if (dir.skipped) return 'Incomplete measurement'
+  if (dir.newest > now - 14 * 86400000) return 'Changed within 14 days'
+  return undefined
+}
+
+function review(index, now = Date.now()) {
+  const candidates = [], excluded = []
+  let bytes = 0
+  // Only outer category roots participate. Never add nested folder sizes twice.
+  for (const dir of index.categories.flat()) {
+    if (!dir.bytes) continue
+    const reason = reviewReason(dir, now)
+    if (reason) excluded.push({dir,reason})
+    else { candidates.push(dir); bytes += dir.bytes }
+  }
+  return {candidates, excluded, bytes}
+}
+
+// Create only the visible page of TreeItems, even in directories with tens of
+// thousands of children. Sorting never changes the recorded scan order.
+function page(list, render, offset = 0) {
+  const rows = list.slice(offset, offset + 50).map(render)
+  if (offset + 50 < list.length) rows.push({
+    label:'More…', description:(list.length-offset-50).toLocaleString()+' remaining',
+    children:()=>page(list, render, offset+50)
+  })
+  return rows
+}
+const bySize = (a,b) => b.bytes-a.bytes
+const note = label => ({label})
+const action = (label, icon, command) => ({label,icon,command:{title:label,command}})
+const section = (label, icon, description, children) => ({label,icon,description,children})
+
+function reportTree(index, values, snapshot, samples=[]) {
+  const root = index.root
+  const preview = review(index)
+  const entry = (dir, label, other=false) => ({
+    label:clean(label || dir.name), icon:'folder', dir,
+    description:size(other ? dir.other : dir.bytes),
+    tooltip:clean(localName(dir) || dir.name) + '\n' +
+      (other ? 'Other only' : dir.files.toLocaleString()+' files') + ' · ' +
+      (other ? dir.other : dir.bytes).toLocaleString() + ' bytes\nUse Reveal Folder to locate this folder.',
+    children:dir.children.length || dir.direct ? () => contents(dir,other) : undefined
+  })
+  const folders = (list,other=false,full=false) => {
+    const ranked = other ? list.filter(d=>d.other).sort((a,b)=>b.other-a.other) : [...list].sort(bySize)
+    return page(ranked, d=>entry(d,full ? localName(d) : d.name,other))
+  }
+  function contents(dir,other=false) {
+    const rows = folders(dir.children,other)
+    if (dir.direct) rows.unshift({label:'Files directly here',description:size(dir.direct),icon:'files',dir})
+    return rows
+  }
+  function fileRows(groups,files) {
+    const types = [...groups].sort((a,b)=>b[1]-a[1])
+    return [
+      section('By file type','symbol-class','',()=>types.map(([label,n])=>({label,description:size(n)}))),
+      section('Largest files','file','Top '+files.length,()=>files.map(f=>({
+        label:clean(f.name), description:size(f.bytes), dir:f.parent, icon:'file',
+        tooltip:clean(path.join(localName(f.parent),f.name))+'\nClick to reveal its folder.'
+      }))),
+
+    ]
+  }
+  const otherRows = () => [...fileRows(index.types,index.largest),...contents(root,true)]
+  function category(i) {
+    const value = values[i+3]
+    return {label:labels[i],icon:['package','tools','database','files'][i],description:size(value),
+      tooltip:value.toLocaleString()+' logical bytes',
+      children: !value ? undefined : i===3 ? otherRows : ()=>folders(index.categories[i],false,true)}
+  }
+  const report = section('Report','custodian',size(root.bytes),()=>[
+    action('Overview','graph','agentCustodian.dashboard'),
+    {...entry(root), description:'Measured folder', children:undefined},
+    {label:values[0].toLocaleString()+' files',description:values[1].toLocaleString()+' subfolders'},
+    section('Storage by category','pie-chart','',()=>labels.map((_,i)=>category(i))),
+    largest,
+    ...fileRows(index.allTypes,index.allLargest),
+    {label:values[2].toLocaleString()+' skipped',description:'Links, .git and exclusions',tooltip:snapshot}
+  ])
+  report.expanded = true
+  const largest = section('Largest Folders','list-ordered','',()=>root.children.length || root.direct ? contents(root) : [note('Empty folder')])
+  const agents = section('Agents & Worktrees','hubot','',()=>[
+    action('Scan Agent Storage…','search','agentCustodian.scanAgent'),
+    ...(index.agentRoots.length ? page([...index.agentRoots].sort(bySize),d=>({
+      ...entry(d,d.agent+' · '+(localName(d)||d.name))
+    })) : [note('No known agent folders detected')]),
+    section('Session storage','history',String(index.sessions.length),()=>
+      index.sessions.length ? page([...index.sessions].sort(bySize), d=>entry(d,localName(d) || d.name)) : [note('No session folders detected')]),
+    section('Possible worktrees','git-branch',String(index.worktrees.length),()=>
+      index.worktrees.length ? folders(index.worktrees,false,true) : [note('No matching folder conventions')]),
+    note('Session history and worktrees are review only')
+  ])
+  const tips = ['Verify a lockfile and reinstall procedure. Keep custom packages.',
+    'Check for release artifacts and hand-built exports before rebuilding.',
+    'Check the owning tool and close active sessions before clearing caches.']
+  const cleanup = section('Cleanup','checklist',size(preview.bytes)+' to review',()=>[
+    {label:'Read-only · no cleanup authorized',icon:'shield',
+      tooltip:'Logical sizes only. Git status, active processes, holds and recovery are unverified.'},
+    note('Git, usage and holds unverified'),
+    note('Review threshold · 14 days unchanged'),
+    ...labels.slice(0,3).map((label,i)=>{
+      const list = preview.candidates.filter(d=>d.group===i).sort(bySize)
+      return section(label,['package','tools','database'][i],size(list.reduce((n,d)=>n+d.bytes,0)),()=>[
+        {label:'Review guidance',description:tips[i],tooltip:tips[i]},
+        ...page(list,d=>({
+          ...entry(d,localName(d)),
+          tooltip:clean(localName(d))+'\n'+size(d.bytes)+' · Last change '+new Date(d.newest).toLocaleDateString()+'\n'+tips[i]
+        }))
+      ])
+    }),
+    section('Excluded from review','lock',String(preview.excluded.length),()=>
+      preview.excluded.length ? page(preview.excluded.sort((a,b)=>bySize(a.dir,b.dir)),({dir,reason})=>({
+        ...entry(dir,localName(dir)),description:reason,tooltip:reason+' · '+size(dir.bytes)
+      })) : [note('No excluded artifact folders')])
+  ])
+  const [current,previous] = samples
+  const trends = section('Storage Trends','graph-line',previous ? delta(current.bytes-previous.bytes) : '',()=>[
+    action('Open dashboard','graph','agentCustodian.dashboard'),
+    ...(previous ? [
+      note('Since '+date(previous.at)),
+      ...(current.skipped || previous.skipped ? [note('Skipped entries may affect totals')] : []),
+      ...changes(samples)
+    ] : [note('Scan the same folder again to compare')]),
+    ...samples.map(r=>({label:date(r.at),description:size(r.bytes),tooltip:r.skipped+' skipped'})),
+    action('Clear workspace trends','clear-all','agentCustodian.clearTrends')
+  ])
+  const recovery = section('Recovery & History','history','',()=>[
+    note('Recovery status unknown'),
+    note('Quarantine and restore unavailable in this preview'),
+    action('Show scan diagnostics','output','agentCustodian.showDiagnostics')
+  ])
+  const runs = section('Runs & Inventory','archive','',()=>[
+    action('Show JSON report from active editor','file','agentCustodian.showReport'),
+    note('Multica task status unverified'),
+    note('Archive and shared changes disabled')
+  ])
+  return [report,agents,cleanup,recovery,runs,trends]
+}
+
+function createPanel(api,context,notify=()=>{}) {
+  const trends = history(context.workspaceState)
+  let view, totals, snapshot, samples
+  function openDashboard() {
+    if (!live() || !index) return api.window.showInformationMessage('Scan a local folder to open the dashboard.')
+    if (view) return view.reveal()
+    view = api.window.createWebviewPanel('custodianOverview','Agent Custodian',api.ViewColumn.Active,
+      {enableScripts:true,localResourceRoots:[],enableCommandUris:false})
+    view.iconPath = api.Uri.joinPath(context.extensionUri,'icon.png')
+    view.onDidDispose(()=>{ view = undefined })
+    view.webview.html = dashboard(index,totals,samples)
+  }
+  async function clearTrends() {
+    if (!live()) return
+    if (await api.window.showWarningMessage('Clear all Agent Custodian trends in this workspace?',{modal:true},'Clear') !== 'Clear') return
+    const saved = trends.clear()
+    if (index) {
+      samples = samples.slice(0,1)
+      roots = reportTree(index,totals,snapshot,samples)
+      targets.clear()
+      active = new WeakSet()
+      if (view) view.webview.html = dashboard(index,totals,samples)
+      notify()
+    }
+    try { await saved } catch { void api.window.showWarningMessage('Could not clear saved trends.') }
+  }
+  context.subscriptions.push(
+    api.commands.registerCommand('agentCustodian.dashboard',openDashboard),
+    api.commands.registerCommand('agentCustodian.clearTrends',clearTrends)
+  )
+  let roots = [], index
+  const targets = new Map()
+  let active = new WeakSet()
+  let next = 0
+  const live = () => api.workspace.isTrusted && !api.env.remoteName && api.env.uiKind===api.UIKind.Desktop
+  async function reveal(id) {
+    const dir = active.has(id) ? id.dir : targets.get(id)
+    if (!dir || !live()) return
+    const current = index
+    try {
+      let target = current.folder
+      const chain = []
+      for (let d=dir; d; d=d.parent) chain.push(d)
+      for (const d of chain.reverse()) {
+        if (d.parent) target = path.join(target,d.name)
+        const stat = await fs.lstat(target,{bigint:true})
+        if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev!==d.dev || stat.ino!==d.ino ||
+            path.relative(target,await fs.realpath(target))!=='') throw new Error('Changed')
+      }
+      if (index!==current || !live()) return
+      const uri = api.Uri.file(target)
+      await api.commands.executeCommand(api.workspace.getWorkspaceFolder(uri) ? 'revealInExplorer' : 'revealFileInOS',uri)
+    } catch {
+      if (index===current) void api.window.showWarningMessage('Cannot reveal this folder. Scan again to refresh the report.')
+    }
+  }
+  context.subscriptions.push(api.commands.registerCommand('agentCustodian.revealFolder',reveal))
+  function set(rows, inventory, values) {
+    targets.clear()
+    active = new WeakSet()
+    view?.dispose()
+    index = inventory
+    totals = values
+    snapshot = rows[0]
+    samples = []
+    if (inventory) {
+      const result = trends.record(index,values)
+      samples = result.samples
+      Promise.resolve(result.persisted).catch(()=>api.window.showWarningMessage('Could not save trends for this workspace.'))
+    }
+    roots = inventory ? reportTree(index,values,snapshot,samples) : rows.length ?
+      [{label:'Report',icon:'custodian',expanded:true,children:()=>rows.map(note)}] : []
+    if (!inventory && roots.length) roots.push(action('Scan Folder…','folder-opened','agentCustodian.refreshFolder'))
+  }
+  function item(row) {
+    const state = api.TreeItemCollapsibleState
+    const result = new api.TreeItem(row.label, row.children ? (row.expanded ? state.Expanded : state.Collapsed) : state.None)
+    result.description = row.description
+    result.tooltip = row.tooltip
+    if (row.icon === 'custodian') result.iconPath = api.Uri.joinPath(context.extensionUri,'icon.png')
+    else if (row.icon) result.iconPath = new api.ThemeIcon(row.icon)
+    if (row.command) result.command = row.command
+    if (row.dir) {
+      active.add(row)
+      result.contextValue = 'custodianFolder'
+      if (!row.children) {
+        if (!row.id) { row.id = ++next; targets.set(row.id,row.dir) }
+        result.command = {command:'agentCustodian.revealFolder',title:'Reveal Folder',arguments:[row.id]}
+      }
+    }
+    return result
+  }
+  function children(row) {
+    if (!row) return roots
+    if (!row.children) return []
+    return row.cached ??= row.children()
+  }
+  return {set,item,children}
+}
+
+module.exports = {createPanel, reportTree, review}

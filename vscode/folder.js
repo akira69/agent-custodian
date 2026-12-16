@@ -2,6 +2,9 @@
 
 const app = 'Agent Custodian ' + require('./package.json').version
 const { record, warn, registerDiagnostics } = require('./diagnostics')
+const path = require('node:path')
+const os = require('node:os')
+const { Inventory } = require('./dist/inventory')
 const { scan } = require('./dist/scanner')
 
 function folderRows(text) {
@@ -50,10 +53,32 @@ function trusted(api) {
     api.env.uiKind === api.UIKind.Desktop
 }
 
-async function refresh(api, signal) {
+async function pickAgent(api) {
+  const home = os.homedir()
+  const code = process.platform === 'win32' ? process.env.APPDATA || path.join(home,'AppData','Roaming') :
+    process.platform === 'darwin' ? path.join(home,'Library','Application Support') : path.join(home,'.config')
+  const options = [
+    ['Codex', process.env.CODEX_HOME || path.join(home,'.codex')],
+    ['Claude Code', path.join(home,'.claude')],
+    ['VS Code', path.join(code,'Code','User','workspaceStorage')],
+    ['Copilot', process.env.COPILOT_HOME || path.join(home,'.copilot')],
+    ['Cursor', path.join(home,'.cursor')],
+    ['Gemini CLI', path.join(home,'.gemini')],
+    ['OpenCode', path.join(home,'.local','share','opencode')],
+    ['Conductor', path.join(home,'conductor','workspaces')],
+    ['Multica', path.join(home,'.multica')]
+  ].filter(([,folder])=>path.isAbsolute(folder)).map(([label,folder])=>({label,description:folder}))
+  const chosen = await api.window.showQuickPick(options, {
+    title:'Scan Agent Storage', placeHolder:'Choose one local data folder to measure. Use Scan Folder for other locations.'
+  })
+  return chosen && {uri:api.Uri.file(chosen.description), agent:chosen.label}
+}
+
+async function refresh(api, signal, mode = 'folder', onInventory) {
   const { window } = api
   if (!trusted(api)) throw new Error('Local desktop required')
-  const picked = await window.showOpenDialog({
+  const agent = mode === 'agent' ? await pickAgent(api) : undefined
+  const picked = mode === 'agent' ? agent && [agent.uri] : await window.showOpenDialog({
     title: app + ' · Scan Folder', openLabel: 'Scan Folder',
     canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
     availableFileSystems: ['file']
@@ -77,15 +102,18 @@ async function refresh(api, signal) {
     try {
       if (!current() || token.isCancellationRequested) return
       progress.report({ message: 'Opening folder…' })
-      const result = await measure(uri.fsPath, async () => {
+      const inventory = onInventory && new Inventory(uri.fsPath,agent?.agent)
+      const values = await scan(uri.fsPath, async () => {
         if (!current() || controller.signal.aborted) return false
         stage = 'scanning'
         return true
       }, controller.signal, 30000, (count, seconds, rate, bytes) => {
         entries = count
         progress.report({ message: progressMessage(count, seconds, rate, bytes) })
-      })
+      }, inventory)
       if (current() && !controller.signal.aborted) {
+        const result = folderRows(JSON.stringify(values) + '\n')
+        onInventory?.(inventory, values)
         record(api, stage, 'complete', started, entries)
         return result
       }

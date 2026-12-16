@@ -27,9 +27,12 @@ function host(connect) {
       dispose() {}
     },
     Uri: { joinPath: (base, file) => base + '/' + file },
+    TreeItemCollapsibleState: { None:0, Collapsed:1, Expanded:2 },
+    ThemeIcon: class { constructor(id) { this.id = id } },
     TreeItem: class { constructor(label) { this.label = label } },
     commands: {
       registerCommand(id, fn) {
+        if (['agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.scanAgent','agentCustodian.revealFolder'].includes(id)) return disposable
         if (id === 'agentCustodian.refreshFolder') { refresh = fn; return disposable }
         assert.equal(id, 'agentCustodian.showReport')
         command = fn
@@ -55,17 +58,16 @@ function host(connect) {
     }
   }
   connect(api, { subscriptions, extensionUri: 'file:///extension' })
-  assert.equal(subscriptions.length, refresh ? 9 : 6)
+  assert.equal(subscriptions.length, refresh ? 13 : 9)
   assert.ok(subscriptions.every(item => typeof item.dispose === 'function'))
   let labels = []
   provider.onDidChangeTreeData(() => {
-    labels = provider.getChildren().map((row, index) => {
-      const item = provider.getTreeItem(row)
-      assert.equal(item.iconPath, index === 0 ? 'file:///extension/icon.png' : undefined)
-      assert.equal(item.command, undefined)
-      assert.equal(provider.getChildren(row).length, 0)
-      return item.label
-    })
+    const [report] = provider.getChildren()
+    if (!report) { labels = []; return }
+    const title = provider.getTreeItem(report)
+    assert.equal(title.label, 'Report')
+    assert.equal(title.iconPath,'file:///extension/icon.png')
+    labels = provider.getChildren(report).map(row => provider.getTreeItem(row).label)
   })
   return { api, doc, command, refresh, close, edit, switchEditor, warnings, focus,
     reads: () => reads, labels: () => labels }

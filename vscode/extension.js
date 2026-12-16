@@ -1,5 +1,6 @@
 'use strict'
 
+const { createPanel } = require('./explorer')
 const { reportRows, MAX_BYTES } = require('./report')
 
 function register(api, context, refresh) {
@@ -7,13 +8,13 @@ function register(api, context, refresh) {
   const changes = new api.EventEmitter()
   let pending
   let source
-  let rows = []
+  const panel = createPanel(api, context, () => changes.fire(undefined))
 
   function clear() {
     pending?.abort()
     pending = undefined
     source = undefined
-    rows = []
+    panel.set([])
     changes.fire(undefined)
   }
 
@@ -33,7 +34,7 @@ function register(api, context, refresh) {
       // offsetAt clamps the position just past the last line to the document end.
       const length = doc.offsetAt(new api.Position(doc.lineCount, 0))
       if (length > MAX_BYTES) return window.showWarningMessage('Report exceeds 64 KiB.')
-      rows = reportRows(doc.getText())
+      panel.set(reportRows(doc.getText()))
     } catch {
       return window.showWarningMessage('Expected an Agent Custodian JSON report of at most 64 KiB.')
     }
@@ -43,25 +44,31 @@ function register(api, context, refresh) {
   }
 
   if (refresh) {
-    context.subscriptions.push(
-      commands.registerCommand('agentCustodian.refreshFolder', async () => {
-        clear()
-        const request = new AbortController()
-        pending = request
-        try {
-          const result = await refresh(api, request.signal)
-          if (pending !== request || !result || !workspace.isTrusted || api.env.remoteName ||
-              api.env.uiKind !== api.UIKind.Desktop) return
-          rows = result
-          changes.fire(undefined)
-          return commands.executeCommand('agentCustodian.report.focus')
-        } catch {
-          if (pending === request) {
-            clear()
-            return window.showWarningMessage('Scan unavailable. Choose a local folder in a trusted desktop window.')
-          }
+    async function run(mode) {
+      clear()
+      const request = new AbortController()
+      pending = request
+      try {
+        let inventory, values
+        const result = await refresh(api, request.signal, mode, (index, totals) => {
+          inventory = index
+          values = totals
+        })
+        if (pending !== request || !result || !workspace.isTrusted || api.env.remoteName ||
+            api.env.uiKind !== api.UIKind.Desktop) return
+        panel.set(result, inventory, values)
+        changes.fire(undefined)
+        return commands.executeCommand('agentCustodian.report.focus')
+      } catch {
+        if (pending === request) {
+          clear()
+          return window.showWarningMessage('Scan unavailable. Choose a local folder in a trusted desktop window.')
         }
-      }),
+      }
+    }
+    context.subscriptions.push(
+      commands.registerCommand('agentCustodian.refreshFolder', () => run('folder')),
+      commands.registerCommand('agentCustodian.scanAgent', () => run('agent')),
       workspace.onDidChangeWorkspaceFolders(() => { if (pending) clear() }),
       { dispose: clear }
     )
@@ -71,12 +78,8 @@ function register(api, context, refresh) {
     changes,
     window.registerTreeDataProvider('agentCustodian.report', {
       onDidChangeTreeData: changes.event,
-      getChildren: parent => parent === undefined ? rows : [],
-      getTreeItem(label) {
-        const item = new api.TreeItem(label)
-        if (label === rows[0]) item.iconPath = api.Uri.joinPath(context.extensionUri, 'icon.png')
-        return item
-      }
+      getChildren: panel.children,
+      getTreeItem: panel.item
     }),
     commands.registerCommand('agentCustodian.showReport', showReport),
     workspace.onDidChangeTextDocument(event => invalidate(event.document)),

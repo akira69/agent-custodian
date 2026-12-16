@@ -83,7 +83,7 @@ def check(base, modes):
         expected = {"extension.vsixmanifest", "[Content_Types].xml"}
         expected.update("extension/" + name for name in (
             "LICENSE.txt", "README.md", "icon.png", "package.json", "extension.js",
-            "report.js", "diagnostics.js", "folder.js", "dist/scanner.js",
+            "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "dist/inventory.js", "dist/scanner.js",
         ))
         if sorted(archive.namelist()) != sorted(expected):
             raise AssertionError("Unexpected VSIX payload")

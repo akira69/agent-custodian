@@ -1,3 +1,4 @@
+import { Inventory, Directory } from './inventory'
 import { lstat, opendir, realpath } from 'node:fs/promises'
 import type { BigIntStats } from 'node:fs'
 import { join, parse, relative, sep, isAbsolute } from 'node:path'
@@ -36,7 +37,8 @@ function stable(a: BigIntStats, b: BigIntStats) {
 }
 
 export async function scan(folder: string, canStart: () => Promise<boolean>, signal: AbortSignal,
-  timeout = 30000, progress: (count: number, seconds: number, entriesPerSecond: number, bytes: number) => void = () => {}) {
+  timeout = 30000, progress: (count: number, seconds: number, entriesPerSecond: number, bytes: number) => void = () => {},
+  inventory?: Inventory) {
   if (signal.aborted) throw new Error('Unsupported folder')
   const {root, parts} = selection(folder)
   const totals = [0, 0, 0, 0]
@@ -94,7 +96,9 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     check()
   }
 
-  async function visit(path: string, before: BigIntStats, depth: number, group: number) {
+  async function visit(path: string, before: BigIntStats, depth: number, group: number, parent?: Directory) {
+    const detail = inventory?.enter(path, before, group, parent)
+    const skippedBefore = skipped
     await verify(path, before)
     const dir = await opendir(path, {bufferSize: 64})
     try {
@@ -105,6 +109,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         check()
         if (!item) break
         const key = item.name.toLowerCase()
+        if (detail && key === '.keep') detail.keep = true
         if (key === '.git' || item.isSymbolicLink() || !validName(item.name)) {
           skipped++
         } else {
@@ -119,11 +124,12 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
             bytes += size
             totals[group] += size
             files++
+            if (detail) inventory!.file(detail, item.name, size, stat)
           } else if (stat.isDirectory() && depth < 64) {
             const index = groups.findIndex(names => names.has(key))
             folders++
             if (count() === 1) report()
-            await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group)
+            await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group, detail)
           } else {
             skipped++
           }
@@ -134,6 +140,10 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
       await dir.close()
     }
     await verify(path, before)
+    if (detail) {
+      detail.skipped = skipped - skippedBefore
+      inventory!.finish(detail)
+    }
   }
 
   async function run() {

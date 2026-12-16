@@ -118,7 +118,7 @@ function desktop(root) {
     }
   }
   register(api, { subscriptions: [] }, refresh)
-  return { api, folder, rows: () => tree.getChildren(), changed,
+  return { api, folder, rows: () => tree.getChildren()[0]?.children().map(row=>row.label) ?? [], changed,
     run: commands['agentCustodian.refreshFolder'], show: commands['agentCustodian.showReport'] }
 }
 
