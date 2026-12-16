@@ -1,6 +1,6 @@
-# Agent Custodian 0.5.2 preview
+# Agent Custodian 0.5.3 preview
 
-Install **agent-custodian-0.5.2.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
+Install **agent-custodian-0.5.3.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
 
 1. In a trusted local window, open the Command Palette and run **Agent Custodian · Scan Folder**.
 2. Choose a stable local project and select **Scan Folder**. Measurement starts immediately.

@@ -72,7 +72,11 @@ function register(api, context, refresh) {
     window.registerTreeDataProvider('agentCustodian.report', {
       onDidChangeTreeData: changes.event,
       getChildren: parent => parent === undefined ? rows : [],
-      getTreeItem: label => new api.TreeItem(label)
+      getTreeItem(label) {
+        const item = new api.TreeItem(label)
+        if (label === rows[0]) item.iconPath = api.Uri.joinPath(context.extensionUri, 'icon.png')
+        return item
+      }
     }),
     commands.registerCommand('agentCustodian.showReport', showReport),
     workspace.onDidChangeTextDocument(event => invalidate(event.document)),

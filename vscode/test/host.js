@@ -26,6 +26,7 @@ function host(connect) {
       fire() { this.listener?.() }
       dispose() {}
     },
+    Uri: { joinPath: (base, file) => base + '/' + file },
     TreeItem: class { constructor(label) { this.label = label } },
     commands: {
       registerCommand(id, fn) {
@@ -53,13 +54,14 @@ function host(connect) {
       showWarningMessage(message) { warnings.push(message) }
     }
   }
-  connect(api, { subscriptions })
+  connect(api, { subscriptions, extensionUri: 'file:///extension' })
   assert.equal(subscriptions.length, refresh ? 9 : 6)
   assert.ok(subscriptions.every(item => typeof item.dispose === 'function'))
   let labels = []
   provider.onDidChangeTreeData(() => {
-    labels = provider.getChildren().map(row => {
+    labels = provider.getChildren().map((row, index) => {
       const item = provider.getTreeItem(row)
+      assert.equal(item.iconPath, index === 0 ? 'file:///extension/icon.png' : undefined)
       assert.equal(item.command, undefined)
       assert.equal(provider.getChildren(row).length, 0)
       return item.label
