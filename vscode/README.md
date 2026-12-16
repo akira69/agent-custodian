@@ -1,6 +1,6 @@
-# Agent Custodian 0.7.0 preview
+# Agent Custodian 0.8.0 preview
 
-Install **agent-custodian-0.7.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
+Install **agent-custodian-0.8.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
 
 ## Explorer → Agent Custodian
 
@@ -19,7 +19,7 @@ Folder paths and up to 20 large file names per list are kept in the local view u
 
 ## What gets counted
 
-The scan reads directory metadata only. Each file name counts once, including hard links. The outermost matching directory determines the group. Dependencies include node_modules, vendor and virtual environments. Build output includes build, dist, target, out and .next. Caches include .cache, __pycache__, .pytest_cache and .turbo. Totals do not indicate reclaimable space. No cleanup, recovery actions, uploads or scheduled scans are included.
+The scan reads directory metadata only. Each file name counts once, including hard links. The outermost matching directory determines the group. Dependencies include node_modules, vendor and virtual environments. Build output includes build, dist, target, out and .next. Caches include .cache, __pycache__, .pytest_cache and .turbo. Totals do not indicate reclaimable space. No deletion, recovery actions, uploads or scheduled scans are included.
 
 ## Scope and limits
 
@@ -39,4 +39,14 @@ Under User Settings search for Agent Custodian. Set maximum depth (0 to 64), min
 
 Agents & Worktrees → Repository review lists directories with a .git marker and possible worktrees. It never follows a gitfile or inspects Git internals. Unknown registration, ownership, activity, change, merge and lock status block cleanup. Checkpoint folders and possible database sidecars are metadata hints.
 
-Report → Export summary opens an unsaved JSON editor with aggregate counts and filter parameters. Use Save As to keep the report privately. Show Report reads this summary in the active editor. The folder-summary-v1 format is specific to VS Code and carries no recovery state or cleanup authorization.
+Report → Export summary opens an unsaved plain-text editor containing JSON with aggregate counts and filter parameters. Use Save As with a .json extension to keep the report privately. Show Report reads this summary in the active editor. The folder-summary-v1 format is specific to VS Code and carries no recovery state or cleanup authorization.
+
+## Read-only plans and imported evidence
+
+Expand Cleanup and choose Select items for preview. Each numbered item represents an outer dependency, build or cache folder. Select one or more and press Enter to see the combined logical size. Switching folders or rescanning clears the selection. Active, shared, protected, recent and incomplete items are excluded. An age threshold alone cannot establish safety. Archive and backup totals may overlap other categories.
+
+To inspect local history, open an Agent Custodian history JSON or JSONL file in a saved editor, then run Review Active History File. Filter by a project, ID, date, status or client. Leave the filter empty for all rows. The command accepts up to 2 MiB. Claims and incomplete operations require manual review. Reported hold and expiry data cannot establish eligibility for purge.
+
+For an offline Multica projection, runner report or advisory inventory JSON file, use Review Offline Inventory with the local file active. The limit is 256 KiB. Reports may be stale, incomplete or unsigned. This extension does not connect to Multica, read conversations, move runs or restore files. Changing, closing or switching away from the source document clears imported rows.
+
+Under Runs & Inventory → Generated runs, inspect folders under agent-runs grouped by effort. The preview shows missing markers, recent runs, shared or active data and the two newest observed qualifying runs including timestamp ties. Eligibility and destination checks remain unverified. This view cannot transfer data.

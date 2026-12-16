@@ -39,7 +39,7 @@ types = """<?xml version="1.0" encoding="utf-8"?>
 </Types>"""
 files = {"extension.vsixmanifest": manifest.encode(), "[Content_Types].xml": types.encode(),
          "extension/LICENSE.txt": (folder.parent / "LICENSE").read_bytes()}
-for name in ("package.json", "icon.png", "extension.js", "report.js", "folder.js", "diagnostics.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js", "README.md"):
+for name in ("package.json", "icon.png", "extension.js", "runs.js", "offline.js", "plan.js", "recovery.js", "report.js", "folder.js", "diagnostics.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js", "README.md"):
     files["extension/" + name] = (folder / name).read_bytes()
 
 with ZipFile(f"{package['name']}-{package['version']}.vsix", "x") as archive:

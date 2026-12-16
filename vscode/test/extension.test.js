@@ -78,7 +78,7 @@ test('desktop entry activates without starting a scan', async () => {
   const { runInNewContext } = require('node:vm')
   const manifest = require('../package.json')
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false)
-  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.revealFolder', 'agentCustodian.scanAgent', 'agentCustodian.showDiagnostics', 'agentCustodian.copyDiagnostics', 'agentCustodian.refreshFolder', 'agentCustodian.showReport'])
+  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.revealFolder', 'agentCustodian.scanAgent', 'agentCustodian.showDiagnostics', 'agentCustodian.copyDiagnostics', 'agentCustodian.refreshFolder', 'agentCustodian.showReport'])
   for (const option of Object.values(manifest.contributes.configuration.properties)) assert.equal(option.scope, 'application')
   assert.equal(manifest.dependencies, undefined)
   assert.equal(manifest.contributes.views.explorer[0].id, 'agentCustodian.report')
@@ -104,4 +104,26 @@ test('desktop entry activates without starting a scan', async () => {
   assert.deepEqual(imports, ['./explorer', './report', 'vscode', './folder'])
   assert.deepEqual(h.focus, ['agentCustodian.report.focus'])
   assert.ok(h.labels().includes('Expired candidates: 3'))
+})
+
+test('offline and history commands use only a current trusted file and invalidate after edits',async ()=>{
+  const h=createHost(register)
+  h.doc.text=JSON.stringify({version:1,advisory:true,errors:['missing']})
+  await h.commands['agentCustodian.importInventory']()
+  assert.ok(h.labels().includes('Multica inventory unavailable'))
+  h.edit({document:h.doc})
+  assert.deepEqual(h.labels(),[])
+  h.api.window.showInputBox=async()=>{h.doc.version=2; return ''}
+  await h.commands['agentCustodian.importHistory']()
+  assert.deepEqual(h.labels(),[])
+  assert.equal(h.reads(),1)
+  h.api.window.showInputBox=async()=>''
+  h.doc.text=JSON.stringify({state:'claimed',path:'test'})
+  await h.commands['agentCustodian.importHistory']()
+  assert.ok(h.labels().some(l=>l.includes('Claim')))
+  h.close(h.doc)
+  assert.deepEqual(h.labels(),[])
+  h.api.workspace.isTrusted=false
+  await h.commands['agentCustodian.importInventory']()
+  assert.equal(h.reads(),2)
 })

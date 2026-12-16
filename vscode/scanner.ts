@@ -110,7 +110,14 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         check()
         if (!item) break
         const key = item.name.toLowerCase()
-        if (detail && key === '.keep') detail.keep = true
+        // Observe protection markers even when the caller filters them out.
+        if (detail) {
+          if (key === '.archive-ready') detail.ready = 'invalid'
+          if (key === '.keep') detail.keep = true
+          if (key === '.shared') detail.shared = true
+          if (key === '.active') detail.active = true
+          if (detail.keep || detail.shared || detail.active) detail.containsProtected = true
+        }
         if (detail && key === '.git') inventory!.repositories.push(detail)
         if (excluded.has(key) || key === '.git' || item.isSymbolicLink() || !validName(item.name)) {
           skipped++
@@ -123,6 +130,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
           } else if (stat.isFile()) {
             const size = Number(stat.size)
             if (size < 0 || !Number.isSafeInteger(bytes + size)) throw new Error('overflow')
+            if (detail && item.name === '.archive-ready' && size === 0 && stat.nlink === 1n) detail.ready = true
             if (size < (inventory?.options.minimum ?? 0)) {
               skipped++
               if (count() === 1) report()
@@ -148,6 +156,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     }
     await verify(path, before)
     if (detail) {
+      detail.runMarkers = {ready:detail.ready,shared:detail.shared,active:detail.active}
       detail.skipped = skipped - skippedBefore
       inventory!.finish(detail)
     }
@@ -173,6 +182,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     await chain(original)
     check()
     report()
+    if (inventory) inventory.scannedAt = Date.now()
     return [files, folders, skipped, ...totals]
   }
 

@@ -33,6 +33,10 @@ export class Directory {
   keep = false
   containsProtected = false
   agent?: string
+  active = false
+  shared = false
+  ready: boolean | 'invalid' = false
+  runMarkers?: {ready:boolean | 'invalid',shared:boolean,active:boolean}
   protected: boolean
   constructor(readonly name: string, readonly parent: Directory | undefined,
               readonly group: number, readonly dev: bigint, readonly ino: bigint, modified: number) {
@@ -62,9 +66,13 @@ export class Inventory {
   allLargest: FileSample[] = []
   root!: Directory
   categories: Directory[][] = [[],[],[]]
+  scannedAt?: number
   repositories: Directory[] = []
   checkpoints: Directory[] = []
   sidecarBytes = 0
+  archiveBytes = 0
+  archiveCount = 0
+  backupFolders: Directory[] = []
   agentRoots: Directory[] = []
   worktrees: Directory[] = []
   sessions: Directory[] = []
@@ -83,6 +91,11 @@ export class Inventory {
       dir.protected ||= !!this.agent || path.toLowerCase().split(sep).some(p => agents.has(p) || protectedNames.has(p))
     }
     if (dir.agent) this.agentRoots.push(dir)
+    if (/\.(?:app|photoslibrary)$/.test(key)) dir.protected = true
+    if (/(?:^backups?$|-backups?$|\.old$|\.bak-)/.test(key)) {
+      dir.protected = true
+      this.backupFolders.push(dir)
+    }
     if (['checkpoints','snapshot','snapshots'].includes(key)) this.checkpoints.push(dir)
     if (['sessions','archived_sessions','session-state','chatsessions','chateditingsessions','agentsessiondata','file-history','github.copilot-chat'].includes(key)) this.sessions.push(dir)
     if (parent && (['worktrees','.worktrees','workspaces'].includes(parent.name.toLowerCase()) ||
@@ -93,6 +106,14 @@ export class Inventory {
     if (group < 3 && parent?.group === 3) this.categories[group].push(dir)
     if (key.endsWith('.worktrees')) dir.protected = true
     if (key === '.keep') dir.keep = true
+    dir.shared = parent?.shared || key === '.shared'
+    dir.active = parent?.active || key === '.active'
+    if (!parent) {
+      const ancestors = path.toLowerCase().split(sep)
+      dir.shared ||= ancestors.includes('.shared')
+      dir.active ||= ancestors.includes('.active')
+      dir.keep ||= ancestors.includes('.keep')
+    }
     return dir
   }
 
@@ -101,6 +122,11 @@ export class Inventory {
     dir.files++
     dir.newest = Math.max(dir.newest, Number(stat.mtimeMs))
     if (stat.nlink > 1n || /^(\.env($|\.)|session-store\.db|.*\.(pem|key|sqlite|db))$/i.test(name)) dir.containsProtected = true
+    if (/\.(?:zip|tar|tar\.gz|tgz|bak|dump|sql|7z|rar)$/i.test(name)) {
+      this.archiveBytes += size
+      this.archiveCount++
+      dir.containsProtected = true
+    }
     if (/-(wal|shm|journal)$/i.test(name)) {
       this.sidecarBytes += size
       dir.containsProtected = true
@@ -118,6 +144,6 @@ export class Inventory {
     parent.other += dir.other
     parent.files += dir.files
     parent.newest = Math.max(parent.newest, dir.newest)
-    parent.containsProtected ||= dir.keep || dir.protected || dir.containsProtected
+    parent.containsProtected ||= dir.keep || dir.shared || dir.active || dir.protected || dir.containsProtected
   }
 }

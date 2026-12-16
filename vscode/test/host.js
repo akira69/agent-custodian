@@ -4,6 +4,7 @@ const sample = require('./sample.json')
 function host(connect) {
   let reads = 0
   let refresh, command, provider, close, edit, switchEditor
+  const commands = {}
   const warnings = []
   const subscriptions = []
   const focus = []
@@ -32,7 +33,8 @@ function host(connect) {
     TreeItem: class { constructor(label) { this.label = label } },
     commands: {
       registerCommand(id, fn) {
-        if (['agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.scanAgent','agentCustodian.revealFolder'].includes(id)) return disposable
+        commands[id] = fn
+        if (['agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.scanAgent','agentCustodian.revealFolder'].includes(id)) return disposable
         if (id === 'agentCustodian.refreshFolder') { refresh = fn; return disposable }
         assert.equal(id, 'agentCustodian.showReport')
         command = fn
@@ -58,18 +60,18 @@ function host(connect) {
     }
   }
   connect(api, { subscriptions, extensionUri: 'file:///extension' })
-  assert.equal(subscriptions.length, refresh ? 15 : 11)
+  assert.equal(subscriptions.length, refresh ? 18 : 14)
   assert.ok(subscriptions.every(item => typeof item.dispose === 'function'))
   let labels = []
   provider.onDidChangeTreeData(() => {
     const [report] = provider.getChildren()
     if (!report) { labels = []; return }
     const title = provider.getTreeItem(report)
-    assert.equal(title.label, 'Report')
+    assert.ok(['Report','Recovery & History','Runs & Inventory'].includes(title.label))
     assert.equal(title.iconPath,'file:///extension/icon.png')
     labels = provider.getChildren(report).map(row => provider.getTreeItem(row).label)
   })
-  return { api, doc, command, refresh, close, edit, switchEditor, warnings, focus,
+  return { api, doc, commands, command, refresh, close, edit, switchEditor, warnings, focus,
     reads: () => reads, labels: () => labels }
 }
 

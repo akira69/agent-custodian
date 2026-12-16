@@ -3,7 +3,7 @@
   "displayName": "Agent Custodian",
   "icon": "icon.png",
   "description": "Explore storage, inspect agent folders and preview cleanup candidates locally.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },
@@ -25,6 +25,9 @@
       }
     },
     "commands": [
+      { "command": "agentCustodian.importInventory", "title": "Agent Custodian · Review Offline Inventory" },
+      { "command": "agentCustodian.previewPlan", "title": "Agent Custodian · Select Items for Preview" },
+      { "command": "agentCustodian.importHistory", "title": "Agent Custodian · Review Active History File" },
       { "command": "agentCustodian.switchFolder", "title": "Agent Custodian · Switch Measured Folder" },
       { "command": "agentCustodian.exportSummary", "title": "Agent Custodian · Export Folder Summary" },
       { "command": "agentCustodian.dashboard", "title": "Agent Custodian · Open Dashboard", "icon": "$(graph)" },

@@ -178,7 +178,7 @@ test('multi-root navigation, filters, metadata and private summary round trip',a
   assert.ok(get('Agents & Worktrees','Repository review','Selected folder','Cleanup blocked'))
   assert.ok(get('Cleanup','Review threshold · 21 days unchanged'))
   let json
-  api.workspace.openTextDocument=async doc=>doc
+  api.workspace.openTextDocument=async doc=>{ assert.equal(doc.language,'plaintext');return doc }
   api.window.showTextDocument=async doc=>{json=doc.content}
   await commands['agentCustodian.exportSummary']()
   assert.ok(!json.includes(root))
@@ -199,4 +199,41 @@ test('cancel before the second root completes leaves no batch for history',async
   let recorded=false
   assert.equal(await refresh(api,controller.signal,'folder',()=>{recorded=true}),undefined)
   assert.equal(recorded,false)
+})
+
+test('shared and active markers protect sibling artifacts even after the age threshold',async t=>{
+  const {index}=await fixture(t,{'run/.shared':0,'run/build/file':9,'task/.active':0,
+    'task/node_modules/file':7,'archive/.archive-ready':0})
+  const result=review(index,Date.now()+100*86400000)
+  assert.equal(result.bytes,0)
+  assert.deepEqual(result.excluded.map(r=>r.reason).sort(),['Active marker','Shared storage'])
+  assert.ok(index.root.children.find(d=>d.name==='archive').runMarkers.ready)
+})
+
+test('archives found within artifacts are review-only and never counted as disposable',async t=>{
+  const {index,get}=await fixture(t,{'build/output.zip':88,'build/db.dump':10,'db-backups/a.bak':1})
+  assert.equal(index.archiveCount,3)
+  assert.equal(index.archiveBytes,99)
+  assert.equal(index.backupFolders.length,1)
+  assert.equal(get('Cleanup','Archives and backups','Archive and backup files').description,'3')
+  assert.equal(review(index,Date.now()+100*86400000).bytes,0)
+})
+
+test('read-only selections exclude active work and reset on new scans',async t=>{
+  const {index,commands,api,panel,get}=await fixture(t,{'a/build/out':27,'b/.active':0,'b/build/other':30})
+  index.categories[1].forEach(dir=>{dir.newest=1})
+  api.window.showQuickPick=async options=>{assert.equal(options.length,1);return options}
+  await commands['agentCustodian.previewPlan']()
+  assert.equal(get('Cleanup','Selected for review').description,'1 · 27 B')
+  panel.set([])
+  assert.deepEqual(panel.children(),[])
+})
+
+test('generated runs only accept an empty marker and preserve shared holds',async t=>{
+  const {get}=await fixture(t,{'agent-runs/job/a/.archive-ready':0,'agent-runs/job/a/.shared':0,
+    'agent-runs/job/b/.archive-ready':5,'agent-runs/job/c/.archive-ready':0})
+  const run=name=>get('Runs & Inventory','Generated runs','agent-runs/job',name).description
+  assert.match(run('a'),/shared/)
+  assert.match(run('b'),/Invalid/)
+  assert.match(run('c'),/Recent/)
 })
