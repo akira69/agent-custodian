@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import { Inventory, Directory } from './inventory'
 import { lstat, opendir, realpath } from 'node:fs/promises'
 import type { BigIntStats } from 'node:fs'
@@ -38,7 +39,7 @@ function stable(a: BigIntStats, b: BigIntStats) {
 
 export async function scan(folder: string, canStart: () => Promise<boolean>, signal: AbortSignal,
   timeout = 30000, progress: (count: number, seconds: number, entriesPerSecond: number, bytes: number) => void = () => {},
-  inventory?: Inventory) {
+  inventory?: Inventory, fingerprint = false) {
   if (signal.aborted) throw new Error('Unsupported folder')
   const {root, parts} = selection(folder)
   const totals = [0, 0, 0, 0]
@@ -99,6 +100,13 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   const excluded = new Set(inventory?.options.exclusions)
   async function visit(path: string, before: BigIntStats, depth: number, group: number, parent?: Directory) {
     const detail = inventory?.enter(path, before, group, parent)
+    // Stream metadata for cleanup candidates. A changed traversal order fails closed.
+    const digest = detail && (group < 3 || fingerprint) ? createHash('sha256') : undefined
+    function record(name:string, s:BigIntStats) {
+      digest?.update(JSON.stringify([name,String(s.dev),String(s.ino),String(s.size),
+        String(s.mode),String(s.nlink),String(s.mtimeNs),String(s.ctimeNs)]))
+    }
+    record('',before)
     const skippedBefore = skipped
     await verify(path, before)
     const dir = await opendir(path, {bufferSize: 64})
@@ -113,6 +121,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         // Observe protection markers even when the caller filters them out.
         if (detail) {
           if (key === '.archive-ready') detail.ready = 'invalid'
+          if (key === '.hold' || key === '.hg' || key === '.svn' || key === '.git') detail.containsProtected = true
           if (key === '.keep') detail.keep = true
           if (key === '.shared') detail.shared = true
           if (key === '.active') detail.active = true
@@ -139,12 +148,17 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
             bytes += size
             totals[group] += size
             files++
+            record(item.name,stat)
             if (detail) inventory!.file(detail, item.name, size, stat)
           } else if (stat.isDirectory() && depth < (inventory?.options.depth ?? 64)) {
             const index = groups.findIndex(names => names.has(key))
             folders++
             if (count() === 1) report()
             await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group, detail)
+            if (digest && detail) {
+              record(item.name,stat)
+              digest.update(detail.children[detail.children.length-1].fingerprint!)
+            }
           } else {
             skipped++
           }
@@ -157,6 +171,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     await verify(path, before)
     if (detail) {
       detail.runMarkers = {ready:detail.ready,shared:detail.shared,active:detail.active}
+      detail.fingerprint = digest?.digest("hex")
       detail.skipped = skipped - skippedBefore
       inventory!.finish(detail)
     }

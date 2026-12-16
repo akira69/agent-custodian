@@ -84,12 +84,22 @@ function reportTree(index, values, snapshot, samples=[]) {
 
     ]
   }
-  const otherRows = () => [...fileRows(index.types,index.largest),...contents(root,true)]
+  const {artifactRows}=require('./artifacts')
+  const otherRows = () => [...artifactRows(index),...fileRows(index.types,index.largest),...contents(root,true)]
   function category(i) {
     const value = values[i+3]
     return {label:labels[i],icon:['package','tools','database','files'][i],description:size(value),
-      tooltip:value.toLocaleString()+' logical bytes',
+      tooltip:value.toLocaleString()+' logical bytes'+(i===3 ? '\nFiles outside recognized dependencies, build output and caches. Includes personal and project data. Expand to inspect types and largest files.' : ''),
       children: !value ? undefined : i===3 ? otherRows : ()=>folders(index.categories[i],false,true)}
+  }
+  function dated(list) {
+    return page([...list].sort((a,b)=>a.newest-b.newest || bySize(a,b)),d=>{
+      const age=Math.floor(((index.scannedAt??Date.now())-d.newest)/86400000)
+      const last=Number.isFinite(age) && age>=0 ? age+'d ago' : 'Date unknown'
+      const row=entry(d,localName(d)||d.name)
+      return {...row,description:size(d.bytes)+' · '+last+(d.skipped?' · partial':''),
+        tooltip:row.tooltip+'\nLatest observed modification: '+new Date(d.newest).toLocaleString()+'\nCheck for unique work and uncommitted changes. Age does not establish disuse.'}
+    })
   }
   const report = section('Report','custodian',size(root.bytes),()=>[
     action('Export summary as JSON…','export','agentCustodian.exportSummary'),
@@ -97,6 +107,7 @@ function reportTree(index, values, snapshot, samples=[]) {
     {...entry(root), description:'Measured folder', children:undefined},
     {label:values[0].toLocaleString()+' files',description:values[1].toLocaleString()+' subfolders'},
     section('Storage by category','pie-chart','',()=>labels.map((_,i)=>category(i))),
+    ...(index.artifacts?.length ? [section('Local artifact folders','archive',String(index.artifacts.length),()=>dated(index.artifacts))] : []),
     largest,
     ...fileRows(index.allTypes,index.allLargest),
     {label:values[2].toLocaleString()+' skipped',description:'Links, .git and exclusions',tooltip:snapshot}
@@ -112,7 +123,7 @@ function reportTree(index, values, snapshot, samples=[]) {
     section('Session storage','history',String(index.sessions.length),()=>
       index.sessions.length ? page([...index.sessions].sort(bySize), d=>entry(d,localName(d) || d.name)) : [note('No session folders detected')]),
     section('Possible worktrees','git-branch',String(index.worktrees.length),()=>
-      index.worktrees.length ? folders(index.worktrees,false,true) : [note('No matching folder conventions')]),
+      index.worktrees.length ? dated(index.worktrees) : [note('No matching folder conventions')]),
     section('Checkpoint folders','history',String(index.checkpoints.length),()=>
       index.checkpoints.length ? folders(index.checkpoints,false,true) : [note('No known checkpoint folders')]),
     {label:'Possible database sidecars',description:size(index.sidecarBytes),tooltip:'Included in totals. File names ending in -wal, -shm or -journal.'},
@@ -122,7 +133,7 @@ function reportTree(index, values, snapshot, samples=[]) {
     'Check for release artifacts and hand-built exports before rebuilding.',
     'Check the owning tool and close active sessions before clearing caches.']
   const cleanup = section('Cleanup','checklist',size(preview.bytes)+' to review',()=>[
-    {label:'Read-only · no cleanup authorized',icon:'shield',
+    {label:process.platform==='win32' ? 'Preview first · Recycle Bin requires confirmation' : 'Read-only · no cleanup authorized',icon:'shield',
       tooltip:'Logical sizes only. Git status, active processes, holds and recovery are unverified.'},
     action('Select items for preview…','checklist','agentCustodian.previewPlan'),
     note('Git, usage and holds unverified'),
@@ -183,7 +194,20 @@ function verifyAction() {
 function createPanel(api,context,notify=()=>{}) {
   const trends = history(context.workspaceState)
   let view, totals, snapshot, samples, scans = []
-  let selection
+  let selection, recycling=false
+  async function recycleSelected() {
+    if (process.platform!=='win32' || recycling || !live()) return
+    if (selection?.count>10) return api.window.showWarningMessage('Choose up to ten folders for one Recycle Bin review.')
+    if (!selection?.count || !index) return api.window.showInformationMessage('Choose Cleanup → Select items for preview first.')
+    const selected=selection, original=index, batch=scans
+    const current=()=>live() && index===original && scans===batch && selection===selected
+    recycling=true
+    try {
+      await require('./recycle').recycle(api,original,selected,current,()=>{
+        if (batch===scans) { set([]); notify() }
+      })
+    } finally { recycling=false }
+  }
   async function selectItems() {
     if (!live() || !index) return api.window.showInformationMessage('Scan a local folder first.')
     const original = index
@@ -251,6 +275,7 @@ function createPanel(api,context,notify=()=>{}) {
     try { await saved } catch { void api.window.showWarningMessage('Could not clear saved trends.') }
   }
   context.subscriptions.push(
+    api.commands.registerCommand('agentCustodian.recycleSelected',recycleSelected),
     api.commands.registerCommand('agentCustodian.previewPlan', selectItems),
     api.commands.registerCommand('agentCustodian.switchFolder',switchFolder),
     api.commands.registerCommand('agentCustodian.exportSummary',exportSummary),
@@ -293,7 +318,8 @@ function createPanel(api,context,notify=()=>{}) {
       cleanup.expanded = true
       cleanup.children = ()=>[
         {...section('Selected for review','checklist',picked.count+' · '+size(picked.bytes),()=>[
-          note('Estimated savings unknown · actions blocked'),
+          ...(process.platform==='win32' ? [action('Move selected folders to Recycle Bin…','trash','agentCustodian.recycleSelected')] : []),
+          note('Automatic cleanup and purge blocked'),
           ...page(picked.selected,r=>({
             label:'#'+r.id+' · '+r.path,description:size(r.bytes),tooltip:r.reason,
             children:()=>require('./approval').approvalRows({

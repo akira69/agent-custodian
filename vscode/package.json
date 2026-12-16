@@ -25,6 +25,7 @@
       }
     },
     "commands": [
+      { "command": "agentCustodian.recycleSelected", "title": "Agent Custodian · Move Selected Folders to Recycle Bin", "enablement": "isWindows && isWorkspaceTrusted && !remoteName" },
       { "command": "agentCustodian.importReceipt", "title": "Agent Custodian · Review Archive Receipt" },
       { "command": "agentCustodian.verifyRecovery", "title": "Agent Custodian · Verify Recovery Payload" },
       { "command": "agentCustodian.importInventory", "title": "Agent Custodian · Review Offline Inventory" },
@@ -43,6 +44,7 @@
     ],
     "menus": {
       "commandPalette": [
+        { "command": "agentCustodian.recycleSelected", "when": "isWindows" },
         { "command": "agentCustodian.revealFolder", "when": "false" }
       ],
       "view/item/context": [

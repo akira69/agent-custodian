@@ -1,8 +1,46 @@
-# Agent Custodian 1.0.0 release candidate
+# Agent Custodian 1.0 RC 2
 
-This VS Code release candidate provides local inspection and read-only review. The CLI still owns file-changing workflows. See the capability limits below before reviewing any selections.
+Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
-Install **agent-custodian-1.0.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
+**Preview before you act.** Scans are read-only. On Windows, you can separately request a move to the Recycle Bin for selected local folders after confirmation. macOS and Linux remain read-only.
+
+## Start on Windows
+
+1. Open a trusted local workspace in desktop VS Code. Press **Ctrl+Shift+P** and run **Agent Custodian · Scan Folder**.
+2. Pick a project folder on a local drive. The scan starts immediately. You can cancel it from the progress notification.
+3. Open **Explorer → Agent Custodian → Report → Overview** to see the largest folders and files. Expand **Cleanup** to select items for a preview and inspect why actions are blocked.
+4. Scan the same folder again in the same workspace to see the size change under **Storage Trends**. Use the same drive letter and folder spelling each time.
+
+## Windows support
+
+**Windows x64** — RC 1 passed automated clean-install and upgrade checks for measurements, rankings, preview, receipts and recovery verification. RC 2 adds the analysis and Windows workflow below. Test it first with disposable data.
+
+**Still being verified on Windows**
+
+- **Storage Trends** — Comparisons worked during testing. The upgrade test used separate test storage. We still need to confirm the extension retains its own samples after VS Code closes and upgrades.
+- **Keyboard and screen readers** — Navigation through all six sections, visible focus, sorting, Escape, retry, returning to the editor and spoken errors need a full desktop walkthrough.
+- **Diagnostics and cancellation** — Tests simulated the output and clipboard and triggered cancellation in code. The actual Copy Diagnostics command and Cancel button still need end-to-end checks.
+- **Windows paths** — A junction was skipped and a drive root was refused. Different spellings of the same path can break trend comparisons. Alternate data streams are excluded from totals. Some reparse points and mapped drives may go undetected.
+
+## Which folders deserve a closer look?
+
+- **Report → Storage by category → Other** breaks down files by likely purpose and last modification. Expand a group to see up to 20 large examples. Select a file to reveal its parent folder. Counts include files of every size.
+- **Report → Local artifact folders** and **Agents & Worktrees → Possible worktrees** list matching locations oldest first. Each shows the newest observed change, including folder metadata. Skipped entries can hide newer activity.
+- **Report → Overview** shows age bands and purpose estimates side by side with the measured categories. Superpowers plans and specs use the conventional Markdown paths under docs/superpowers. Directory names and extensions are clues. A date cannot establish last use or prove a file can be regenerated.
+
+## Windows Recycle Bin
+
+1. Scan a local folder within your own Windows profile on the system drive. Choose **Cleanup → Select items for preview**. Pick up to ten older dependency, build or cache folders you know how to recreate.
+2. Close applications using the folders. Under **Selected for review**, choose **Move selected folders to Recycle Bin**. Read every path. Cancel if you see anything you need or share.
+3. After confirmation, each folder is rescanned and checked before VS Code receives a trash request. A refusal stops the batch. Earlier moves may already have completed. Check Windows Recycle Bin and rescan for current totals.
+
+There is no permanent-delete retry. Windows controls retention and recovery. The extension cannot guarantee recovery, exclusive access or detection of every mount, sync location or alternate stream. Use only stable, private folders. Keep backups. Avoid changing files while the operation runs.
+
+Detected Git trees, agent storage, shared markers, worktrees and local artifact collections stay protected. **Other** is for inspection only. The extension never selects files for removal based solely on age.
+
+## Installation
+
+Use **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. The TypeScript scanner runs inside VS Code without Python, external executables or runtime downloads.
 
 ## Explorer → Agent Custodian
 
@@ -11,13 +49,14 @@ Choose **Scan Folder** for a local project, or **Scan Agent Storage** to pick a 
 - **Report** shows measured totals and expandable categories. Open **Other** to browse its folder sizes, file types and 20 largest files. File types are inferred from extensions. The largest-file list also appears in the other totals, so do not add these numbers together.
 - **Report → Largest Folders** ranks folders by total logical size within their parent. Expand a folder to drill down, with 50 entries per page. Use the folder action to reveal it in VS Code or the system file manager. A file row reveals its containing folder.
 - **Agents & Worktrees** shows known folder conventions, possible worktrees and session storage inside your selection. Names are hints. The extension does not verify ownership, Git registrations, merge state or active sessions.
-- **Cleanup** groups dependency, build and cache folders unchanged for at least the configured age (14 days by default). It excludes recent, incomplete and marked trees, detected agent and session locations and certain sensitive or hard-linked files. Expand exclusions to see the reason. The size is the logical total to review. It is neither guaranteed savings nor a deletion recommendation. Git tracking, process usage, holds and recovery have not been checked. No operation is applied.
+- **Cleanup** groups dependency, build and cache folders unchanged for at least the configured age (14 days by default). It excludes recent, incomplete and marked trees, detected agent and session locations and certain sensitive or hard-linked files. Expand exclusions to see the reason. The size is the logical total to review. It is neither guaranteed savings nor a deletion recommendation. Git tracking, process usage, holds and recovery have not been checked. Selecting folders only prepares a preview.
 
 - **Report → Overview** opens the editor dashboard. Use Name and Size to sort. Report also ranks the largest 20 files and file types across all categories.
-- **Recovery & History** and **Runs & Inventory** show current limitations, scan diagnostics and access to a saved report. No recovery state or live Multica task data is inferred.
+- **Recovery & History** lets you review a saved history file, verify a recovery payload and inspect scan diagnostics.
+- **Runs & Inventory** lets you inspect generated runs, review archive receipts and open offline inventory. It does not connect to a live Multica workspace.
 - **Storage Trends** compares completed scans of the same location, directory identity and scan mode. It shows changes in logical size by category and detected agent. Agent totals overlap categories and count only the outermost recognized location. Skips can affect comparisons. VS Code workspace state keeps up to 30 samples per location and 120 overall, including a hashed location identifier, timestamps, skipped counts and aggregates. No file names or raw paths are stored in trends. Clear Workspace Trends removes the stored history for this workspace. The current scan remains visible.
 
-Folder paths and up to 20 large file names per list are kept in the local view until another scan, a workspace change or a reload. **Show Report** displays a saved Agent Custodian JSON report from the active editor under Report. Saved summaries do not contain a live folder index.
+Folder paths and up to 20 large file names per list are kept in the local view until another scan, a workspace change or a reload. **Show Report** displays a saved Agent Custodian JSON report from the active editor under Report. It asks before replacing a live scan. An invalid report leaves your scan intact. Saved summaries do not contain a live folder index.
 
 ## What gets counted
 
@@ -41,7 +80,7 @@ Under User Settings search for Agent Custodian. Set maximum depth (0 to 64), min
 
 Agents & Worktrees → Repository review lists directories with a .git marker and possible worktrees. It never follows a gitfile or inspects Git internals. Unknown registration, ownership, activity, change, merge and lock status block cleanup. Checkpoint folders and possible database sidecars are metadata hints.
 
-Report → Export summary opens an unsaved plain-text editor containing JSON with aggregate counts and filter parameters. Use Save As with a .json extension to keep the report privately. Show Report reads this summary in the active editor. The folder-summary-v1 format is specific to VS Code and carries no recovery state or cleanup authorization.
+Report → Export summary as JSON opens an unsaved plain-text editor containing JSON with aggregate counts and filter parameters. Use Save As with a .json extension to keep the report privately. Show Report reads this summary in the active editor. The folder-summary-v1 format is specific to VS Code and carries no recovery state or cleanup authorization.
 
 ## Read-only plans and imported evidence
 
@@ -67,6 +106,6 @@ Open a local generated-run receipt in a trusted desktop editor, then choose Agen
 
 These checks cover receipt structure and metadata only. No archive is opened, extracted, moved or restored. A valid receipt cannot establish that the archive still exists or that its bytes match.
 
-## Why cleanup is blocked
+## Limits of automatic cleanup
 
-Expand an item under Cleanup → Selected for review to see which checks are unavailable. Hover over each check for details. The extension cannot prove exclusive access, process activity, Git status, ownership or rollback safety. A preview, imported report or matching payload hash never grants permission to change files. Cleanup, quarantine, restore, hold changes, archive transfers, purge and shared mutations are unavailable.
+Expand a selected item to see which checks block automated cleanup. Imported reports and matching hashes cannot authorize changes. Quarantine, automatic cleanup, restore, hold changes, archive transfers, purge and shared mutations are unavailable.

@@ -52,10 +52,12 @@ function changes(samples) {
 function dashboard(index,values,samples) {
   const nonce = randomBytes(16).toString('hex')
   const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+  const {kinds,ages,olderGenerated}=require('./artifacts').artifactTables(index)
   const total = index.root.bytes
   const rows = (data,base) => data.map(([label,n])=>
     '<tr><td>'+esc(label)+'</td><td><meter value="'+n+'" max="'+(base||1)+'"></meter></td><td data-n="'+n+'">'+size(n)+'</td></tr>').join('')
-  const table = (label,data,base=total)=>'<h2>'+label+'</h2><table><thead><tr><th><button>Name ↕</button></th><th>Share</th><th><button>Size ↕</button></th></tr></thead><tbody>'+rows(data,base)+'</tbody></table>'
+  const sortable = label=>'<th><button>'+label+' <span aria-hidden="true">↕</span></button></th>'
+  const table = (label,data,base=total)=>'<h2>'+label+'</h2><table><thead><tr>'+sortable('Name')+'<th>Share</th>'+sortable('Size')+'</tr></thead><tbody>'+rows(data,base)+'</tbody></table>'
   const [a,b] = samples
   const summary = !b ? 'Scan the same folder again to compare.' :
     delta(a.bytes-b.bytes)+' since '+date(b.at)+(a.skipped||b.skipped?' · Skipped entries may affect this comparison.':'')
@@ -75,6 +77,10 @@ function dashboard(index,values,samples) {
   <p>${values[0].toLocaleString()} files · ${values[1].toLocaleString()} folders · ${values[2].toLocaleString()} skipped</p>
   <p>Logical sizes overlap across tables. They do not predict cleanup savings.</p>
   ${table('Storage by category',categories.map((l,i)=>[l,values[i+3]]))}
+  ${kinds.length ? '<h2>What is in Other?</h2><p>Files outside dependencies, build output and caches. Purpose is estimated from names and locations.</p>'+
+    (olderGenerated.count ? '<p><strong>'+size(olderGenerated.bytes)+' worth reviewing</strong> · '+olderGenerated.count.toLocaleString()+' likely generated files last modified at least '+olderGenerated.days+' days ago. Check that you can recreate them.</p>' : '')+
+    table('Other by likely purpose',kinds,index.root.other)+table('Other by last modification',ages,index.root.other)+
+    '<p>Age does not show last use. Look under Agents &amp; Worktrees for individual worktrees and under Report for local artifact folders.</p>' : ''}
   <h2>Storage Trends</h2><p>${summary}</p>
   ${changes(samples).map(r=>esc(r.label)+' &nbsp; '+r.description).join('<br>')}
   <table><tbody>${rows(samples.map(r=>[date(r.at)+' · '+r.skipped+' skipped',r.bytes]),Math.max(...samples.map(r=>r.bytes)))}</tbody></table>
@@ -83,10 +89,18 @@ function dashboard(index,values,samples) {
   ${table('Other by file type',[...index.types],index.root.other)}
   <script nonce="${nonce}">
     for(const button of document.querySelectorAll('button')) button.onclick=()=>{
-      const body=button.closest('table').tBodies[0]
-      const byName=button.parentElement.cellIndex===0
-      const direction=button.dataset.order==='asc'?-1:1
-      button.dataset.order=direction===1?'asc':'desc'
+      const table=button.closest('table')
+      const body=table.tBodies[0]
+      const header=button.parentElement
+      const byName=header.cellIndex===0
+      const direction=header.getAttribute('aria-sort')==='ascending'?-1:1
+      const previous=table.querySelector('th[aria-sort]')
+      if(previous && previous!==header) {
+        previous.removeAttribute('aria-sort')
+        previous.querySelector('span').textContent='↕'
+      }
+      header.setAttribute('aria-sort',direction===1?'ascending':'descending')
+      button.querySelector('span').textContent=direction===1?'↑':'↓'
       body.append(...Array.from(body.rows).sort((a,b)=>direction*(byName?
         a.cells[0].textContent.localeCompare(b.cells[0].textContent):a.cells[2].dataset.n-b.cells[2].dataset.n)))
     }

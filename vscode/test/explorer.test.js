@@ -227,7 +227,7 @@ test('read-only selections exclude active work and reset on new scans',async t=>
   await commands['agentCustodian.previewPlan']()
   const selected=get('Cleanup','Selected for review')
   assert.equal(selected.description,'1 · 27 B')
-  const checks=panel.children(panel.children(selected)[1])
+  const checks=panel.children(panel.children(selected).find(r=>r.label.startsWith('#')))
   assert.equal(checks.length,11)
   assert.match(panel.item(checks[0]).accessibilityInformation.label,/Blocked.*expiry/)
   assert.ok(checks.every(row=>row.description==='Blocked' && !panel.item(row).command))
@@ -242,4 +242,20 @@ test('generated runs only accept an empty marker and preserve shared holds',asyn
   assert.match(run('a'),/shared/)
   assert.match(run('b'),/Invalid/)
   assert.match(run('c'),/Recent/)
+})
+
+test('local artifacts and worktrees are dated review groups distinct from generated output',async t=>{
+  const {get,index}=await fixture(t,{
+    'local_artifacts/requirements.pdf':71,'local_artifacts/build/evidence':37,
+    '.worktrees/story/docs/plan.md':11,'docs/superpowers/plans/plan.md':61
+  })
+  assert.equal(index.kinds.get('Local artifacts').bytes,71)
+  assert.equal(index.kinds.get('Superpowers plans').bytes,61)
+  assert.equal(index.artifacts[0].protected,true)
+  assert.match(get('Report','Local artifact folders','local_artifacts').description,/108 B · \d+d ago/)
+  assert.match(get('Agents & Worktrees','Possible worktrees',path.join('.worktrees','story')).description,/11 B · \d+d ago/)
+  assert.ok(get('Report','Storage by category','Other','Likely purpose','Local artifacts'))
+  const html=require('../dashboard').dashboard(index,[4,7,0,0,37,0,143],[{at:0,bytes:180,skipped:0}])
+  assert.match(html,/Other by last modification/)
+  assert.match(html,/Superpowers plans/)
 })

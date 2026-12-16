@@ -29,6 +29,9 @@ export class Directory {
   direct = 0
   files = 0
   skipped = 0
+  fingerprint?: string
+  purpose?: string
+  outputFolder?: string
   newest: number
   keep = false
   containsProtected = false
@@ -59,9 +62,67 @@ function recordFile(groups:Map<string,number>, top:FileSample[], name:string, by
     top.sort((a,b) => b.bytes - a.bytes)
     if (top.length > 20) top.pop()
   }
+  return family
+}
+
+type Artifact = FileSample & {modified:number,kind:string}
+class Bucket {
+  count = 0
+  bytes = 0
+  largest: Artifact[] = []
+  add(parent:Directory,name:string,bytes:number,modified:number,kind:string) {
+    this.count++
+    this.bytes += bytes
+    if (this.largest.length===20 && bytes<=this.largest[19].bytes) return
+    this.largest.push({parent,name,bytes,modified,kind})
+    this.largest.sort((a,b)=>b.bytes-a.bytes || a.modified-b.modified)
+    if (this.largest.length>20) this.largest.pop()
+  }
+}
+
+const day = 86400000
+function ageBand(age:number) {
+  if (!Number.isFinite(age)) return 'Unknown date'
+  if (age<0) return 'Future date'
+  if (age<30) return 'Under 30 days'
+  if (age<90) return '30–89 days'
+  if (age<365) return '90–364 days'
+  return '365+ days'
+}
+
+const artifactFolder = /^[._-]?(?:local[._ -]?)?artifacts?$/i
+const generated = new Set(['coverage','.nyc_output','playwright-report','test-results','.mypy_cache',
+  '.ruff_cache','.parcel-cache','.pytest_cache','__pycache__','.turbo','.gradle'])
+function purpose(path:string, dir:Directory) {
+  const parts=path.toLowerCase().split(sep)
+  const last=parts.slice(-3).join('/')
+  if (last==='docs/superpowers/plans') return 'Superpowers plans'
+  if (last==='docs/superpowers/specs') return 'Superpowers specs'
+  if (parts.some(part=>part==='worktrees'||part.endsWith('.worktrees'))) return 'Possible worktrees'
+  if (parts.some(part=>part==='backups'||part==='snapshots'||part==='snapshot')) return 'Archives and backups'
+  if (dir.agent || parts.some(part=>agents.has(part) || protectedNames.has(part))) return 'Agent data'
+  if (parts.some(part=>artifactFolder.test(part))) return 'Local artifacts'
+  dir.outputFolder=parts.find(part=>generated.has(part))
+  if (dir.outputFolder) return 'Likely generated'
+}
+
+function classify(dir:Directory,name:string,family:string) {
+  if (dir.purpose==='Possible worktrees' || dir.purpose==='Agent data') return dir.purpose
+  if (dir.purpose?.startsWith('Superpowers') && /\.md$/i.test(name)) return dir.purpose
+  if (family==='Archives and backups' || dir.purpose==='Archives and backups') return 'Archives and backups'
+  if (/^(?:\.env(?:\..*)?|.*\.(?:key|pem|pfx|pbix|sqlite3?))$/i.test(name)) return 'Models and data'
+  if (family==='Databases' || family==='Models and weights') return 'Models and data'
+  if (dir.purpose==='Local artifacts') return dir.purpose
+  if (dir.purpose==='Likely generated' || /\.(?:pyc|pyo|tsbuildinfo|js\.map|css\.map|class|o|pdb|gcda|gcno)$/i.test(name)) return 'Likely generated'
+  if (family==='Source and text' || family==='Data and documents') return 'Source and documents'
+  return 'Unclassified'
 }
 
 export class Inventory {
+  readonly measuredAt = Date.now()
+  kinds = new Map<string,Bucket>()
+  ages = new Map<string,Bucket>()
+  olderGenerated = new Bucket()
   allTypes = new Map<string,number>()
   allLargest: FileSample[] = []
   root!: Directory
@@ -75,6 +136,7 @@ export class Inventory {
   backupFolders: Directory[] = []
   agentRoots: Directory[] = []
   worktrees: Directory[] = []
+  artifacts: Directory[] = []
   sessions: Directory[] = []
   types = new Map<string,number>()
   largest: {name:string, bytes:number, parent:Directory}[] = []
@@ -85,10 +147,15 @@ export class Inventory {
   enter(path: string, stat: BigIntStats, group: number, parent?: Directory) {
     const dir = new Directory(basename(path), parent, group, stat.dev, stat.ino, Number(stat.mtimeMs))
     const key = dir.name.toLowerCase()
+    if (group===3) dir.purpose = this.agent ? 'Agent data' : purpose(path,dir)
     if (!parent) {
       this.root = dir
       dir.agent = this.agent || dir.agent
       dir.protected ||= !!this.agent || path.toLowerCase().split(sep).some(p => agents.has(p) || protectedNames.has(p))
+    }
+    if (artifactFolder.test(key)) {
+      this.artifacts.push(dir)
+      dir.protected=true
     }
     if (dir.agent) this.agentRoots.push(dir)
     if (/\.(?:app|photoslibrary)$/.test(key)) dir.protected = true
@@ -132,7 +199,17 @@ export class Inventory {
       dir.containsProtected = true
     }
     recordFile(this.allTypes, this.allLargest, name, size, dir)
-    if (dir.group === 3) recordFile(this.types, this.largest, name, size, dir)
+    if (dir.group !== 3) return
+    const kind = classify(dir,name,recordFile(this.types, this.largest, name, size, dir))
+    const modified = Number(stat.mtimeMs)
+    const age = (this.measuredAt-modified)/day
+    const band = ageBand(age)
+    if (!this.kinds.has(kind)) this.kinds.set(kind,new Bucket())
+    if (!this.ages.has(band)) this.ages.set(band,new Bucket())
+    this.kinds.get(kind)!.add(dir,name,size,modified,kind)
+    this.ages.get(band)!.add(dir,name,size,modified,kind)
+    if (kind==='Likely generated' && Number.isFinite(age) && age>=this.options.staleDays)
+      this.olderGenerated.add(dir,name,size,modified,kind)
   }
 
   finish(dir: Directory) {

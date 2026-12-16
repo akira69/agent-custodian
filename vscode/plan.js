@@ -51,6 +51,8 @@ function relativeName(dir, root) {
 }
 
 const plans = new WeakSet()
+/** @type {WeakMap<object, Directory>} */
+const directories = new WeakMap()
 const advisory = 'Read-only snapshot. No action is authorized.'
 
 /**
@@ -96,8 +98,10 @@ function buildPlan(index, values, now = Date.now()) {
     entries.sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
     const findings = entries.map(({dir, path}) => {
       const [status, reason] = classify(dir, now, index.options.staleDays)
-      return Object.freeze({id: ++id, category, path, bytes: dir.bytes, status, reason,
+      const finding = Object.freeze({id: ++id, category, path, bytes: dir.bytes, status, reason,
         selectable: status === 'decision' && dir.bytes > 0, eligible: false})
+      directories.set(finding,dir)
+      return finding
     })
     return Object.freeze({category, bytes, findings: Object.freeze(findings)})
   })
@@ -126,4 +130,4 @@ function preview(plan, ids) {
     selected: Object.freeze(selected)})
 }
 
-module.exports = {buildPlan, preview}
+module.exports = {buildPlan, preview, directoryFor: directories.get.bind(directories)}
