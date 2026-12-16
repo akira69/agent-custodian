@@ -102,3 +102,30 @@ test('the notification Cancel button still aborts an in-flight scan',async t=>{
   assert.equal(await refresh(api,new AbortController().signal),undefined)
   assert.equal(disposed,true)
 })
+
+for (const partial of [false,true]) {
+  test('batch diagnostics retain completed entries on ' + (partial ? 'scan' : 'open') + ' failure', async t=>{
+    const {dir,api}=setup(t)
+    const first=path.join(dir,'a'), second=path.join(dir,'second')
+    fs.mkdirSync(first)
+    fs.writeFileSync(path.join(first,'file'),'a')
+    if (partial) {
+      fs.mkdirSync(second)
+      fs.writeFileSync(path.join(second,'file'),'b')
+      const read=fs.Dir.prototype.read
+      let calls=0
+      t.mock.method(fs.Dir.prototype,'read',function(...args) {
+        if (this.path===second && ++calls===2) throw new Error('synthetic')
+        return read.apply(this,args)
+      })
+    }
+    api.window.showOpenDialog=async()=>[first,second].map(fsPath=>({scheme:'file',fsPath}))
+    let text
+    api.window.showWarningMessage=async()=>'Copy Diagnostics'
+    api.env.clipboard={writeText:value=>{text=value}}
+    api.window.showInformationMessage=()=>{}
+    await refresh(api,new AbortController().signal,'folder',assert.fail)
+    assert.match(text,partial ? /^Entries 2$/m : /^Entries 1$/m)
+    assert.match(text,partial ? /^Stage scanning$/m : /^Stage opening$/m)
+  })
+}

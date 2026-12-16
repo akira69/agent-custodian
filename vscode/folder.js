@@ -109,7 +109,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
     location: api.ProgressLocation.Notification, title: 'Measuring folder', cancellable: true
   }, async (progress, token) => {
     let stage = 'opening'
-    let entries = 0
+    let entries = 0, completed = 0
     const started = performance.now()
     const controller = new AbortController()
     const cancel = () => controller.abort()
@@ -120,7 +120,8 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
       progress.report({ message: 'Opening folder…' })
       const results = []
       for (const uri of roots) {
-        const previous = entries
+        stage = 'opening'
+        completed = entries
         const prefix = roots.length>1 ? (results.length+1)+'/'+roots.length+' · ' : ''
         const inventory = new Inventory(uri.fsPath,agent?.agent,options)
         const values = await scan(uri.fsPath, async () => {
@@ -128,7 +129,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
           stage = 'scanning'
           return true
         }, controller.signal, 30000, (count, seconds, rate, bytes) => {
-          entries = previous + count
+          entries = completed + count
           progress.report({ message: prefix + progressMessage(count, seconds, rate, bytes) })
         }, inventory)
         if (!current() || controller.signal.aborted) return
@@ -150,6 +151,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
         ['measurement', 'A directory changed or could not be measured. Pause writes or try a smaller subfolder.']
       ])
       const code = reasons.has(error.message) ? error.message : 'unexpected'
+      if (Number.isSafeInteger(error.entries)) error.entries += completed
       const text = record(api, stage, code, started, entries, error)
       let reason = reasons.get(code) || 'Could not measure this local folder.'
       if (['EPERM','EACCES'].includes(error.code)) reason = 'Folder access denied. Choose a folder you have permission to read.'

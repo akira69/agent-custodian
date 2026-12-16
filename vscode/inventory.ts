@@ -91,6 +91,8 @@ function ageBand(age:number) {
 }
 
 const artifactFolder = /^[._-]?(?:local[._ -]?)?artifacts?$/i
+const backupFolder = /(?:^backups?$|-backups?$|\.old$|\.bak-)/
+const worktreeParent = (name:string) => name==='worktrees' || name==='workspaces' || name.endsWith('.worktrees')
 const generated = new Set(['coverage','.nyc_output','playwright-report','test-results','.mypy_cache',
   '.ruff_cache','.parcel-cache','.pytest_cache','__pycache__','.turbo','.gradle'])
 function purpose(path:string, dir:Directory) {
@@ -98,20 +100,24 @@ function purpose(path:string, dir:Directory) {
   const last=parts.slice(-3).join('/')
   if (last==='docs/superpowers/plans') return 'Superpowers plans'
   if (last==='docs/superpowers/specs') return 'Superpowers specs'
-  if (parts.some(part=>part==='worktrees'||part.endsWith('.worktrees'))) return 'Possible worktrees'
-  if (parts.some(part=>part==='backups'||part==='snapshots'||part==='snapshot')) return 'Archives and backups'
+  if (parts.some(worktreeParent)) return 'Possible worktrees'
+  if (parts.some(part=>backupFolder.test(part)||part==='snapshots'||part==='snapshot')) return 'Archives and backups'
   if (dir.agent || parts.some(part=>agents.has(part) || protectedNames.has(part))) return 'Agent data'
   if (parts.some(part=>artifactFolder.test(part))) return 'Local artifacts'
   dir.outputFolder=parts.find(part=>generated.has(part))
   if (dir.outputFolder) return 'Likely generated'
 }
 
+function privateData(name:string,family:string) {
+  return family==='Databases' || family==='Models and weights' ||
+    /^(?:\.env(?:\..*)?|.*\.(?:key|pem|pfx|pbix|db|sqlite3?))$/i.test(name)
+}
+
 function classify(dir:Directory,name:string,family:string) {
   if (dir.purpose==='Possible worktrees' || dir.purpose==='Agent data') return dir.purpose
   if (dir.purpose?.startsWith('Superpowers') && /\.md$/i.test(name)) return dir.purpose
   if (family==='Archives and backups' || dir.purpose==='Archives and backups') return 'Archives and backups'
-  if (/^(?:\.env(?:\..*)?|.*\.(?:key|pem|pfx|pbix|sqlite3?))$/i.test(name)) return 'Models and data'
-  if (family==='Databases' || family==='Models and weights') return 'Models and data'
+  if (privateData(name,family)) return 'Models and data'
   if (dir.purpose==='Local artifacts') return dir.purpose
   if (dir.purpose==='Likely generated' || /\.(?:pyc|pyo|tsbuildinfo|js\.map|css\.map|class|o|pdb|gcda|gcno)$/i.test(name)) return 'Likely generated'
   if (family==='Source and text' || family==='Data and documents') return 'Source and documents'
@@ -153,7 +159,8 @@ export class Inventory {
     if (!parent) {
       this.root = dir
       dir.agent = this.agent || dir.agent
-      dir.protected ||= !!this.agent || path.toLowerCase().split(sep).some(p => agents.has(p) || protectedNames.has(p))
+      dir.protected ||= !!this.agent || path.toLowerCase().split(sep).some(p => agents.has(p) || protectedNames.has(p) ||
+        worktreeParent(p) || backupFolder.test(p) || artifactFolder.test(p) || /\.(?:app|photoslibrary)$/.test(p))
     }
     if (artifactFolder.test(key)) {
       this.artifacts.push(dir)
@@ -161,14 +168,13 @@ export class Inventory {
     }
     if (dir.agent) this.agentRoots.push(dir)
     if (/\.(?:app|photoslibrary)$/.test(key)) dir.protected = true
-    if (/(?:^backups?$|-backups?$|\.old$|\.bak-)/.test(key)) {
+    if (backupFolder.test(key)) {
       dir.protected = true
       this.backupFolders.push(dir)
     }
     if (['checkpoints','snapshot','snapshots'].includes(key)) this.checkpoints.push(dir)
     if (['sessions','archived_sessions','session-state','chatsessions','chateditingsessions','agentsessiondata','file-history','github.copilot-chat'].includes(key)) this.sessions.push(dir)
-    if (parent && (['worktrees','.worktrees','workspaces'].includes(parent.name.toLowerCase()) ||
-        parent.name.toLowerCase().endsWith('.worktrees'))) {
+    if (parent && worktreeParent(parent.name.toLowerCase())) {
       this.worktrees.push(dir)
       dir.protected = true
     }
@@ -195,7 +201,8 @@ export class Inventory {
     dir.direct += size
     dir.files++
     dir.newest = Math.max(dir.newest, Number(stat.mtimeMs))
-    if (stat.nlink > 1n || /^(\.env($|\.)|session-store\.db|.*\.(pem|key|sqlite|db))$/i.test(name)) dir.containsProtected = true
+    const family = recordFile(this.allTypes, this.allLargest, name, size, dir)
+    if (stat.nlink > 1n || family==='Archives and backups' || privateData(name,family)) dir.containsProtected = true
     if (/\.(?:zip|tar|tar\.gz|tgz|bak|dump|sql|7z|rar)$/i.test(name)) {
       this.archiveBytes += size
       this.archiveCount++
@@ -205,7 +212,6 @@ export class Inventory {
       this.sidecarBytes += size
       dir.containsProtected = true
     }
-    recordFile(this.allTypes, this.allLargest, name, size, dir)
     if (dir.group !== 3) return
     const kind = classify(dir,name,recordFile(this.types, this.largest, name, size, dir))
     const modified = Number(stat.mtimeMs)

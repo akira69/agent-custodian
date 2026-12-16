@@ -40,7 +40,7 @@ test('Other accounts for work, Superpowers conventions and generated output exac
 })
 
 test('age uses the scan clock, handles unknown dates and bounds ranked samples',()=>{
-  const index=new Inventory(path.resolve('sample'))
+  const index=new Inventory('sample')
   const root=index.enter(index.folder,{dev:1n,ino:1n,mtimeMs:0n},3)
   const times=[0,29,30,89,90,364,365,-1,NaN]
   times.forEach((d,i)=>index.file(root,i+'.txt',1,{mtimeMs:index.measuredAt-d*day,nlink:1n}))
@@ -55,10 +55,38 @@ test('age uses the scan clock, handles unknown dates and bounds ranked samples',
 
 test('even old files in session storage or backups stay out of the generated review',()=>{
   for(const [folder,kind] of [['.codex/sessions','Agent data'],['project/backups','Archives and backups'],['worktrees/example','Possible worktrees']]){
-    const index=new Inventory(path.resolve(folder,'coverage'))
+    const index=new Inventory(path.join(folder,'coverage'))
     const root=index.enter(index.folder,{dev:1n,ino:1n,mtimeMs:0n},3)
     index.file(root,'output.pyc',10,{mtimeMs:index.measuredAt-100*day,nlink:1n})
     assert.deepEqual(artifactTables(index).kinds,[[kind,10]])
     assert.equal(artifactTables(index).olderGenerated.count,0)
   }
 })
+
+for (const [ancestor,kind] of [
+  ['project.worktrees','Possible worktrees'],['workspaces','Possible worktrees'],
+  ['db-backups','Archives and backups'],['local_artifacts','Local artifacts']
+]) test('starting below '+ancestor+' preserves protection and purpose',()=>{
+  const index=new Inventory(path.join(ancestor,'topic','coverage'))
+  const stat={dev:1n,ino:1n,mtimeMs:1n,nlink:1n}
+  const root=index.enter(index.folder,stat,3)
+  index.file(root,'x.pyc',1,stat)
+  const dir=index.enter('dist',stat,1,root)
+  index.file(dir,'x',1,stat)
+  index.finish(dir)
+  index.finish(root)
+  const plan=require('../plan').buildPlan(index,[2,1,0,0,1,0,1])
+  assert.equal(plan.groups[1].findings[0].selectable,false)
+  assert.deepEqual(artifactTables(index).kinds,[[kind,1]])
+  assert.equal(index.olderGenerated.count,0)
+})
+
+for (const file of ['snapshot.gz','saved.sqlite3','model.gguf','private.pfx'])
+  test(file+' stays protected inside build output',()=>{
+    const index=new Inventory('project')
+    const stat={dev:1n,ino:1n,mtimeMs:1n,nlink:1n}
+    const root=index.enter(index.folder,stat,3)
+    const dir=index.enter('build',stat,1,root)
+    index.file(dir,file,1,stat)
+    assert.equal(dir.containsProtected,true)
+  })

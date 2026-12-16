@@ -275,3 +275,17 @@ test('document check is opt-in and cancelled evidence cannot replace a scan',asy
   await check()
   assert.deepEqual(panel.children(),[])
 })
+
+test('a late picker cannot restore a selection cleared by a newer picker',async t=>{
+  const {index,commands,api,panel,get}=await fixture(t,{'build/file':3})
+  index.categories[1][0].newest=1
+  const pick=commands['agentCustodian.previewPlan']
+  let finish
+  api.window.showQuickPick=options=>new Promise(resolve=>{finish=()=>resolve(options)})
+  const stale=pick()
+  api.window.showQuickPick=async()=>[]
+  await pick()
+  finish()
+  await stale
+  assert.equal(panel.children(get('Cleanup')).some(row=>row.label==='Selected for review'),false)
+})

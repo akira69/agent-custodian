@@ -204,7 +204,7 @@ function verifyAction() {
 function createPanel(api,context,notify=()=>{}) {
   const trends = history(context.workspaceState)
   let view, totals, snapshot, samples, scans = []
-  let selection, recycling=false
+  let selection, recycling=false, picker=0
   let checking=false
   async function checkSuperpowers() {
     if (!live() || checking) return
@@ -244,6 +244,7 @@ function createPanel(api,context,notify=()=>{}) {
   }
   async function selectItems() {
     if (!live() || !index) return api.window.showInformationMessage('Scan a local folder first.')
+    const request = ++picker
     const original = index
     const plan = buildPlan(index,totals)
     const prior = new Set(selection?.selected.map(row=>row.id))
@@ -256,7 +257,7 @@ function createPanel(api,context,notify=()=>{}) {
       title:'Review only · no files will change',canPickMany:true,
       placeHolder:'Select folders to preview logical size. Clear all picks to reset.'
     })
-    if (!chosen || original!==index || !live()) return
+    if (!chosen || request!==picker || original!==index || !live()) return
     selection = previewPlan(plan,chosen.map(o=>o.id))
     roots = sections()
     active = new WeakSet()
@@ -378,6 +379,7 @@ function createPanel(api,context,notify=()=>{}) {
     targets.clear()
     active = new WeakSet()
     view?.dispose()
+    picker++
     selection = undefined
     index = scan?.inventory
     totals = scan?.values

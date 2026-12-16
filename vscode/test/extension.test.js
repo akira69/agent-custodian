@@ -130,7 +130,7 @@ test('offline and history commands use only a current trusted file and invalidat
 
 test('receipt viewer checks the active local document and never grants archive actions',async ()=>{
   const h=createHost(register)
-  const view=h.commands['agentCustodian.checkSuperpowers','agentCustodian.recycleSelected','agentCustodian.importReceipt']
+  const view=h.commands['agentCustodian.importReceipt']
   h.doc.text='{}'
   await view()
   assert.ok(h.labels().includes('Invalid or unsupported run receipt'))

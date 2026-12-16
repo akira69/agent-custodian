@@ -52,7 +52,7 @@ function decode(text) {
   }
 }
 
-function summary(data) {
+function summary(data, fields) {
   if (!object(data)) return warning('Malformed record · unavailable')
   const manifest = 'product' in data || 'schema' in data || 'files' in data
   if (manifest && (data.product !== 'agent-custodian' || data.schema !== 1)) {
@@ -64,6 +64,10 @@ function summary(data) {
   }
   const item = audit ? data.item : data
   const id = plain(data.id, 64)
+  // Search the complete path even when the displayed copy is abbreviated.
+  if ((audit || data.state !== 'unavailable') && string(item.path) && item.path.length > 240) {
+    fields.push(item.path)
+  }
   const path = plain(item.path)
   if (!audit && data.state === 'claimed') {
     return { ...warning('Claim · active or interrupted'), description: id,
@@ -131,8 +135,9 @@ function recoveryRows(text, query = '', reviewManifest) {
   const rows = []
   let hiddenWarnings = 0
   for (const record of records.slice(0, maxRecords)) {
-    const row = summary(record)
-    const fields = [row.label, row.description, row.tooltip?.split('\nReported metadata')[0]]
+    const fields = []
+    const row = summary(record, fields)
+    fields.push(row.label, row.description, row.tooltip?.split('\nReported metadata')[0])
     if (needle && !fields.some(s => s?.toLowerCase().includes(needle))) {
       if (row.icon === 'warning') hiddenWarnings++
       continue

@@ -96,3 +96,18 @@ test('drive case is normalized without accepting directory aliases',()=>{
   assert.equal(canonical('c:/Users/Test'),'C:/Users/Test')
   assert.notEqual(canonical('c:/users/Test'),'C:/Users/Test')
 })
+
+test('cancellation after the first request invalidates the batch and stops the second',async t=>{
+  const h=await setup(t)
+  const token={isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})}
+  h.api.window.withProgress=(_,run)=>run({report(){}},token)
+  const request=h.api.workspace.fs.delete
+  h.api.workspace.fs.delete=async(...args)=>{
+    await request(...args)
+    token.isCancellationRequested=true
+  }
+  await h.run()
+  assert.equal(h.calls.length,1)
+  assert.equal(h.invalidated,true)
+  assert.match(h.messages.at(-1),/Stopped after 1 confirmed/)
+})

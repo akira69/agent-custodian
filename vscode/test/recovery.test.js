@@ -107,3 +107,13 @@ test('input, search, processing and result limits are explicit', () => {
   assert.match(result.at(-1).label,/Partial/)
   assert.match(rows({items:Array(5001).fill(null)},'absent').at(-1).label,/Partial/)
 })
+
+test('search includes the end of long paths without expanding displayed rows', () => {
+  const path = 'project/'.repeat(32) + 'needle.txt'
+  for (const data of [{items:[{...record,path}]}, {...event,item:{...event.item,path}}]) {
+    const result = rows(data,'NEEDLE.TXT')
+    assert.equal(result.length,1)
+    assert.doesNotMatch(result[0].tooltip,/needle/i)
+    assert.deepEqual(result,rows(data,'project'))
+  }
+})
