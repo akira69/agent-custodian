@@ -1,6 +1,6 @@
-# Agent Custodian 0.10.0 preview
+# Agent Custodian 0.11.0 preview
 
-Install **agent-custodian-0.10.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
+Install **agent-custodian-0.11.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
 
 ## Explorer → Agent Custodian
 
@@ -64,3 +64,7 @@ Cancel from the progress notification and run the command again to retry. A SHA-
 Open a local generated-run receipt in a trusted desktop editor, then choose Agent Custodian · Review Archive Receipt. Explorer → Runs & Inventory shows the declared run, file and directory counts, logical size and archive SHA-256. The viewer accepts up to 2 MiB of receipt JSON. Switching editors, closing the file or changing its contents clears the result.
 
 These checks cover receipt structure and metadata only. No archive is opened, extracted, moved or restored. A valid receipt cannot establish that the archive still exists or that its bytes match.
+
+## Why cleanup is blocked
+
+Expand an item under Cleanup → Selected for review to see which checks are unavailable. Hover over each check for details. The extension cannot prove exclusive access, process activity, Git status, ownership or rollback safety. A preview, imported report or matching payload hash never grants permission to change files. Cleanup, quarantine, restore, hold changes, archive transfers, purge and shared mutations are unavailable.

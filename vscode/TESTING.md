@@ -1,4 +1,4 @@
-# Building and checking the 0.10.0 preview
+# Building and checking the 0.11.0 preview
 
 Use Node 20+, npm and Python 3 on the build machine. Desktop users only need VS Code. The root of the source repository is the working directory for these commands.
 
@@ -10,7 +10,7 @@ python3 -I -B vscode/test/packaged.py
 python3 -I -B vscode/package_vsix.py
 ```
 
-The Python script writes an exclusive, deterministic agent-custodian-0.10.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
+The Python script writes an exclusive, deterministic agent-custodian-0.11.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
 
 ## Desktop acceptance
 

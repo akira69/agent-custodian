@@ -225,7 +225,11 @@ test('read-only selections exclude active work and reset on new scans',async t=>
   index.categories[1].forEach(dir=>{dir.newest=1})
   api.window.showQuickPick=async options=>{assert.equal(options.length,1);return options}
   await commands['agentCustodian.previewPlan']()
-  assert.equal(get('Cleanup','Selected for review').description,'1 · 27 B')
+  const selected=get('Cleanup','Selected for review')
+  assert.equal(selected.description,'1 · 27 B')
+  const checks=panel.children(panel.children(selected)[1])
+  assert.equal(checks.length,11)
+  assert.ok(checks.every(row=>row.description==='Blocked' && !panel.item(row).command))
   panel.set([])
   assert.deepEqual(panel.children(),[])
 })

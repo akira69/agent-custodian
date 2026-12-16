@@ -294,7 +294,12 @@ function createPanel(api,context,notify=()=>{}) {
       cleanup.children = ()=>[
         {...section('Selected for review','checklist',picked.count+' · '+size(picked.bytes),()=>[
           note('Estimated savings unknown · actions blocked'),
-          ...page(picked.selected,r=>({label:'#'+r.id+' · '+r.path,description:size(r.bytes),tooltip:r.reason}))
+          ...page(picked.selected,r=>({
+            label:'#'+r.id+' · '+r.path,description:size(r.bytes),tooltip:r.reason,
+            children:()=>require('./approval').approvalRows({
+              selected:[r],count:1,eligible:false,bytes:r.bytes
+            })
+          }))
         ]),expanded:true},
         ...children()
       ]

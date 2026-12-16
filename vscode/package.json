@@ -3,7 +3,7 @@
   "displayName": "Agent Custodian",
   "icon": "icon.png",
   "description": "Explore storage, inspect agent folders and preview cleanup candidates locally.",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },

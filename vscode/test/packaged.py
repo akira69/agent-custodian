@@ -89,7 +89,7 @@ def check(base, modes):
             expat.ParserCreate("UTF-8").Parse(data, True)
         expected.update("extension/" + name for name in (
             "LICENSE.txt", "README.md", "icon.png", "package.json", "extension.js",
-            "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
+            "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
         ))
         if sorted(archive.namelist()) != sorted(expected):
             raise AssertionError("Unexpected VSIX payload")
@@ -104,7 +104,7 @@ def check(base, modes):
     # Run the recovery host double against the extracted modules with an empty tool path.
     harness = base / "extension" / "test"
     harness.mkdir()
-    suites = ("receipt.test.js", "verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js")
+    suites = ("approval.test.js", "receipt.test.js", "verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js")
     for name in ("host.js", "sample.json", *suites):
         shutil.copyfile(TEST / name, harness / name)
     run(base, node, "--test", *(harness / name for name in suites))
