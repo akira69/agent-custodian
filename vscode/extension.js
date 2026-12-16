@@ -8,9 +8,11 @@ function register(api, context, refresh) {
   const changes = new api.EventEmitter()
   let pending
   let source
+  let importGeneration = 0
   const panel = createPanel(api, context, () => changes.fire(undefined))
 
   function clear() {
+    importGeneration++
     pending?.abort()
     pending = undefined
     source = undefined
@@ -26,8 +28,10 @@ function register(api, context, refresh) {
   // after an explicit command and invalidate the rows when its source changes.
   async function importRecords(history) {
     const doc = window.activeTextEditor?.document
-    const valid = () => workspace.isTrusted && !api.env.remoteName && api.env.uiKind === api.UIKind.Desktop &&
-      doc && !doc.isClosed && doc.uri.scheme === 'file' && !doc.uri.authority &&
+    const generation = ++importGeneration
+    const { trustedDesktop, local } = require('./dist/recoverySelection')
+    const valid = () => generation === importGeneration && trustedDesktop(api) &&
+      doc && !doc.isClosed && local(doc.uri) &&
       window.activeTextEditor?.document === doc
     if (!valid()) return window.showWarningMessage('Open a local report or history file in a trusted desktop window.')
     const version = doc.version
@@ -37,7 +41,9 @@ function register(api, context, refresh) {
     if (doc.offsetAt(new api.Position(doc.lineCount,0))>max) return window.showWarningMessage('Report exceeds '+(max/1024)+' KiB.')
     const text = doc.getText()
     if (Buffer.byteLength(text)>max) return window.showWarningMessage('Report exceeds '+(max/1024)+' KiB.')
-    const rows = history ? require('./recovery').recoveryRows(text,query) : require('./offline').offlineRows(text)
+    const rows = history
+      ? require('./recovery').recoveryRows(text, query, value => require('./restoreReview').restoreRows(value))
+      : require('./offline').offlineRows(text)
     clear()
     panel.importRows(history ? 'Recovery & History' : 'Runs & Inventory',rows)
     source = new WeakSet([doc])
@@ -66,6 +72,24 @@ function register(api, context, refresh) {
     return commands.executeCommand('agentCustodian.report.focus')
   }
 
+  async function verifyRecovery() {
+    clear()
+    const { trustedDesktop, selectRecovery } = require('./dist/recoverySelection')
+    if (!trustedDesktop(api)) return window.showWarningMessage('Verification requires a trusted local desktop window. Restore blocked.')
+    const request = new AbortController()
+    pending = request
+    const current = () => pending === request && !request.signal.aborted && trustedDesktop(api)
+    try {
+      const rows = await selectRecovery(api, request, require('./verifyRecovery').verifyRecovery)
+      if (!rows || !current()) return
+      panel.verification(rows)
+      changes.fire(undefined)
+      return commands.executeCommand('agentCustodian.report.focus')
+    } catch {
+      if (current()) return window.showWarningMessage('Verification unavailable. Choose one trusted local recovery ID folder. Restore blocked.')
+    }
+  }
+
   if (refresh) {
     async function run(mode) {
       clear()
@@ -92,13 +116,14 @@ function register(api, context, refresh) {
     }
     context.subscriptions.push(
       commands.registerCommand('agentCustodian.refreshFolder', () => run('folder')),
-      commands.registerCommand('agentCustodian.scanAgent', () => run('agent')),
-      workspace.onDidChangeWorkspaceFolders(() => { if (pending) clear() }),
-      { dispose: clear }
+      commands.registerCommand('agentCustodian.scanAgent', () => run('agent'))
     )
   }
 
   context.subscriptions.push(
+    { dispose: clear },
+    workspace.onDidChangeWorkspaceFolders(() => { if (pending || source) clear(); else importGeneration++ }),
+    commands.registerCommand('agentCustodian.verifyRecovery', verifyRecovery),
     changes,
     window.registerTreeDataProvider('agentCustodian.report', {
       onDidChangeTreeData: changes.event,

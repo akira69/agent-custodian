@@ -34,7 +34,7 @@ function host(connect) {
     commands: {
       registerCommand(id, fn) {
         commands[id] = fn
-        if (['agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.scanAgent','agentCustodian.revealFolder'].includes(id)) return disposable
+        if (['agentCustodian.verifyRecovery','agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.scanAgent','agentCustodian.revealFolder'].includes(id)) return disposable
         if (id === 'agentCustodian.refreshFolder') { refresh = fn; return disposable }
         assert.equal(id, 'agentCustodian.showReport')
         command = fn
@@ -60,7 +60,7 @@ function host(connect) {
     }
   }
   connect(api, { subscriptions, extensionUri: 'file:///extension' })
-  assert.equal(subscriptions.length, refresh ? 18 : 14)
+  assert.equal(subscriptions.length, refresh ? 19 : 17)
   assert.ok(subscriptions.every(item => typeof item.dispose === 'function'))
   let labels = []
   provider.onDidChangeTreeData(() => {
@@ -71,7 +71,7 @@ function host(connect) {
     assert.equal(title.iconPath,'file:///extension/icon.png')
     labels = provider.getChildren(report).map(row => provider.getTreeItem(row).label)
   })
-  return { api, doc, commands, command, refresh, close, edit, switchEditor, warnings, focus,
+  return { subscriptions, provider, api, doc, commands, command, refresh, close, edit, switchEditor, warnings, focus,
     reads: () => reads, labels: () => labels }
 }
 

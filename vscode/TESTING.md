@@ -1,4 +1,4 @@
-# Building and checking the 0.8.0 preview
+# Building and checking the 0.9.0 preview
 
 Use Node 20+, npm and Python 3 on the build machine. Desktop users only need VS Code. The root of the source repository is the working directory for these commands.
 
@@ -10,7 +10,7 @@ python3 -I -B vscode/test/packaged.py
 python3 -I -B vscode/package_vsix.py
 ```
 
-The Python script writes an exclusive, deterministic agent-custodian-0.8.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
+The Python script writes an exclusive, deterministic agent-custodian-0.9.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
 
 ## Desktop acceptance
 
@@ -39,3 +39,9 @@ Use a synthetic tree with nested build output under node_modules, unrelated file
 3. Open Overview, sort categories by size and check both largest-file lists. The list under Other should exclude dependencies. Check that a file name containing markup renders as plain text on systems that allow those characters.
 4. Add exactly 1 MiB of ordinary data and rescan. Expect a +1 MiB total and Other delta. Check a second location has its own baseline. A cancelled scan or imported report must not add a sample.
 5. Reload the same workspace, repeat the scan and verify continuity. Check the stored samples exclude names and raw paths. Clear workspace trends, rescan and expect a new baseline. Verify no changes to measured files.
+
+## 0.9 recovery verification
+
+Use a disposable trusted local profile and synthetic single-file recovery fixtures only. Start on Windows with the system drive. Verify a clean install and upgrade from 0.8 on the identical VSIX, then repeat on macOS and Linux. Check the command from the palette and the Recovery & History section. Dismiss the picker, cancel during a large hash, retry, replace with a scan and close the window mid-run. Confirm no stale match, no path in the result, and restore blocked on match, mismatch and missing files. Confirm the directory contents remain unchanged. Check refusal in untrusted windows. Use host doubles for remote and share rejection.
+
+With the same synthetic manifest active, run Review Active History File. Check matching and nonmatching filters, cancellation, historical holds and expiry, interrupted states, and local destination constraints. Verify that switching between the two commands replaces prior results, always asks for a folder on verification and never enables restore. Exercise one-item history exports, claims, JSONL and offline inventory separately.

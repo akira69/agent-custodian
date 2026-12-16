@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from xml.parsers import expat
 from zipfile import ZipFile
 
 TEST = Path(__file__).resolve().parent
@@ -55,7 +56,7 @@ def produce(case, mode):
 
 def run(folder, *args, output=None):
     env = {
-        key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ
+        key: os.environ[key] for key in ("SystemRoot", "WINDIR", "SystemDrive") if key in os.environ
     }
     for key in (
         "HOME",
@@ -81,9 +82,14 @@ def check(base, modes):
     print(package.name, hashlib.sha256(package.read_bytes()).hexdigest(), flush=True)
     with ZipFile(package) as archive:
         expected = {"extension.vsixmanifest", "[Content_Types].xml"}
+        for xml in expected:
+            data = archive.read(xml)
+            if b"<!DOCTYPE" in data or b"\0" in data:
+                raise AssertionError("Unexpected DTD or non-UTF-8 XML")
+            expat.ParserCreate("UTF-8").Parse(data, True)
         expected.update("extension/" + name for name in (
             "LICENSE.txt", "README.md", "icon.png", "package.json", "extension.js",
-            "runs.js", "offline.js", "plan.js", "recovery.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
+            "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
         ))
         if sorted(archive.namelist()) != sorted(expected):
             raise AssertionError("Unexpected VSIX payload")
@@ -95,6 +101,13 @@ def check(base, modes):
                 if any(marker in source for marker in (b"child_process", b"list.exe", b"process.dlopen", b".node'")):
                     raise AssertionError("External process or native dependency in VSIX")
         archive.extractall(base)
+    # Run the recovery host double against the extracted modules with an empty tool path.
+    harness = base / "extension" / "test"
+    harness.mkdir()
+    suites = ("verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js")
+    for name in ("host.js", "sample.json", *suites):
+        shutil.copyfile(TEST / name, harness / name)
+    run(base, node, "--test", *(harness / name for name in suites))
     for mode in modes:
         for case in CASES:
             folder = base / mode / case

@@ -159,6 +159,7 @@ function reportTree(index, values, snapshot, samples=[]) {
     action('Clear workspace trends','clear-all','agentCustodian.clearTrends')
   ])
   const recovery = section('Recovery & History','history','',()=>[
+    verifyAction(),
     action('Review active history file…','history','agentCustodian.importHistory'),
     note('Live recovery status unknown'),
     note('Quarantine and restore unavailable in this preview'),
@@ -172,6 +173,10 @@ function reportTree(index, values, snapshot, samples=[]) {
     note('Archive and shared changes disabled')
   ])
   return [report,agents,cleanup,recovery,runs,trends]
+}
+
+function verifyAction() {
+  return action('Verify recovery payload…','history','agentCustodian.verifyRecovery')
 }
 
 function createPanel(api,context,notify=()=>{}) {
@@ -354,7 +359,12 @@ function createPanel(api,context,notify=()=>{}) {
       note('Imported · read-only · status unverified'), ...rows
     ]},action('Scan Folder…','folder-opened','agentCustodian.refreshFolder')]
   }
-  return {set,item,children,importRows}
+  function verification(rows) {
+    roots = [{label:'Recovery & History',icon:'custodian',expanded:true,children:()=>[
+      ...rows, verifyAction()
+    ]}]
+  }
+  return {set,item,children,importRows,verification}
 }
 
 module.exports = {createPanel, reportTree, review}

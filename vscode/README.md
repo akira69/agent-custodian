@@ -1,6 +1,6 @@
-# Agent Custodian 0.8.0 preview
+# Agent Custodian 0.9.0 preview
 
-Install **agent-custodian-0.8.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
+Install **agent-custodian-0.9.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
 
 ## Explorer → Agent Custodian
 
@@ -47,6 +47,14 @@ Expand Cleanup and choose Select items for preview. Each numbered item represent
 
 To inspect local history, open an Agent Custodian history JSON or JSONL file in a saved editor, then run Review Active History File. Filter by a project, ID, date, status or client. Leave the filter empty for all rows. The command accepts up to 2 MiB. Claims and incomplete operations require manual review. Reported hold and expiry data cannot establish eligibility for purge.
 
+For a single recovery manifest, select its local JSON editor and run **Review Active History File**. Matching records show historical guidance on interruptions, destinations, holds and retention. The command reads only the active buffer. It never follows a recorded path or verifies a payload. Lists and JSONL keep their history view. Restore, hold changes and purge stay blocked.
+
 For an offline Multica projection, runner report or advisory inventory JSON file, use Review Offline Inventory with the local file active. The limit is 256 KiB. Reports may be stale, incomplete or unsigned. This extension does not connect to Multica, read conversations, move runs or restore files. Changing, closing or switching away from the source document clears imported rows.
 
 Under Runs & Inventory → Generated runs, inspect folders under agent-runs grouped by effort. The preview shows missing markers, recent runs, shared or active data and the two newest observed qualifying runs including timestamp ties. Eligibility and destination checks remain unverified. This view cannot transfer data.
+
+### Verify Recovery Payload
+
+In a trusted local desktop window, run **Agent Custodian · Verify Recovery Payload** from the Command Palette or Recovery & History. Each run replaces the current view. Choose one trusted, stable local 32-character recovery ID folder containing only manifest.json and a single payload file. On Windows use the system drive. Avoid shares, mounts, links and folders that could change during verification. Path checks cannot prevent concurrent swaps.
+
+Cancel from the progress notification and run the command again to retry. A SHA-256 match covers file content only. Host identity, permissions and restore conflicts remain unverified. Restore stays blocked for every result. No path in the manifest is opened.

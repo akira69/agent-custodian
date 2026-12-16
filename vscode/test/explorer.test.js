@@ -119,6 +119,7 @@ test('six sections and whole-scan rankings include files outside Other',async t=
   assert.equal(get('Report','Largest files','big.js').description,'500 B')
   assert.equal(get('Report','By file type','Source and text').description,'500 B')
   assert.equal(get('Report','Overview').command.command,'agentCustodian.dashboard')
+  assert.equal(get('Recovery & History','Verify recovery payload…').command.command, 'agentCustodian.verifyRecovery')
 })
 
 test('workspace history survives reload, compares only matching scopes and excludes names',async t=>{

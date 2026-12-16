@@ -36,6 +36,10 @@ function decode(text) {
       return data.length && data.every(string)
         ? [{ state: 'claimed', path: data.join(', ') }] : [null]
     }
+    // Preserve the top-level shape. A one-item list is still a history export.
+    if (object(data) && data.product === 'agent-custodian' && data.schema === 1 &&
+        'files' in data && !('item' in data) && !('ok' in data) &&
+        data.state !== 'claimed' && data.state !== 'unavailable') return data
     return [data]
   } catch {
     // Preserve intact audit events on either side of a torn line.
@@ -117,11 +121,13 @@ function summary(data) {
   }
 }
 
-function recoveryRows(text, query = '') {
+function recoveryRows(text, query = '', reviewManifest) {
   if (typeof text !== 'string' || text.length > 2 * 1024 * 1024) return [warning('Invalid or oversized history')]
   if (typeof query !== 'string' || query.length > 256) return [warning('Invalid or oversized search')]
   const needle = query.trim().toLowerCase()
-  const records = text.trim() ? decode(text.trim()) : []
+  const decoded = text.trim() ? decode(text.trim()) : []
+  const singleManifest = object(decoded)
+  const records = singleManifest ? [decoded] : decoded
   const rows = []
   let hiddenWarnings = 0
   for (const record of records.slice(0, maxRecords)) {
@@ -131,6 +137,8 @@ function recoveryRows(text, query = '') {
       if (row.icon === 'warning') hiddenWarnings++
       continue
     }
+    // Filter on the same summary fields, then show only inert historical guidance.
+    if (singleManifest && reviewManifest) return reviewManifest(text)
     rows.push(row)
     if (rows.length > maxRows) break
   }
