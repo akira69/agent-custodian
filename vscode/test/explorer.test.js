@@ -229,6 +229,7 @@ test('read-only selections exclude active work and reset on new scans',async t=>
   assert.equal(selected.description,'1 · 27 B')
   const checks=panel.children(panel.children(selected)[1])
   assert.equal(checks.length,11)
+  assert.match(panel.item(checks[0]).accessibilityInformation.label,/Blocked.*expiry/)
   assert.ok(checks.every(row=>row.description==='Blocked' && !panel.item(row).command))
   panel.set([])
   assert.deepEqual(panel.children(),[])

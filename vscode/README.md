@@ -1,6 +1,8 @@
-# Agent Custodian 0.11.0 preview
+# Agent Custodian 1.0.0 release candidate
 
-Install **agent-custodian-0.11.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
+This VS Code release candidate provides local inspection and read-only review. The CLI still owns file-changing workflows. See the capability limits below before reviewing any selections.
+
+Install **agent-custodian-1.0.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
 
 ## Explorer → Agent Custodian
 

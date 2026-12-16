@@ -1,4 +1,4 @@
-# Building and checking the 0.11.0 preview
+# Building and checking the 1.0.0 release candidate
 
 Use Node 20+, npm and Python 3 on the build machine. Desktop users only need VS Code. The root of the source repository is the working directory for these commands.
 
@@ -10,7 +10,7 @@ python3 -I -B vscode/test/packaged.py
 python3 -I -B vscode/package_vsix.py
 ```
 
-The Python script writes an exclusive, deterministic agent-custodian-0.11.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
+The Python script writes an exclusive, deterministic agent-custodian-1.0.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
 
 ## Desktop acceptance
 
@@ -45,3 +45,7 @@ Use a synthetic tree with nested build output under node_modules, unrelated file
 Use a disposable trusted local profile and synthetic single-file recovery fixtures only. Start on Windows with the system drive. Verify a clean install and upgrade from 0.8 on the identical VSIX, then repeat on macOS and Linux. Check the command from the palette and the Recovery & History section. Dismiss the picker, cancel during a large hash, retry, replace with a scan and close the window mid-run. Confirm no stale match, no path in the result, and restore blocked on match, mismatch and missing files. Confirm the directory contents remain unchanged. Check refusal in untrusted windows. Use host doubles for remote and share rejection.
 
 With the same synthetic manifest active, run Review Active History File. Check matching and nonmatching filters, cancellation, historical holds and expiry, interrupted states, and local destination constraints. Verify that switching between the two commands replaces prior results, always asks for a folder on verification and never enables restore. Exercise one-item history exports, claims, JSONL and offline inventory separately.
+
+## 1.0 acceptance
+
+Use the public 0.9.0 VSIX as the upgrade baseline and an empty second profile for each desktop. Confirm the same candidate checksum on every host. In each profile exercise keyboard navigation, current scan and saved reports, multiple roots, storage trends, cancellation and inactivity, verified and mismatched recovery payloads, stale results, privacy, offline inventory and run receipts. Expand selected items to read blocked prerequisites. Never infer successful cleanup or recovery from a blocked preview. Record omissions and simulated checks separately from native evidence. File-changing operations are unsupported by this candidate.

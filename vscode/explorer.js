@@ -342,6 +342,9 @@ function createPanel(api,context,notify=()=>{}) {
     const result = new api.TreeItem(row.label, row.children ? (row.expanded ? state.Expanded : state.Collapsed) : state.None)
     result.description = row.description
     result.tooltip = row.tooltip
+    if (row.description === "Blocked" && row.tooltip) {
+      result.accessibilityInformation = {label:[row.label,row.description,row.tooltip].join(". ")}
+    }
     if (row.icon === 'custodian') result.iconPath = api.Uri.joinPath(context.extensionUri,'icon.png')
     else if (row.icon) result.iconPath = new api.ThemeIcon(row.icon)
     if (row.command) result.command = row.command
