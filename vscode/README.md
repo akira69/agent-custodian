@@ -1,6 +1,6 @@
-# Agent Custodian 0.9.0 preview
+# Agent Custodian 0.10.0 preview
 
-Install **agent-custodian-0.9.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
+Install **agent-custodian-0.10.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
 
 ## Explorer → Agent Custodian
 
@@ -58,3 +58,9 @@ Under Runs & Inventory → Generated runs, inspect folders under agent-runs grou
 In a trusted local desktop window, run **Agent Custodian · Verify Recovery Payload** from the Command Palette or Recovery & History. Each run replaces the current view. Choose one trusted, stable local 32-character recovery ID folder containing only manifest.json and a single payload file. On Windows use the system drive. Avoid shares, mounts, links and folders that could change during verification. Path checks cannot prevent concurrent swaps.
 
 Cancel from the progress notification and run the command again to retry. A SHA-256 match covers file content only. Host identity, permissions and restore conflicts remain unverified. Restore stays blocked for every result. No path in the manifest is opened.
+
+## Archive receipts
+
+Open a local generated-run receipt in a trusted desktop editor, then choose Agent Custodian · Review Archive Receipt. Explorer → Runs & Inventory shows the declared run, file and directory counts, logical size and archive SHA-256. The viewer accepts up to 2 MiB of receipt JSON. Switching editors, closing the file or changing its contents clears the result.
+
+These checks cover receipt structure and metadata only. No archive is opened, extracted, moved or restored. A valid receipt cannot establish that the archive still exists or that its bytes match.

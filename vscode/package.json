@@ -3,7 +3,7 @@
   "displayName": "Agent Custodian",
   "icon": "icon.png",
   "description": "Explore storage, inspect agent folders and preview cleanup candidates locally.",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },
@@ -25,6 +25,7 @@
       }
     },
     "commands": [
+      { "command": "agentCustodian.importReceipt", "title": "Agent Custodian · Review Archive Receipt" },
       { "command": "agentCustodian.verifyRecovery", "title": "Agent Custodian · Verify Recovery Payload" },
       { "command": "agentCustodian.importInventory", "title": "Agent Custodian · Review Offline Inventory" },
       { "command": "agentCustodian.previewPlan", "title": "Agent Custodian · Select Items for Preview" },

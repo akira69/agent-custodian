@@ -26,7 +26,8 @@ function register(api, context, refresh) {
 
   // Keep imported records separate from scan history. Only read a local buffer
   // after an explicit command and invalidate the rows when its source changes.
-  async function importRecords(history) {
+  async function importRecords(kind) {
+    const history = kind === 'history'
     const doc = window.activeTextEditor?.document
     const generation = ++importGeneration
     const { trustedDesktop, local } = require('./dist/recoverySelection')
@@ -37,13 +38,13 @@ function register(api, context, refresh) {
     const version = doc.version
     const query = history ? await window.showInputBox({title:'Filter recovery history',prompt:'Enter an ID, date, agent, path or status. Press Enter to show all.'}) : ''
     if (query===undefined || !valid() || doc.version!==version) return
-    const max = history ? 2*1024*1024 : 256*1024
+    const max = kind === 'inventory' ? 256*1024 : 2*1024*1024
     if (doc.offsetAt(new api.Position(doc.lineCount,0))>max) return window.showWarningMessage('Report exceeds '+(max/1024)+' KiB.')
     const text = doc.getText()
     if (Buffer.byteLength(text)>max) return window.showWarningMessage('Report exceeds '+(max/1024)+' KiB.')
     const rows = history
       ? require('./recovery').recoveryRows(text, query, value => require('./restoreReview').restoreRows(value))
-      : require('./offline').offlineRows(text)
+      : kind === 'receipt' ? require('./receipt').receiptRows(text) : require('./offline').offlineRows(text)
     clear()
     panel.importRows(history ? 'Recovery & History' : 'Runs & Inventory',rows)
     source = new WeakSet([doc])
@@ -131,8 +132,9 @@ function register(api, context, refresh) {
       getTreeItem: panel.item
     }),
     commands.registerCommand('agentCustodian.showReport', showReport),
-    commands.registerCommand('agentCustodian.importHistory', () => importRecords(true)),
-    commands.registerCommand('agentCustodian.importInventory', () => importRecords(false)),
+    commands.registerCommand('agentCustodian.importReceipt', () => importRecords('receipt')),
+    commands.registerCommand('agentCustodian.importHistory', () => importRecords('history')),
+    commands.registerCommand('agentCustodian.importInventory', () => importRecords('inventory')),
     workspace.onDidChangeTextDocument(event => invalidate(event.document)),
     workspace.onDidCloseTextDocument(invalidate),
     window.onDidChangeActiveTextEditor(editor => {

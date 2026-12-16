@@ -168,6 +168,7 @@ function reportTree(index, values, snapshot, samples=[]) {
   const runs = section('Runs & Inventory','archive','',()=>[
     action('Show JSON report from active editor','file','agentCustodian.showReport'),
     section('Generated runs','archive','',()=>require('./runs').runRows(index)),
+    action('Review archive receipt…','file','agentCustodian.importReceipt'),
     action('Review offline inventory…','list-tree','agentCustodian.importInventory'),
     note('Multica task status unverified'),
     note('Archive and shared changes disabled')

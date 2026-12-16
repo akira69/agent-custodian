@@ -78,7 +78,7 @@ test('desktop entry activates without starting a scan', async () => {
   const { runInNewContext } = require('node:vm')
   const manifest = require('../package.json')
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false)
-  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.verifyRecovery','agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.revealFolder', 'agentCustodian.scanAgent', 'agentCustodian.showDiagnostics', 'agentCustodian.copyDiagnostics', 'agentCustodian.refreshFolder', 'agentCustodian.showReport'])
+  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.importReceipt','agentCustodian.verifyRecovery','agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.revealFolder', 'agentCustodian.scanAgent', 'agentCustodian.showDiagnostics', 'agentCustodian.copyDiagnostics', 'agentCustodian.refreshFolder', 'agentCustodian.showReport'])
   for (const option of Object.values(manifest.contributes.configuration.properties)) assert.equal(option.scope, 'application')
   assert.equal(manifest.dependencies, undefined)
   assert.equal(manifest.contributes.views.explorer[0].id, 'agentCustodian.report')
@@ -126,4 +126,21 @@ test('offline and history commands use only a current trusted file and invalidat
   h.api.workspace.isTrusted=false
   await h.commands['agentCustodian.importInventory']()
   assert.equal(h.reads(),2)
+})
+
+test('receipt viewer checks the active local document and never grants archive actions',async ()=>{
+  const h=createHost(register)
+  const view=h.commands['agentCustodian.importReceipt']
+  h.doc.text='{}'
+  await view()
+  assert.ok(h.labels().includes('Invalid or unsupported run receipt'))
+  h.edit({document:h.doc})
+  assert.deepEqual(h.labels(),[])
+  h.doc.text=' '.repeat(2*1024*1024+1)
+  await view()
+  assert.equal(h.reads(),1)
+  h.doc.text='{}'
+  h.api.workspace.isTrusted=false
+  await view()
+  assert.equal(h.reads(),1)
 })
