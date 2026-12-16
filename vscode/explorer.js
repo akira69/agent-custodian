@@ -11,14 +11,14 @@ function localName(dir) {
   return parts.reverse().join(path.sep)
 }
 
-function reviewReason(dir, now) {
+function reviewReason(dir, now, days) {
   for (let d = dir; d; d = d.parent) {
     if (d.keep) return 'Keep marker'
     if (d.protected) return 'Agent, session or recovery data'
   }
   if (dir.containsProtected) return 'Protected or shared files'
   if (dir.skipped) return 'Incomplete measurement'
-  if (dir.newest > now - 14 * 86400000) return 'Changed within 14 days'
+  if (dir.newest > now - days * 86400000) return 'Changed within '+days+' days'
   return undefined
 }
 
@@ -28,7 +28,7 @@ function review(index, now = Date.now()) {
   // Only outer category roots participate. Never add nested folder sizes twice.
   for (const dir of index.categories.flat()) {
     if (!dir.bytes) continue
-    const reason = reviewReason(dir, now)
+    const reason = reviewReason(dir, now, index.options.staleDays)
     if (reason) excluded.push({dir,reason})
     else { candidates.push(dir); bytes += dir.bytes }
   }
@@ -89,6 +89,7 @@ function reportTree(index, values, snapshot, samples=[]) {
       children: !value ? undefined : i===3 ? otherRows : ()=>folders(index.categories[i],false,true)}
   }
   const report = section('Report','custodian',size(root.bytes),()=>[
+    action('Export summary…','export','agentCustodian.exportSummary'),
     action('Overview','graph','agentCustodian.dashboard'),
     {...entry(root), description:'Measured folder', children:undefined},
     {label:values[0].toLocaleString()+' files',description:values[1].toLocaleString()+' subfolders'},
@@ -101,6 +102,7 @@ function reportTree(index, values, snapshot, samples=[]) {
   const largest = section('Largest Folders','list-ordered','',()=>root.children.length || root.direct ? contents(root) : [note('Empty folder')])
   const agents = section('Agents & Worktrees','hubot','',()=>[
     action('Scan Agent Storage…','search','agentCustodian.scanAgent'),
+    section('Repository review','repo','',()=>require('./dist/repositories').repositoryRows(index)),
     ...(index.agentRoots.length ? page([...index.agentRoots].sort(bySize),d=>({
       ...entry(d,d.agent+' · '+(localName(d)||d.name))
     })) : [note('No known agent folders detected')]),
@@ -108,6 +110,9 @@ function reportTree(index, values, snapshot, samples=[]) {
       index.sessions.length ? page([...index.sessions].sort(bySize), d=>entry(d,localName(d) || d.name)) : [note('No session folders detected')]),
     section('Possible worktrees','git-branch',String(index.worktrees.length),()=>
       index.worktrees.length ? folders(index.worktrees,false,true) : [note('No matching folder conventions')]),
+    section('Checkpoint folders','history',String(index.checkpoints.length),()=>
+      index.checkpoints.length ? folders(index.checkpoints,false,true) : [note('No known checkpoint folders')]),
+    {label:'Possible database sidecars',description:size(index.sidecarBytes),tooltip:'Included in totals. File names ending in -wal, -shm or -journal.'},
     note('Session history and worktrees are review only')
   ])
   const tips = ['Verify a lockfile and reinstall procedure. Keep custom packages.',
@@ -117,7 +122,7 @@ function reportTree(index, values, snapshot, samples=[]) {
     {label:'Read-only · no cleanup authorized',icon:'shield',
       tooltip:'Logical sizes only. Git status, active processes, holds and recovery are unverified.'},
     note('Git, usage and holds unverified'),
-    note('Review threshold · 14 days unchanged'),
+    note('Review threshold · '+index.options.staleDays+' days unchanged'),
     ...labels.slice(0,3).map((label,i)=>{
       const list = preview.candidates.filter(d=>d.group===i).sort(bySize)
       return section(label,['package','tools','database'][i],size(list.reduce((n,d)=>n+d.bytes,0)),()=>[
@@ -159,7 +164,28 @@ function reportTree(index, values, snapshot, samples=[]) {
 
 function createPanel(api,context,notify=()=>{}) {
   const trends = history(context.workspaceState)
-  let view, totals, snapshot, samples
+  let view, totals, snapshot, samples, scans = []
+  async function switchFolder() {
+    if (!live() || scans.length < 2) return
+    const choices = scans.map((scan,i)=>({label:clean(scan.inventory.root.name),
+      description:clean(scan.inventory.folder),i}))
+    const batch = scans
+    const choice = await api.window.showQuickPick(choices,{title:'View a measured folder'})
+    if (!live() || batch!==scans || !choices.includes(choice)) return
+    show(scans[choice.i])
+    notify()
+  }
+  async function exportSummary() {
+    if (!live() || !index) return api.window.showInformationMessage('Scan a local folder first.')
+    const content = JSON.stringify({
+      scope:'folder-summary-v1',at:new Date(samples[0].at).toISOString(),
+      files:totals[0],folders:totals[1],skipped:totals[2],
+      dependencies:totals[3],build:totals[4],caches:totals[5],other:totals[6],
+      depth:index.options.depth,minimum:index.options.minimum,excluded_names:index.options.exclusions.length
+    },null,2)
+    const doc = await api.workspace.openTextDocument({language:'json',content})
+    if (live()) await api.window.showTextDocument(doc)
+  }
   function openDashboard() {
     if (!live() || !index) return api.window.showInformationMessage('Scan a local folder to open the dashboard.')
     if (view) return view.reveal()
@@ -174,8 +200,9 @@ function createPanel(api,context,notify=()=>{}) {
     if (await api.window.showWarningMessage('Clear all Agent Custodian trends in this workspace?',{modal:true},'Clear') !== 'Clear') return
     const saved = trends.clear()
     if (index) {
+      for (const scan of scans) scan.samples = scan.samples.slice(0,1)
       samples = samples.slice(0,1)
-      roots = reportTree(index,totals,snapshot,samples)
+      roots = sections()
       targets.clear()
       active = new WeakSet()
       if (view) view.webview.html = dashboard(index,totals,samples)
@@ -184,6 +211,8 @@ function createPanel(api,context,notify=()=>{}) {
     try { await saved } catch { void api.window.showWarningMessage('Could not clear saved trends.') }
   }
   context.subscriptions.push(
+    api.commands.registerCommand('agentCustodian.switchFolder',switchFolder),
+    api.commands.registerCommand('agentCustodian.exportSummary',exportSummary),
     api.commands.registerCommand('agentCustodian.dashboard',openDashboard),
     api.commands.registerCommand('agentCustodian.clearTrends',clearTrends)
   )
@@ -214,22 +243,39 @@ function createPanel(api,context,notify=()=>{}) {
     }
   }
   context.subscriptions.push(api.commands.registerCommand('agentCustodian.revealFolder',reveal))
-  function set(rows, inventory, values) {
+  function sections() {
+    const result = reportTree(index,totals,snapshot,samples)
+    if (scans.length>1) {
+      const children = result[0].children
+      result[0].children = ()=>[
+        action('Switch folder ('+scans.length+')…','folder-opened','agentCustodian.switchFolder'),
+        ...children()
+      ]
+    }
+    return result
+  }
+  function show(scan) {
     targets.clear()
     active = new WeakSet()
     view?.dispose()
-    index = inventory
-    totals = values
-    snapshot = rows[0]
-    samples = []
-    if (inventory) {
-      const result = trends.record(index,values)
-      samples = result.samples
+    index = scan?.inventory
+    totals = scan?.values
+    snapshot = scan?.rows[0]
+    samples = scan?.samples
+    roots = index ? sections() : []
+  }
+  function set(rows, inventory, values, results) {
+    scans = inventory ? results || [{inventory,values,rows}] : []
+    for (const scan of scans) {
+      const result = trends.record(scan.inventory,scan.values)
+      scan.samples = result.samples
       Promise.resolve(result.persisted).catch(()=>api.window.showWarningMessage('Could not save trends for this workspace.'))
     }
-    roots = inventory ? reportTree(index,values,snapshot,samples) : rows.length ?
-      [{label:'Report',icon:'custodian',expanded:true,children:()=>rows.map(note)}] : []
-    if (!inventory && roots.length) roots.push(action('Scan Folder…','folder-opened','agentCustodian.refreshFolder'))
+    show(scans[0])
+    if (!inventory && rows.length) roots = [
+      {label:'Report',icon:'custodian',expanded:true,children:()=>rows.map(note)},
+      action('Scan Folder…','folder-opened','agentCustodian.refreshFolder')
+    ]
   }
   function item(row) {
     const state = api.TreeItemCollapsibleState

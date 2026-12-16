@@ -62,13 +62,17 @@ export class Inventory {
   allLargest: FileSample[] = []
   root!: Directory
   categories: Directory[][] = [[],[],[]]
+  repositories: Directory[] = []
+  checkpoints: Directory[] = []
+  sidecarBytes = 0
   agentRoots: Directory[] = []
   worktrees: Directory[] = []
   sessions: Directory[] = []
   types = new Map<string,number>()
   largest: {name:string, bytes:number, parent:Directory}[] = []
 
-  constructor(readonly folder: string, readonly agent?: string) {}
+  constructor(readonly folder: string, readonly agent?: string,
+      readonly options = {depth:64, minimum:0, staleDays:14, exclusions:[] as string[]}) {}
 
   enter(path: string, stat: BigIntStats, group: number, parent?: Directory) {
     const dir = new Directory(basename(path), parent, group, stat.dev, stat.ino, Number(stat.mtimeMs))
@@ -79,6 +83,7 @@ export class Inventory {
       dir.protected ||= !!this.agent || path.toLowerCase().split(sep).some(p => agents.has(p) || protectedNames.has(p))
     }
     if (dir.agent) this.agentRoots.push(dir)
+    if (['checkpoints','snapshot','snapshots'].includes(key)) this.checkpoints.push(dir)
     if (['sessions','archived_sessions','session-state','chatsessions','chateditingsessions','agentsessiondata','file-history','github.copilot-chat'].includes(key)) this.sessions.push(dir)
     if (parent && (['worktrees','.worktrees','workspaces'].includes(parent.name.toLowerCase()) ||
         parent.name.toLowerCase().endsWith('.worktrees'))) {
@@ -96,6 +101,10 @@ export class Inventory {
     dir.files++
     dir.newest = Math.max(dir.newest, Number(stat.mtimeMs))
     if (stat.nlink > 1n || /^(\.env($|\.)|session-store\.db|.*\.(pem|key|sqlite|db))$/i.test(name)) dir.containsProtected = true
+    if (/-(wal|shm|journal)$/i.test(name)) {
+      this.sidecarBytes += size
+      dir.containsProtected = true
+    }
     recordFile(this.allTypes, this.allLargest, name, size, dir)
     if (dir.group === 3) recordFile(this.types, this.largest, name, size, dir)
   }

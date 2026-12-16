@@ -54,24 +54,39 @@ function trusted(api) {
 }
 
 async function pickAgent(api) {
-  const home = os.homedir()
-  const code = process.platform === 'win32' ? process.env.APPDATA || path.join(home,'AppData','Roaming') :
-    process.platform === 'darwin' ? path.join(home,'Library','Application Support') : path.join(home,'.config')
-  const options = [
-    ['Codex', process.env.CODEX_HOME || path.join(home,'.codex')],
-    ['Claude Code', path.join(home,'.claude')],
-    ['VS Code', path.join(code,'Code','User','workspaceStorage')],
-    ['Copilot', process.env.COPILOT_HOME || path.join(home,'.copilot')],
-    ['Cursor', path.join(home,'.cursor')],
-    ['Gemini CLI', path.join(home,'.gemini')],
-    ['OpenCode', path.join(home,'.local','share','opencode')],
-    ['Conductor', path.join(home,'conductor','workspaces')],
-    ['Multica', path.join(home,'.multica')]
-  ].filter(([,folder])=>path.isAbsolute(folder)).map(([label,folder])=>({label,description:folder}))
+  const additionalRoots = api.workspace.getConfiguration?.('agentCustodian')?.get('additionalRoots')
+  const options = require('./discovery').agentOptions({home:os.homedir(),additionalRoots})
   const chosen = await api.window.showQuickPick(options, {
     title:'Scan Agent Storage', placeHolder:'Choose one local data folder to measure. Use Scan Folder for other locations.'
   })
   return chosen && {uri:api.Uri.file(chosen.description), agent:chosen.label}
+}
+
+function readSettings(api) {
+  const config = api.workspace.getConfiguration?.('agentCustodian')
+  const number = (key,fallback,min,max) => {
+    const n = config?.get(key)
+    return Number.isSafeInteger(n) && n >= min && n <= max ? n : fallback
+  }
+  const names = config?.get('excludeNames')
+  return {
+    depth:number('maxDepth',64,0,64),
+    minimum:number('minBytes',0,0,Number.MAX_SAFE_INTEGER),
+    staleDays:number('staleDays',14,1,36500),
+    exclusions:[...new Set(Array.isArray(names) ? names.filter(n=>typeof n==='string').map(n=>n.toLowerCase()) : [])].sort()
+  }
+}
+
+function distinctRoots(uris) {
+  const selected = []
+  for (const uri of [...uris].sort((a,b)=>a.fsPath.length-b.fsPath.length)) {
+    if (selected.some(parent=>{
+      const rel = path.relative(parent.fsPath,uri.fsPath)
+      return !rel || (!path.isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+path.sep))
+    })) continue
+    selected.push(uri)
+  }
+  return selected
 }
 
 async function refresh(api, signal, mode = 'folder', onInventory) {
@@ -80,15 +95,16 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
   const agent = mode === 'agent' ? await pickAgent(api) : undefined
   const picked = mode === 'agent' ? agent && [agent.uri] : await window.showOpenDialog({
     title: app + ' · Scan Folder', openLabel: 'Scan Folder',
-    canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
+    canSelectFiles: false, canSelectFolders: true, canSelectMany: true,
     availableFileSystems: ['file']
   })
-  if (!picked || signal.aborted) return
-  const uri = picked[0]
+  if (!picked?.length || signal.aborted) return
   const current = () => !signal.aborted && trusted(api)
-  if (!current() || uri.scheme !== 'file' || uri.authority || uri.query || uri.fragment) {
+  if (!current() || picked.some(uri=>uri.scheme !== 'file' || uri.authority || uri.query || uri.fragment)) {
     throw new Error('Invalid folder')
   }
+  const roots = distinctRoots(picked)
+  const options = readSettings(api)
   return window.withProgress({
     location: api.ProgressLocation.Notification, title: 'Measuring folder', cancellable: true
   }, async (progress, token) => {
@@ -102,21 +118,27 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
     try {
       if (!current() || token.isCancellationRequested) return
       progress.report({ message: 'Opening folder…' })
-      const inventory = onInventory && new Inventory(uri.fsPath,agent?.agent)
-      const values = await scan(uri.fsPath, async () => {
-        if (!current() || controller.signal.aborted) return false
-        stage = 'scanning'
-        return true
-      }, controller.signal, 30000, (count, seconds, rate, bytes) => {
-        entries = count
-        progress.report({ message: progressMessage(count, seconds, rate, bytes) })
-      }, inventory)
-      if (current() && !controller.signal.aborted) {
-        const result = folderRows(JSON.stringify(values) + '\n')
-        onInventory?.(inventory, values)
-        record(api, stage, 'complete', started, entries)
-        return result
+      const results = []
+      for (const uri of roots) {
+        const previous = entries
+        const prefix = roots.length>1 ? (results.length+1)+'/'+roots.length+' · ' : ''
+        const inventory = new Inventory(uri.fsPath,agent?.agent,options)
+        const values = await scan(uri.fsPath, async () => {
+          if (!current() || controller.signal.aborted) return false
+          stage = 'scanning'
+          return true
+        }, controller.signal, 30000, (count, seconds, rate, bytes) => {
+          entries = previous + count
+          progress.report({ message: prefix + progressMessage(count, seconds, rate, bytes) })
+        }, inventory)
+        if (!current() || controller.signal.aborted) return
+        const rows = folderRows(JSON.stringify(values) + '\n')
+        results.push({inventory,values,rows})
       }
+      const first = results[0]
+      onInventory?.(first.inventory,first.values,results)
+      record(api, stage, 'complete', started, entries)
+      return first.rows
     } catch (error) {
       if (!current() || controller.signal.aborted || error.message === 'cancelled') return
       const reasons = new Map([

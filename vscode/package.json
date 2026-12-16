@@ -3,7 +3,7 @@
   "displayName": "Agent Custodian",
   "icon": "icon.png",
   "description": "Explore storage, inspect agent folders and preview cleanup candidates locally.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },
@@ -14,7 +14,19 @@
     "virtualWorkspaces": { "supported": false }
   },
   "contributes": {
+    "configuration": {
+      "title": "Agent Custodian",
+      "properties": {
+        "agentCustodian.additionalRoots": {"type":"array","items":{"type":"string"},"default":[],"scope":"application","description":"Additional local agent storage paths offered by Scan Agent Storage."},
+        "agentCustodian.maxDepth": {"type":"integer","minimum":0,"maximum":64,"default":64,"scope":"application","description":"Maximum folder depth below each selected root."},
+        "agentCustodian.minBytes": {"type":"integer","minimum":0,"default":0,"scope":"application","description":"Exclude smaller files from measured totals."},
+        "agentCustodian.staleDays": {"type":"integer","minimum":1,"maximum":36500,"default":14,"scope":"application","description":"Minimum age in days for read-only cleanup review."},
+        "agentCustodian.excludeNames": {"type":"array","items":{"type":"string"},"default":[],"scope":"application","description":"Skip exact file and folder names, ignoring case."}
+      }
+    },
     "commands": [
+      { "command": "agentCustodian.switchFolder", "title": "Agent Custodian · Switch Measured Folder" },
+      { "command": "agentCustodian.exportSummary", "title": "Agent Custodian · Export Folder Summary" },
       { "command": "agentCustodian.dashboard", "title": "Agent Custodian · Open Dashboard", "icon": "$(graph)" },
       { "command": "agentCustodian.clearTrends", "title": "Agent Custodian · Clear Workspace Trends" },
       { "command": "agentCustodian.revealFolder", "title": "Agent Custodian · Reveal Folder", "icon": "$(folder-opened)" },

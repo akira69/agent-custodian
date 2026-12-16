@@ -41,7 +41,7 @@ async function fixture(t, files, mode='folder') {
     assert.ok(found,label)
     return found
   },undefined)
-  return {panel,root,index,get,called,warnings,api,reveal:commands['agentCustodian.revealFolder']}
+  return {panel,root,index,get,called,warnings,api,commands,reveal:commands['agentCustodian.revealFolder']}
 }
 
 test('categories roll up without overlap and Other has file types and largest files',async t=>{
@@ -154,4 +154,49 @@ test('workspace history survives reload, compares only matching scopes and exclu
   h.clear()
   assert.equal(data,undefined)
   assert.equal(h.record(index,totals).samples.length,1)
+})
+
+test('multi-root navigation, filters, metadata and private summary round trip',async t=>{
+  const {reportRows}=require('../report')
+  const {api,panel,root,get,commands}=await fixture(t,{
+    'a/small':3,'a/file':10,'a/IGNORE':30,'a/.git/config':12,'a/test.db-wal':11,
+    'a/checkpoints/x':7,'a/sub/deep/file':8,'b/file':41
+  })
+  api.workspace.getConfiguration=()=>({get:k=>({maxDepth:1,minBytes:5,excludeNames:['ignore'],staleDays:21})[k]})
+  api.window.showOpenDialog=()=>['a/sub','a','b','b'].map(name=>api.Uri.file(path.join(root,name)))
+  let scans
+  const rows=await refresh(api,new AbortController().signal,'folder',(_,__,results)=>{scans=results})
+  assert.equal(scans.length,2)
+  const {inventory,values}=scans[0]
+  assert.equal(inventory.repositories.length,1)
+  assert.equal(inventory.repositories[0],inventory.root)
+  assert.equal(inventory.checkpoints.length,1)
+  assert.equal(inventory.sidecarBytes,11)
+  assert.equal(inventory.root.bytes,28)
+  assert.equal(values[2],4)
+  panel.set(rows,inventory,values,scans)
+  assert.ok(get('Agents & Worktrees','Repository review','Selected folder','Cleanup blocked'))
+  assert.ok(get('Cleanup','Review threshold · 21 days unchanged'))
+  let json
+  api.workspace.openTextDocument=async doc=>doc
+  api.window.showTextDocument=async doc=>{json=doc.content}
+  await commands['agentCustodian.exportSummary']()
+  assert.ok(!json.includes(root))
+  assert.ok(reportRows(json).includes('Logical: 28 bytes'))
+  assert.throws(()=>reportRows(json.replace('"files": 3','"files": -1')))
+  api.window.showQuickPick=choices=>choices[1]
+  await commands['agentCustodian.switchFolder']()
+  assert.equal(get('Report').description,'41 B')
+  assert.equal(get('Storage Trends').description,'')
+})
+
+test('cancel before the second root completes leaves no batch for history',async t=>{
+  const {api,root}=await fixture(t,{'a/one':1,'b/two':1})
+  api.window.showOpenDialog=()=>['a','b'].map(name=>api.Uri.file(path.join(root,name)))
+  const controller=new AbortController()
+  api.window.withProgress=(_,run)=>run({report({message}){if(message.startsWith('2/2')) controller.abort()}},
+    {onCancellationRequested:()=>({dispose(){}})})
+  let recorded=false
+  assert.equal(await refresh(api,controller.signal,'folder',()=>{recorded=true}),undefined)
+  assert.equal(recorded,false)
 })

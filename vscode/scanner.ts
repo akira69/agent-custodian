@@ -96,6 +96,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     check()
   }
 
+  const excluded = new Set(inventory?.options.exclusions)
   async function visit(path: string, before: BigIntStats, depth: number, group: number, parent?: Directory) {
     const detail = inventory?.enter(path, before, group, parent)
     const skippedBefore = skipped
@@ -110,7 +111,8 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         if (!item) break
         const key = item.name.toLowerCase()
         if (detail && key === '.keep') detail.keep = true
-        if (key === '.git' || item.isSymbolicLink() || !validName(item.name)) {
+        if (detail && key === '.git') inventory!.repositories.push(detail)
+        if (excluded.has(key) || key === '.git' || item.isSymbolicLink() || !validName(item.name)) {
           skipped++
         } else {
           const child = join(path, item.name)
@@ -121,11 +123,16 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
           } else if (stat.isFile()) {
             const size = Number(stat.size)
             if (size < 0 || !Number.isSafeInteger(bytes + size)) throw new Error('overflow')
+            if (size < (inventory?.options.minimum ?? 0)) {
+              skipped++
+              if (count() === 1) report()
+              continue
+            }
             bytes += size
             totals[group] += size
             files++
             if (detail) inventory!.file(detail, item.name, size, stat)
-          } else if (stat.isDirectory() && depth < 64) {
+          } else if (stat.isDirectory() && depth < (inventory?.options.depth ?? 64)) {
             const index = groups.findIndex(names => names.has(key))
             folders++
             if (count() === 1) report()
@@ -149,6 +156,11 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   async function run() {
     timer = setTimeout(idle, timeout)
     const original = await chain()
+    if (process.platform === 'linux' && folder === '/var/tmp/vibe-kanban/worktrees') {
+      const uid = process.getuid?.()
+      if (uid === undefined || original.slice(-2).some(stat =>
+        stat.uid !== BigInt(uid) || (stat.mode & 0o022n) !== 0n)) throw new Error('Unsupported folder')
+    }
     check()
     if (!await canStart()) throw new Error('cancelled')
     check()

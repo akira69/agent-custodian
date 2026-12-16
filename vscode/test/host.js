@@ -32,7 +32,7 @@ function host(connect) {
     TreeItem: class { constructor(label) { this.label = label } },
     commands: {
       registerCommand(id, fn) {
-        if (['agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.scanAgent','agentCustodian.revealFolder'].includes(id)) return disposable
+        if (['agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.scanAgent','agentCustodian.revealFolder'].includes(id)) return disposable
         if (id === 'agentCustodian.refreshFolder') { refresh = fn; return disposable }
         assert.equal(id, 'agentCustodian.showReport')
         command = fn
@@ -58,7 +58,7 @@ function host(connect) {
     }
   }
   connect(api, { subscriptions, extensionUri: 'file:///extension' })
-  assert.equal(subscriptions.length, refresh ? 13 : 9)
+  assert.equal(subscriptions.length, refresh ? 15 : 11)
   assert.ok(subscriptions.every(item => typeof item.dispose === 'function'))
   let labels = []
   provider.onDidChangeTreeData(() => {

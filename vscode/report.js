@@ -68,6 +68,22 @@ function reportRows(text) {
   } catch {
     throw invalid
   }
+  if (r?.scope === 'folder-summary-v1') {
+    const keys = ['files','folders','skipped','dependencies','build','caches','other','depth','minimum','excluded_names']
+    const tokens = text.replace(/"(?:[^"\\]|\\.)*"/g,'')
+    if (/[.eE+\-]/.test(tokens) || tokens.split(':').length!==keys.length+3 ||
+        Object.keys(r).length !== keys.length+2 || !keys.every(k=>count(r[k])) ||
+        r.depth>64 || typeof r.at!=='string' || !Number.isFinite(Date.parse(r.at)) ||
+        new Date(r.at).toISOString()!==r.at) throw invalid
+    const bytes = r.dependencies+r.build+r.caches+r.other
+    if (!count(bytes)) throw invalid
+    return ['Saved folder summary · advisory only','Reported at: '+r.at,
+      'Logical: '+bytes+' bytes',r.files+' files · '+r.folders+' folders · '+r.skipped+' skipped',
+      'Dependencies: '+r.dependencies+' bytes','Build output: '+r.build+' bytes',
+      'Caches: '+r.caches+' bytes','Other: '+r.other+' bytes',
+      'Depth '+r.depth+' · minimum '+r.minimum+' bytes · '+r.excluded_names+' exclusions',
+      'Protection and recovery unknown · no cleanup authorization']
+  }
   if (!validReport(r, text)) throw invalid
 
   return [

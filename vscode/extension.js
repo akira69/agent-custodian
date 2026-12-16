@@ -49,14 +49,15 @@ function register(api, context, refresh) {
       const request = new AbortController()
       pending = request
       try {
-        let inventory, values
-        const result = await refresh(api, request.signal, mode, (index, totals) => {
+        let inventory, values, scans
+        const result = await refresh(api, request.signal, mode, (index, totals, results) => {
+          scans = results
           inventory = index
           values = totals
         })
         if (pending !== request || !result || !workspace.isTrusted || api.env.remoteName ||
             api.env.uiKind !== api.UIKind.Desktop) return
-        panel.set(result, inventory, values)
+        panel.set(result, inventory, values, scans)
         changes.fire(undefined)
         return commands.executeCommand('agentCustodian.report.focus')
       } catch {

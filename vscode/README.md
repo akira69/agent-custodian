@@ -1,6 +1,6 @@
-# Agent Custodian 0.6.0 preview
+# Agent Custodian 0.7.0 preview
 
-Install **agent-custodian-0.6.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
+Install **agent-custodian-0.7.0.vsix** from **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. This single package runs the compiled TypeScript scanner inside VS Code on Windows, macOS and Linux. No bundled executables, external processes, native add-ons or runtime downloads are needed.
 
 ## Explorer → Agent Custodian
 
@@ -9,7 +9,7 @@ Choose **Scan Folder** for a local project, or **Scan Agent Storage** to pick a 
 - **Report** shows measured totals and expandable categories. Open **Other** to browse its folder sizes, file types and 20 largest files. File types are inferred from extensions. The largest-file list also appears in the other totals, so do not add these numbers together.
 - **Report → Largest Folders** ranks folders by total logical size within their parent. Expand a folder to drill down, with 50 entries per page. Use the folder action to reveal it in VS Code or the system file manager. A file row reveals its containing folder.
 - **Agents & Worktrees** shows known folder conventions, possible worktrees and session storage inside your selection. Names are hints. The extension does not verify ownership, Git registrations, merge state or active sessions.
-- **Cleanup** groups dependency, build and cache folders unchanged for at least 14 days. It excludes recent, incomplete and marked trees, detected agent and session locations and certain sensitive or hard-linked files. Expand exclusions to see the reason. The size is the logical total to review. It is neither guaranteed savings nor a deletion recommendation. Git tracking, process usage, holds and recovery have not been checked. No operation is applied.
+- **Cleanup** groups dependency, build and cache folders unchanged for at least the configured age (14 days by default). It excludes recent, incomplete and marked trees, detected agent and session locations and certain sensitive or hard-linked files. Expand exclusions to see the reason. The size is the logical total to review. It is neither guaranteed savings nor a deletion recommendation. Git tracking, process usage, holds and recovery have not been checked. No operation is applied.
 
 - **Report → Overview** opens the editor dashboard. Use Name and Size to sort. Report also ranks the largest 20 files and file types across all categories.
 - **Recovery & History** and **Runs & Inventory** show current limitations, scan diagnostics and access to a saved report. No recovery state or live Multica task data is inferred.
@@ -30,3 +30,13 @@ There is no total time or entry limit. The scanner stops after 30 seconds withou
 ## Scan diagnostics
 
 Choose **Show Diagnostics** to review the local report or **Copy Diagnostics** to copy it. Both actions are also available under Agent Custodian in the Command Palette. The last completed or failed measurement is available until another result or window reload. The report includes versions, platform, timing, scan stage, counts and available error codes. It excludes names, paths, file contents and raw error text. Review it before sharing. Nothing is emailed automatically.
+
+## Multiple folders and scan settings
+
+Select one or more local project folders in Scan Folder. Duplicate and nested selections are collapsed so the parent is measured once. Review each remaining folder separately under Report → Switch folder. A failed or cancelled batch contributes no trend points. Each location has its own history. Changes to depth, minimum bytes or excluded names start a separate comparison series.
+
+Under User Settings search for Agent Custodian. Set maximum depth (0 to 64), minimum file size in bytes, exact excluded names (case insensitive), review age in days or additional agent locations. Excluded entries count as skipped. The agent picker also includes VS Code Insiders, chat locations and Vibe Kanban on Linux. Locations are suggestions and are never scanned without selection.
+
+Agents & Worktrees → Repository review lists directories with a .git marker and possible worktrees. It never follows a gitfile or inspects Git internals. Unknown registration, ownership, activity, change, merge and lock status block cleanup. Checkpoint folders and possible database sidecars are metadata hints.
+
+Report → Export summary opens an unsaved JSON editor with aggregate counts and filter parameters. Use Save As to keep the report privately. Show Report reads this summary in the active editor. The folder-summary-v1 format is specific to VS Code and carries no recovery state or cleanup authorization.

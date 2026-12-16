@@ -20,7 +20,10 @@ function history(state) {
   }
   function record(index,values) {
     const {dev,ino,bytes} = index.root
-    const id = createHash('sha256').update([index.folder,dev,ino,index.agent].join('\0')).digest('hex')
+    const hash = createHash('sha256').update([index.folder,dev,ino,index.agent].join('\0'))
+    const {depth,minimum,exclusions} = index.options
+    if (depth!==64 || minimum || exclusions.length) hash.update(JSON.stringify([depth,minimum,exclusions]))
+    const id = hash.digest('hex')
     const agents = {}
     for (const dir of index.agentRoots) {
       let parent = dir.parent
