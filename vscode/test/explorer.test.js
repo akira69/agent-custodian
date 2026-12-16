@@ -259,3 +259,19 @@ test('local artifacts and worktrees are dated review groups distinct from genera
   assert.match(html,/Other by last modification/)
   assert.match(html,/Superpowers plans/)
 })
+
+test('document check is opt-in and cancelled evidence cannot replace a scan',async t=>{
+  const {index,commands,api,panel,get}=await fixture(t,{'docs/superpowers/plans/feature.md':8,'.worktrees/feature/a':2})
+  const check=commands['agentCustodian.checkSuperpowers']
+  assert.equal(index.evidence,undefined)
+  api.window.showInformationMessage=()=>undefined
+  await check()
+  assert.equal(index.evidence,undefined)
+  api.window.showInformationMessage=()=> 'Check Documents'
+  await check()
+  assert.equal(index.evidence.readCount,1)
+  assert.match(get('Agents & Worktrees','Possible worktrees',path.join('.worktrees','feature')).description,/name only/)
+  api.window.showInformationMessage=()=>{panel.set([]);return 'Check Documents'}
+  await check()
+  assert.deepEqual(panel.children(),[])
+})

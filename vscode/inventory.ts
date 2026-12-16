@@ -120,6 +120,8 @@ function classify(dir:Directory,name:string,family:string) {
 
 export class Inventory {
   readonly measuredAt = Date.now()
+  documents: {dir:Directory,name:string,stat:BigIntStats}[] = []
+  omittedDocuments = 0
   kinds = new Map<string,Bucket>()
   ages = new Map<string,Bucket>()
   olderGenerated = new Bucket()
@@ -185,6 +187,11 @@ export class Inventory {
   }
 
   file(dir: Directory, name: string, size: number, stat: BigIntStats) {
+    if ((dir.purpose==='Superpowers plans' || dir.purpose==='Superpowers specs') && /\.md$/i.test(name)) {
+      if (this.documents.length<128 && stat.nlink===1n && size<=256*1024 && stat.ino)
+        this.documents.push({dir,name,stat})
+      else this.omittedDocuments++
+    }
     dir.direct += size
     dir.files++
     dir.newest = Math.max(dir.newest, Number(stat.mtimeMs))

@@ -28,6 +28,16 @@ Find what takes up space in local projects and agent folders. Compare scans, pre
 - **Report → Local artifact folders** and **Agents & Worktrees → Possible worktrees** list matching locations oldest first. Each shows the newest observed change, including folder metadata. Skipped entries can hide newer activity.
 - **Report → Overview** shows age bands and purpose estimates side by side with the measured categories. Superpowers plans and specs use the conventional Markdown paths under docs/superpowers. Directory names and extensions are clues. A date cannot establish last use or prove a file can be regenerated.
 
+## Check work against Superpowers documents
+
+1. Use **Scan Folder** on a project root that contains both the work folders and `docs/superpowers/plans` or `docs/superpowers/specs`.
+2. Choose **Agents & Worktrees → Check Superpowers plans and specs**. Confirm to read local Markdown. Normal scans still use metadata only.
+3. Expand **Possible worktrees** or **Report → Local artifact folders**. Expand a folder to see matching document names, open and checked steps, and the reason for the match. Select a document name to reveal its folder.
+
+A project-relative path in a spec or a plan with open tasks is a reason to keep the folder. A similar feature name is a weaker clue. Counts cover the whole plan. Checked steps do not prove that a branch was merged or that files can be recreated. If no document matches, the folder remains unknown. Recheck after editing plans and rescan after changes to folders.
+
+The check reads at most 128 Markdown files of up to 256 KiB each and 4 MiB overall. Changed, linked, unreadable or oversized documents can leave gaps. It never executes instructions or follows links from the documents. Results stay in memory with the scan, outside diagnostics, exports and trend history. They never authorize cleanup.
+
 ## Windows Recycle Bin
 
 1. Scan a local folder within your own Windows profile on the system drive. Choose **Cleanup → Select items for preview**. Pick up to ten older dependency, build or cache folders you know how to recreate.

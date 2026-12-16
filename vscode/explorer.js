@@ -92,13 +92,21 @@ function reportTree(index, values, snapshot, samples=[]) {
       tooltip:value.toLocaleString()+' logical bytes'+(i===3 ? '\nFiles outside recognized dependencies, build output and caches. Includes personal and project data. Expand to inspect types and largest files.' : ''),
       children: !value ? undefined : i===3 ? otherRows : ()=>folders(index.categories[i],false,true)}
   }
-  function dated(list) {
+  function dated(list,artifacts=false) {
     return page([...list].sort((a,b)=>a.newest-b.newest || bySize(a,b)),d=>{
       const age=Math.floor(((index.scannedAt??Date.now())-d.newest)/86400000)
       const last=Number.isFinite(age) && age>=0 ? age+'d ago' : 'Date unknown'
       const row=entry(d,localName(d)||d.name)
-      return {...row,description:size(d.bytes)+' · '+last+(d.skipped?' · partial':''),
-        tooltip:row.tooltip+'\nLatest observed modification: '+new Date(d.newest).toLocaleString()+'\nCheck for unique work and uncommitted changes. Age does not establish disuse.'}
+      const evidence=index.evidence && require('./evidence').describe(index.evidence,d)
+      const description=size(d.bytes)+' · '+last+(d.skipped?' · partial':'')
+      return {...row,description:evidence ? evidence.label+' · '+description : description,
+        tooltip:row.tooltip+'\nLatest observed modification: '+new Date(d.newest).toLocaleString()+
+          '\n'+(evidence?.label || 'Check for unique work and uncommitted changes. Age does not establish disuse.'),
+        children:evidence ? ()=>[
+          ...evidence.rows,
+          ...(artifacts ? dated(d.children,false) : row.children?.()||[]),
+          ...(artifacts && d.direct ? [{label:'Files directly here',description:size(d.direct),dir:d}] : [])
+        ] : row.children}
     })
   }
   const report = section('Report','custodian',size(root.bytes),()=>[
@@ -107,7 +115,7 @@ function reportTree(index, values, snapshot, samples=[]) {
     {...entry(root), description:'Measured folder', children:undefined},
     {label:values[0].toLocaleString()+' files',description:values[1].toLocaleString()+' subfolders'},
     section('Storage by category','pie-chart','',()=>labels.map((_,i)=>category(i))),
-    ...(index.artifacts?.length ? [section('Local artifact folders','archive',String(index.artifacts.length),()=>dated(index.artifacts))] : []),
+    ...(index.artifacts?.length ? [section('Local artifact folders','archive',String(index.artifacts.length),()=>dated(index.artifacts,true))] : []),
     largest,
     ...fileRows(index.allTypes,index.allLargest),
     {label:values[2].toLocaleString()+' skipped',description:'Links, .git and exclusions',tooltip:snapshot}
@@ -115,6 +123,8 @@ function reportTree(index, values, snapshot, samples=[]) {
   report.expanded = true
   const largest = section('Largest Folders','list-ordered','',()=>root.children.length || root.direct ? contents(root) : [note('Empty folder')])
   const agents = section('Agents & Worktrees','hubot','',()=>[
+    action('Check Superpowers plans and specs…','book','agentCustodian.checkSuperpowers'),
+    ...(index.evidence ? [note(index.evidence.readCount+' documents checked · '+index.evidence.skipped+' skipped · review only')] : []),
     action('Scan Agent Storage…','search','agentCustodian.scanAgent'),
     section('Repository review','repo','',()=>require('./dist/repositories').repositoryRows(index)),
     ...(index.agentRoots.length ? page([...index.agentRoots].sort(bySize),d=>({
@@ -195,6 +205,30 @@ function createPanel(api,context,notify=()=>{}) {
   const trends = history(context.workspaceState)
   let view, totals, snapshot, samples, scans = []
   let selection, recycling=false
+  let checking=false
+  async function checkSuperpowers() {
+    if (!live() || checking) return
+    if (!index || index.agent || !index.documents?.length)
+      return api.window.showInformationMessage('Scan the project root with Scan Folder. Include docs/superpowers/plans or specs and the worktrees or local artifacts to compare. Only small local Markdown files qualify.')
+    const original=index, batch=scans
+    const current=()=>live() && index===original && scans===batch
+    checking=true
+    try {
+      const answer=await api.window.showInformationMessage('Read Superpowers plans and specs for this scan?',
+        {modal:true,detail:'Read up to '+index.documents.length+' Markdown files under docs/superpowers locally. Check paths and task boxes. No instructions will run. Results are advisory and stay in this scan.'},'Check Documents')
+      if (answer!=='Check Documents' || !current()) return
+      const result=await api.window.withProgress({location:api.ProgressLocation.Notification,
+        title:'Checking Superpowers documents',cancellable:true},(progress,token)=>
+          require('./evidence').analyze(original,()=>current() && !token.isCancellationRequested,
+            count=>progress.report({message:count+' checked'})))
+      if (!result || !current()) return
+      original.evidence=result
+      roots=sections()
+      targets.clear()
+      active=new WeakSet()
+      notify()
+    } finally { checking=false }
+  }
   async function recycleSelected() {
     if (process.platform!=='win32' || recycling || !live()) return
     if (selection?.count>10) return api.window.showWarningMessage('Choose up to ten folders for one Recycle Bin review.')
@@ -275,6 +309,7 @@ function createPanel(api,context,notify=()=>{}) {
     try { await saved } catch { void api.window.showWarningMessage('Could not clear saved trends.') }
   }
   context.subscriptions.push(
+    api.commands.registerCommand('agentCustodian.checkSuperpowers',checkSuperpowers),
     api.commands.registerCommand('agentCustodian.recycleSelected',recycleSelected),
     api.commands.registerCommand('agentCustodian.previewPlan', selectItems),
     api.commands.registerCommand('agentCustodian.switchFolder',switchFolder),
