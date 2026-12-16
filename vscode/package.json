@@ -1,8 +1,8 @@
 {
   "name": "agent-custodian",
   "displayName": "Agent Custodian",
-  "description": "View an advisory Agent Custodian JSON report from the active editor.",
-  "version": "0.2.0",
+  "description": "Scan a local Windows folder offline or view a saved Agent Custodian report.",
+  "version": "0.3.0",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },
@@ -14,7 +14,16 @@
   },
   "contributes": {
     "commands": [
+      { "command": "agentCustodian.refreshFolder", "title": "Agent Custodian · Scan Folder", "icon": "$(refresh)" },
       { "command": "agentCustodian.showReport", "title": "Agent Custodian · Show Report" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "agentCustodian.refreshFolder", "when": "view == agentCustodian.report", "group": "navigation" }
+      ]
+    },
+    "viewsWelcome": [
+      { "view": "agentCustodian.report", "contents": "Measure a local folder without changing files.\n[Scan Folder](command:agentCustodian.refreshFolder)" }
     ],
     "views": {
       "explorer": [

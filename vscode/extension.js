@@ -42,8 +42,6 @@ function register(api, context, refresh) {
     return commands.executeCommand('agentCustodian.report.focus')
   }
 
-  // Only the offline harness supplies refresh. Activation remains viewer-only
-  // until the packaged native host and its filesystem are qualified.
   if (refresh) {
     context.subscriptions.push(
       commands.registerCommand('agentCustodian.refreshFolder', async () => {
@@ -60,7 +58,7 @@ function register(api, context, refresh) {
         } catch {
           if (pending === request) {
             clear()
-            return window.showWarningMessage('Folder measurement cancelled or unavailable.')
+            return window.showWarningMessage('Scan stopped. Choose a stable, accessible folder on a local fixed drive (up to 250,000 entries).')
           }
         }
       }),
@@ -86,7 +84,7 @@ function register(api, context, refresh) {
 }
 
 function activate(context) {
-  register(require('vscode'), context)
+  register(require('vscode'), context, require('./windows').refresh)
 }
 
 module.exports = { activate, register }

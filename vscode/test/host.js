@@ -3,7 +3,7 @@ const sample = require('./sample.json')
 
 function host(connect) {
   let reads = 0
-  let command, provider, close, edit, switchEditor
+  let refresh, command, provider, close, edit, switchEditor
   const warnings = []
   const subscriptions = []
   const focus = []
@@ -29,6 +29,7 @@ function host(connect) {
     TreeItem: class { constructor(label) { this.label = label } },
     commands: {
       registerCommand(id, fn) {
+        if (id === 'agentCustodian.refreshFolder') { refresh = fn; return disposable }
         assert.equal(id, 'agentCustodian.showReport')
         command = fn
         return disposable
@@ -37,6 +38,7 @@ function host(connect) {
     },
     workspace: {
       isTrusted: true,
+      onDidChangeWorkspaceFolders() { return disposable },
       onDidCloseTextDocument(fn) { close = fn; return disposable },
       onDidChangeTextDocument(fn) { edit = fn; return disposable }
     },
@@ -52,7 +54,7 @@ function host(connect) {
     }
   }
   connect(api, { subscriptions })
-  assert.equal(subscriptions.length, 6)
+  assert.equal(subscriptions.length, refresh ? 9 : 6)
   assert.ok(subscriptions.every(item => typeof item.dispose === 'function'))
   let labels = []
   provider.onDidChangeTreeData(() => {
@@ -63,7 +65,7 @@ function host(connect) {
       return item.label
     })
   })
-  return { api, doc, command, close, edit, switchEditor, warnings, focus,
+  return { api, doc, command, refresh, close, edit, switchEditor, warnings, focus,
     reads: () => reads, labels: () => labels }
 }
 

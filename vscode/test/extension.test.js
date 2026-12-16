@@ -73,12 +73,12 @@ for (const [name, restrict] of Object.entries({
   })
 }
 
-test('desktop entry activates using only the viewer and VS Code API', async () => {
+test('desktop entry activates without starting a scan', async () => {
   const { readFileSync } = require('node:fs')
   const { runInNewContext } = require('node:vm')
   const manifest = require('../package.json')
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false)
-  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.showReport'])
+  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.refreshFolder', 'agentCustodian.showReport'])
   assert.equal(manifest.contributes.configuration, undefined)
   assert.equal(manifest.dependencies, undefined)
   assert.equal(manifest.contributes.views.explorer[0].id, 'agentCustodian.report')
@@ -98,10 +98,10 @@ test('desktop entry activates using only the viewer and VS Code API', async () =
   }
   const h = host((api, context) => {
     const report = load('../report', {})
-    load('../' + manifest.main, { './report': report, vscode: api }).activate(context)
+    load('../' + manifest.main, { './report': report, vscode: api, './windows': {} }).activate(context)
   })
   await h.command()
-  assert.deepEqual(imports, ['./report', 'vscode'])
+  assert.deepEqual(imports, ['./report', 'vscode', './windows'])
   assert.deepEqual(h.focus, ['agentCustodian.report.focus'])
   assert.ok(h.labels().includes('Expired candidates: 3'))
 })
