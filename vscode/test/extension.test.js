@@ -144,3 +144,28 @@ test('receipt viewer checks the active local document and never grants archive a
   await view()
   assert.equal(h.reads(),1)
 })
+
+test('agent scan survives absent, invalid, oversized and cancelled JSON imports',async()=>{
+  const {Inventory}=require('../dist/inventory')
+  const path=require('node:path')
+  const h=host((api,ctx)=>register(api,ctx,async(api,signal,mode,record)=>{
+    const index=new Inventory(path.resolve('example'),'Codex')
+    index.enter(index.folder,{dev:1n,ino:2n,mtimeMs:0n},3)
+    record(index,[0,0,0,0,0,0,0])
+    return ['Snapshot']
+  }))
+  await h.commands['agentCustodian.scanAgent']()
+  const roots=h.provider.getChildren()
+  assert.equal(roots.length,6)
+  h.api.window.activeTextEditor=undefined
+  await h.command()
+  h.api.window.activeTextEditor={document:h.doc}
+  for(const text of ['bad','x'.repeat(65537),JSON.stringify(sample)]){
+    h.doc.text=text
+    await h.command()
+    assert.equal(h.provider.getChildren()[0],roots[0])
+  }
+  h.api.window.showWarningMessage=()=> 'Replace Scan'
+  await h.command()
+  assert.ok(h.labels().includes('Logical: 1024 bytes'))
+})

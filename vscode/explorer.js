@@ -92,7 +92,7 @@ function reportTree(index, values, snapshot, samples=[]) {
       children: !value ? undefined : i===3 ? otherRows : ()=>folders(index.categories[i],false,true)}
   }
   const report = section('Report','custodian',size(root.bytes),()=>[
-    action('Export summary…','export','agentCustodian.exportSummary'),
+    action('Export summary as JSON…','export','agentCustodian.exportSummary'),
     action('Overview','graph','agentCustodian.dashboard'),
     {...entry(root), description:'Measured folder', children:undefined},
     {label:values[0].toLocaleString()+' files',description:values[1].toLocaleString()+' subfolders'},
@@ -166,7 +166,7 @@ function reportTree(index, values, snapshot, samples=[]) {
     action('Show scan diagnostics','output','agentCustodian.showDiagnostics')
   ])
   const runs = section('Runs & Inventory','archive','',()=>[
-    action('Show JSON report from active editor','file','agentCustodian.showReport'),
+    action('Import saved JSON report from active editor…','file','agentCustodian.showReport'),
     section('Generated runs','archive','',()=>require('./runs').runRows(index)),
     action('Review archive receipt…','file','agentCustodian.importReceipt'),
     action('Review offline inventory…','list-tree','agentCustodian.importInventory'),
@@ -373,7 +373,7 @@ function createPanel(api,context,notify=()=>{}) {
       ...rows, verifyAction()
     ]}]
   }
-  return {set,item,children,importRows,verification}
+  return {set,item,children,importRows,verification,hasScan:()=>!!index}
 }
 
 module.exports = {createPanel, reportTree, review}

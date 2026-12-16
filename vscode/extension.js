@@ -52,22 +52,35 @@ function register(api, context, refresh) {
     return commands.executeCommand('agentCustodian.report.focus')
   }
 
-  function showReport() {
-    clear()
+  async function showReport() {
+    // Invalidate stale imports, but keep a local scan until replacement is accepted.
+    if (source || !workspace.isTrusted || api.env.remoteName || api.env.uiKind !== api.UIKind.Desktop) clear()
+    const generation = ++importGeneration
     const doc = window.activeTextEditor?.document
     if (!workspace.isTrusted || api.env.remoteName || api.env.uiKind !== api.UIKind.Desktop ||
         !doc || doc.isClosed || doc.uri.scheme !== 'file' || doc.uri.authority) {
       return window.showWarningMessage('Open a report file in a trusted local desktop window.')
     }
 
+    const version = doc.version
+    let rows
     try {
       // offsetAt clamps the position just past the last line to the document end.
       const length = doc.offsetAt(new api.Position(doc.lineCount, 0))
       if (length > MAX_BYTES) return window.showWarningMessage('Report exceeds 64 KiB.')
-      panel.set(reportRows(doc.getText()))
+      rows = reportRows(doc.getText())
     } catch {
       return window.showWarningMessage('Expected an Agent Custodian JSON report of at most 64 KiB.')
     }
+    if (panel.hasScan()) {
+      const choice = await window.showWarningMessage('Replace the current scan with the report from the active file?',
+        {modal:true, detail:'This discards the current folder breakdown and selections.'}, 'Replace Scan')
+      if (choice !== 'Replace Scan' || generation !== importGeneration || doc.isClosed ||
+          doc.version !== version || window.activeTextEditor?.document !== doc ||
+          !workspace.isTrusted || api.env.remoteName || api.env.uiKind !== api.UIKind.Desktop) return
+    }
+    clear()
+    panel.set(rows)
     source = new WeakSet([doc])
     changes.fire(undefined)
     return commands.executeCommand('agentCustodian.report.focus')
