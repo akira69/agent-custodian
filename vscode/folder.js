@@ -1,5 +1,6 @@
 'use strict'
 
+const app = 'Agent Custodian ' + require('./package.json').version
 const { scan } = require('./dist/scanner')
 
 function folderRows(text) {
@@ -38,7 +39,7 @@ async function refresh(api, signal) {
   const { window } = api
   if (!trusted(api)) throw new Error('Local desktop required')
   const picked = await window.showOpenDialog({
-    title: 'Agent Custodian · Scan Folder', openLabel: 'Select folder',
+    title: app + ' · Scan Folder', openLabel: 'Select folder',
     canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
     availableFileSystems: ['file']
   })
@@ -49,7 +50,7 @@ async function refresh(api, signal) {
     throw new Error('Invalid folder')
   }
   return window.withProgress({
-    location: api.ProgressLocation.Notification, title: 'Measuring folder', cancellable: true
+    location: api.ProgressLocation.Notification, title: app + ' · Measuring folder', cancellable: true
   }, async (progress, token) => {
     const controller = new AbortController()
     const cancel = () => controller.abort()
@@ -60,7 +61,7 @@ async function refresh(api, signal) {
       const result = await measure(uri.fsPath, async () => {
         if (!current() || controller.signal.aborted) return false
         const choice = await window.showInformationMessage(
-          'Scan this folder and its subfolders? Only file metadata will be measured.', { modal: true, detail: uri.fsPath }, 'Scan')
+          app + ' · Scan this folder and its subfolders? Only file metadata will be measured.', { modal: true, detail: uri.fsPath }, 'Scan')
         return choice === 'Scan' && current()
       }, controller.signal, 30000, count => progress.report({ message: count.toLocaleString() + ' entries checked' }))
       if (current() && !controller.signal.aborted) return result
@@ -75,7 +76,7 @@ async function refresh(api, signal) {
         ['deadline', 'Scan reached the five-minute limit. Try a smaller subfolder.'],
         ['measurement', 'A directory changed or could not be measured. Pause writes or try a smaller subfolder.']
       ])
-      await window.showWarningMessage(reasons.get(error.message) || 'Could not measure this local folder.')
+      await window.showWarningMessage(app + ' · ' + (reasons.get(error.message) || 'Could not measure this local folder.'))
     } finally {
       listener.dispose()
       signal.removeEventListener('abort', cancel)

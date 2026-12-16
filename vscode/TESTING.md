@@ -1,4 +1,4 @@
-# Building and checking 0.4.0
+# Building and checking 0.4.1
 
 Use Node 20+, npm, Python 3 and a target C compiler on the build machine. The VSIX contains compiled JavaScript and a single native directory helper. Users need only the matching desktop VS Code.
 

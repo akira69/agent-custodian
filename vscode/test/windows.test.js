@@ -28,6 +28,7 @@ test('scan clears the saved report and ignores command arguments', async () => {
   let calls = 0
   h.api.window.showOpenDialog = async options => {
     calls++
+    assert.ok(options.title.includes(require('../package.json').version))
     assert.equal(options.canSelectFolders, true)
     assert.equal(options.canSelectFiles, false)
     return undefined

@@ -1,5 +1,6 @@
-# Agent Custodian 0.4.0 preview
+# Agent Custodian 0.4.1 preview
 
+Upgrading from a previous preview? Install this VSIX in the same VS Code profile, then run **Developer: Reload Window**. The scan confirmation shows **Agent Custodian 0.4.1**. The old 250,000-entry warning came from 0.3.0.
 Download the VSIX matching your desktop and install it from **Extensions → … → Install from VSIX** in VS Code 1.85 or later. The TypeScript scanner runs in VS Code. A small bundled native helper lists directory metadata. No Python, external Node installation, Git, repository, report file or network connection is required.
 
 1. In a trusted local window run **Agent Custodian · Scan Folder** from the Command Palette.

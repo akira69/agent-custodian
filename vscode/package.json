@@ -3,7 +3,7 @@
   "displayName": "Agent Custodian",
   "icon": "icon.png",
   "description": "Scan a local folder offline or view a saved Agent Custodian report.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },
