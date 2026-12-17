@@ -253,3 +253,69 @@ test('conflicting task observations stop worktree and artifact checks before con
   assert.ok(fs.existsSync(h.tree))
   assert.deepEqual(h.trash,[])
 })
+
+for (const [reference,suffix] of [
+  ['local_artifacts/worker.log',' · plan reference'],
+  ['local_artifacts/',' · plan references parent folder'],
+  ['local_artifacts/trace.log',' · plan mentions another path in this folder'],
+  ['unrelated/file.log','']
+]) test('artifact review detail for '+reference,async t=>{
+  const h=await project(t,false)
+  const file=path.join(h.artifacts,'worker.log')
+  h.write(file,'generated')
+  const old=new Date(Date.now()-40*86400000)
+  fs.utimesSync(file,old,old)
+  // Leave the direct reference without a checklist to exercise the non-finished label.
+  const sibling=reference==='local_artifacts/trace.log'
+  h.write(path.join(h.root,'docs','superpowers','plans','review.md'),(sibling?'- [x] ':'')+reference)
+  const index=await h.measure()
+  index.evidence=await require('../evidence').analyze(index,()=>true,()=>{})
+  h.pick=['worker.log']
+  await cleanup(h.api,index,false,()=>true,()=>{},()=>false,sibling?'leftovers':undefined)
+  assert.ok(h.messages.some(m=>m?.endsWith('worker.log — Keep · Git-ignored local output · confirm it can be regenerated'+
+    suffix+' · review only outside local Windows profile')),h.messages.join(' '))
+  assert.equal(h.modal,undefined)
+  assert.deepEqual(h.trash,[])
+})
+
+test('indirect open plan and ambiguous links still block artifact review',async t=>{
+  const h=await project(t,false)
+  h.write(path.join(h.artifacts,'worker.log'),'generated')
+  h.write(path.join(h.root,'docs','superpowers','plans','open.md'),'- [ ] local_artifacts/trace.log')
+  const index=await h.measure()
+  index.evidence=await require('../evidence').analyze(index,()=>true,()=>{})
+  const repo=await repository(h.root)
+  const item=index.artifactFiles.find(f=>f.name==='worker.log')
+  const review=()=>inspect(h.api,index,repo,item,null,false,new AbortController().signal)
+  await assert.rejects(review(),/unfinished plan/)
+  index.evidence.ambiguous=true
+  await assert.rejects(review(),/Ambiguous document path/)
+})
+
+for (const count of [1,2]) test('finished plan confirmation shows status once per path, count '+count,async t=>{
+  const h=await project(t,false)
+  h.confirm=false
+  h.write(path.join(h.artifacts,'worker.log'),'generated output')
+  h.write(path.join(h.root,'docs','superpowers','plans','complete.md'),
+    '- [x] local_artifacts/trace.log\n- [x] local_artifacts/worker.log')
+  const index=await h.measure()
+  index.evidence=await require('../evidence').analyze(index,()=>true,()=>{})
+  const sizes={'trace.log':'9 B','worker.log':'16 B'}
+  const picks=[]
+  h.api.window.showQuickPick=items=>{
+    const selected=items.filter(o=>count===2 || o.item.name==='trace.log')
+    picks.push(selected.map(o=>[o.item.name,o.description]))
+    return selected
+  }
+  await cleanup(h.api,index,false,()=>true,()=>{},()=>true,'finished')
+  assert.equal(picks.length,2)
+  assert.equal(picks[0].length,count)
+  assert.deepEqual(picks[1],picks[0])
+  const rows=picks[0].map(([name,description])=>{
+    assert.equal(description,sizes[name]+' · finished plan')
+    return path.join(h.artifacts,name)+'\nGit-ignored local output · confirm it can be regenerated · finished plan · '+sizes[name]
+  })
+  assert.equal(h.modal.detail,rows.join('\n\n')+'\n\nWindows controls Recycle Bin recovery. Ignored files can still be unique. '+
+    'Confirm these outputs can be recreated. Close other tools. Confirm these are private, inactive local items.')
+  assert.deepEqual(h.trash,[])
+})

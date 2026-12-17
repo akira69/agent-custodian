@@ -7,14 +7,38 @@ const storage='custodian.taskActivity.v1'
 const limit=1000
 
 // Key the outermost review target once, even for nested tool output.
-function target(root,file) {
+function nameOf(item) {
+  const parts=[]
+  for(let d=item;d?.parent;d=d.parent) parts.unshift(d.name)
+  return parts.join(path.sep)
+}
+function items(index) {
+  return new Set([...index.worktrees,...index.artifacts.flatMap(d=>d.children),...index.artifactFiles,
+    ...(index.repositories||[]).filter(d=>d!==index.root)])
+}
+function checkouts(index) {
+  return new Set((index.repositories||[]).filter(d=>d!==index.root).map(d=>fold(nameOf(d))))
+}
+function within(root,file) {
+  const rel=path.relative(fold(root),fold(file))
+  return !path.isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+path.sep)
+}
+function target(root,file,repos) {
   const rel=path.relative(root,file)
   if (!rel || path.isAbsolute(rel)) return
   const parts=rel.split(path.sep)
   if (parts.includes('..') || parts.some(p=>p.toLowerCase()==='.git')) return
   const i=parts.findIndex(p=>/^(?:worktrees|workspaces|.*\.worktrees|[._-]?(?:local[._ -]?)?artifacts?)$/i.test(p))
-  if (i<0 || !parts[i+1]) return
-  const name=parts.slice(0,i+2).join(path.sep)
+  let name=i>=0 && parts[i+1]?parts.slice(0,i+2).join(path.sep):undefined
+  if (repos.size) {
+    let prefix=''
+    for(const part of parts) {
+      prefix=prefix?prefix+path.sep+part:part
+      if (repos.has(fold(prefix))) { name=prefix;break }
+      if (prefix===name) break
+    }
+  }
+  if (!name) return
   return {id:hash(fold(path.join(root,name))),name}
 }
 
@@ -32,12 +56,26 @@ function tracker(api,context,current,refresh,busy) {
     if (!records.size) return
     const seen=new Map()
     let changed=false
-    const items=[...index.worktrees,...index.artifacts.flatMap(d=>d.children),...index.artifactFiles]
-    for (const item of items) {
-      const parts=[]
-      for(let d=item;d?.parent;d=d.parent) parts.unshift(d.name)
-      const name=parts.join(path.sep)
-      const key=target(index.folder,path.join(index.folder,name))
+    const repos=checkouts(index)
+    const candidates=items(index)
+    // A checkout can first appear on the rescan. Roll any earlier descendant
+    // observations into a single held checkout rather than losing the hold.
+    for (const item of candidates) {
+      const name=nameOf(item)
+      const file=path.join(index.folder,name)
+      const key=target(index.folder,file,repos)
+      const id=hash(fold(file))
+      if (!key || key.id===id || !records.has(id)) continue
+      const owner=records.get(key.id) || records.get(id)
+      owner.hold=true
+      owner.label='Nested activity'
+      records.set(key.id,owner)
+      records.delete(id)
+      changed=true
+    }
+    for (const item of candidates) {
+      const name=nameOf(item)
+      const key=target(index.folder,path.join(index.folder,name),repos)
       if (key?.name!==name) continue
       const r=records.get(key.id)
       if (!r) continue
@@ -65,6 +103,7 @@ function tracker(api,context,current,refresh,busy) {
     for(const d of s.listeners) d.dispose()
     for (const r of records.values()) if (r.run===s.id) {
       r.hold ||= !ok || s.overlap || s.full
+      if (s.overlap) r.label='Overlapping tasks'
       if (ok) r.finished=Date.now()
     }
     if (!disposed) {
@@ -78,18 +117,18 @@ function tracker(api,context,current,refresh,busy) {
     const watcher=workspace.createFileSystemWatcher(new api.RelativePattern(folder,'**/*'))
     const s=session={id:randomUUID(),listeners:[watcher],execution,overlap:false,full:false}
     const prior=new Set()
-    for(const item of [...index.worktrees,...index.artifacts.flatMap(d=>d.children),...index.artifactFiles]){
-      const parts=[]
-      for(let d=item;d?.parent;d=d.parent) parts.unshift(d.name)
-      prior.add(hash(fold(path.join(root,...parts))))
+    const repos=checkouts(index)
+    for (const item of items(index)) prior.add(hash(fold(path.join(root,nameOf(item)))))
+    const affected=e=>{
+      const folder=e.task.scope?.uri?.fsPath
+      return !folder || within(root,folder) || within(folder,root)
     }
-    const affected=e=>!e.task.scope?.uri || e.task.scope.uri.fsPath===root
     s.overlap=tasks.taskExecutions.some(e=>e!==execution && affected(e))
     function observe(uri,kind) {
       if (session!==s) return
       if (!valid()) return void finish(false)
       if (uri.scheme!=='file' || uri.authority) return
-      const key=target(root,uri.fsPath)
+      const key=target(root,uri.fsPath,repos)
       if (!key) return
       let r=records.get(key.id)
       if (!r) {

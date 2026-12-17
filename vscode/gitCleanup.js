@@ -25,6 +25,10 @@ function available(api,target) {
 }
 async function identity(index,item,tree) {
   for(let d=item;d;d=d.parent) check(!d.activity?.hold,'Unresolved task activity. Review before cleanup')
+  if (tree) for (const observed of index.observations||[]) {
+    if (!observed.activity?.hold) continue
+    for (let d=observed.parent;d;d=d.parent) check(d!==item,'Unresolved task activity inside checkout')
+  }
   const target=path.join(index.folder,relative(item))
   check(inside(index.folder,target) && !unsafe.test(target) && !target.split(path.sep).some(p=>forbidden.test(p)),'Protected location')
   check(!index.agent && !index.root.protected && !index.root.active && !index.root.shared && !index.root.keep,'Protected scan root')
@@ -62,7 +66,11 @@ function evidence(index,item) {
   if (item.parent && (links.get(item.parent)||[]).some(e=>e.explicit?.has(item.parent) && (!e.plan || e.open)))
     throw new Keep('Parent referenced by a spec or unfinished plan')
   check(!refs.some(e=>!e.plan || e.open),'Referenced by a spec or unfinished plan')
-  return index.evidence?.finished?.has(item) ? ' · finished plan' : refs.length ? ' · plan reference' : ''
+  if (index.evidence?.finished?.has(item)) return ' · finished plan'
+  if (!refs.length) return ''
+  if (links.has(item)) return ' · plan reference'
+  return refs.some(e=>e.explicit?.has(item.parent)) ? ' · plan references parent folder' :
+    ' · plan mentions another path in this folder'
 }
 async function snapshot(index,item,tree,signal) {
   const target=await identity(index,item,tree)
@@ -181,7 +189,7 @@ async function cleanup(api,index,tree,current,invalidate,allow=personal,scope) {
     if (!picks?.length || !valid()) return
     check(new Set(picks).size===picks.length && picks.every(o=>eligible.includes(o)))
     const yes=tree?'Remove Worktrees':'Move to Recycle Bin'
-    const detail=picks.map(o=>o.result.target+'\n'+o.detail+' · '+o.description).join('\n\n')
+    const detail=picks.map(o=>o.result.target+'\n'+o.detail+' · '+size(o.item.bytes)).join('\n\n')
     const warning=tree?'Git permanently removes these checkouts and their registrations. Branches stay. No Recycle Bin or undo.':
       'Windows controls Recycle Bin recovery. Ignored files can still be unique. Confirm these outputs can be recreated.'
     const answer=await window.showWarningMessage(yes+' · '+picks.length+' selected?',{modal:true,

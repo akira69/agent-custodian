@@ -32,7 +32,7 @@ function setup(t) {
     ledger.attach(index)
     return item
   }
-  return {events,host,event,command,rescan,ledger,saved,folder}
+  return {events,host,event,command,rescan,ledger,saved,folder,index}
 }
 test('one batch per task, no paths or contents stored, changes on later scans hold the item',async t=>{
   const h=setup(t)
@@ -81,5 +81,45 @@ test('workspace changes end tracking and untrusted windows cannot start it',asyn
   h.events.folders()
   assert.equal(h.ledger.active(),false)
   assert.equal(h.events.create,undefined)
+  assert.equal(h.rescan().activity.hold,true)
+})
+
+test('tasks scoped to a parent or nested folder overlap the same local output',async t=>{
+  for(const dir of ['child','..']) {
+    const h=setup(t)
+    await h.command()
+    h.event('local_artifacts/job/log')
+    h.events.start({execution:{task:{scope:{uri:{fsPath:path.resolve(h.folder.uri.fsPath,dir)}}}}})
+    await h.command()
+    assert.equal(h.rescan().activity.hold,true)
+  }
+})
+
+test('a nonstandard nested checkout owns a single observation including its artifact files',async t=>{
+  const h=setup(t)
+  const scan=h.index
+  const repo={name:'done',parent:{name:'checkouts',parent:scan.root},children:[],fingerprint:'a'}
+  scan.repositories=[scan.root,repo]
+  await h.command()
+  h.event('checkouts/done/local_artifacts/one.log')
+  h.event('checkouts/done/local_artifacts/two.log')
+  h.event('checkouts/done/source.ts','change')
+  await h.command()
+  scan.scannedAt=Date.now()
+  h.ledger.attach(scan)
+  assert.equal(h.ledger.count(),1)
+  assert.deepEqual(scan.observations,[repo])
+  assert.equal(repo.activity.hold,true)
+})
+
+test('a nested task already running at opt-in prevents attribution after successful exit',async t=>{
+  const h=setup(t)
+  const root={task:{scope:h.folder,name:'A'}}
+  const nested={task:{scope:{uri:{fsPath:path.join(h.folder.uri.fsPath,'sub')}},name:'B'}}
+  h.host.tasks.taskExecutions=[root,nested]
+  await h.command()
+  h.event('local_artifacts/job/output.log')
+  h.events.exit({execution:nested,exitCode:0})
+  h.events.exit({execution:root,exitCode:0})
   assert.equal(h.rescan().activity.hold,true)
 })
