@@ -209,3 +209,35 @@ test('leftovers filter offers only stale generated output and keeps the final co
   assert.match(h.modal.detail,/trace.log/)
   assert.deepEqual(h.trash,[])
 })
+
+test('same-size rewrites after scanning invalidate direct logs and generated batches',async t=>{
+  const h=await project(t,false)
+  const batch=path.join(h.artifacts,'batch','job.log')
+  const file=path.join(h.artifacts,'trace.log')
+  h.write(batch,'generated')
+  const index=await h.measure()
+  index.scannedAt+=31*86400000
+  for(const f of [file,batch]) {
+    h.write(f,'different')
+    fs.utimesSync(f,1,1)
+  }
+  await cleanup(h.api,index,false,()=>true,()=>{},()=>true,'leftovers')
+  assert.equal(h.modal,undefined)
+  assert.deepEqual(h.trash,[])
+  assert.match(h.messages.join(' '),/changed since scan/)
+})
+
+test('a reopened parent plan blocks selected output even with a separate finished plan',async t=>{
+  const h=await project(t,false)
+  const docs=path.join(h.root,'docs','superpowers','plans')
+  h.write(path.join(docs,'file.md'),'- [x] local_artifacts/trace.log')
+  const parent=path.join(docs,'parent.md')
+  h.write(parent,'- [x] `local_artifacts`')
+  const index=await h.measure()
+  index.evidence=await require('../evidence').analyze(index,()=>true,()=>{})
+  h.before=()=>h.write(parent,'- [ ] `local_artifacts`')
+  await cleanup(h.api,index,false,()=>true,()=>{},()=>true,'finished')
+  assert.ok(h.modal)
+  assert.deepEqual(h.trash,[])
+  assert.match(h.messages.join(' '),/Plan changed/)
+})

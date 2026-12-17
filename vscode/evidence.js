@@ -9,7 +9,7 @@ function check(condition) {
 }
 
 // Only open files recorded in the scan. Document references are never opened.
-async function read(index,doc,current) {
+async function validate(index,doc,current) {
   const chain=[]
   for (let d=doc.dir;d;d=d.parent) chain.unshift(d)
   check(chain[0]===index.root)
@@ -22,6 +22,11 @@ async function read(index,doc,current) {
   const file=path.join(folder,doc.name)
   const same=s=>s.isFile() && s.nlink===1n && ['ino','dev','mtimeNs','ctimeNs','size'].every(k=>s[k]===doc.stat[k])
   check(same(await fs.lstat(file,{bigint:true})) && !path.relative(file,await fs.realpath(file)) && current())
+  return {file,same}
+}
+
+async function read(index,doc,current) {
+  const {file,same}=await validate(index,doc,current)
   const handle=await fs.open(file,constants.O_RDONLY | (constants.O_NOFOLLOW||0) | (constants.O_NONBLOCK||0))
   try {
     check(same(await handle.stat({bigint:true})) && current())
@@ -40,6 +45,22 @@ async function read(index,doc,current) {
 function topic(name) {
   return name.toLowerCase().replace(/\.md$/,'').replace(/^\d{4}-\d\d-\d\d-/,'')
     .replace(/[-_](design|plan|spec)$/,'').replace(/[ _]+/g,'-')
+}
+
+// Hold conflicting paths even on a case-sensitive host. A case-only
+// approximation may block a recommendation but never creates one.
+const keyOf=name=>name.normalize('NFC').toUpperCase()
+function addChild(map,child) {
+  const key=keyOf(child.name)
+  map.set(key,map.has(key)?null:child)
+}
+function children(lookup,dir) {
+  if (!lookup.has(dir)) {
+    const map=new Map()
+    for (const child of dir.children) addChild(map,child)
+    lookup.set(dir,map)
+  }
+  return lookup.get(dir)
 }
 
 function references(text,project,entry,lookup,targets) {
@@ -63,12 +84,14 @@ function references(text,project,entry,lookup,targets) {
       if ((!match[1] && !token.includes('/')) || !token || token.length>512 || token.startsWith('/') || token.includes(':')) continue
       const parts=token.replace(/\/$/,'').split('/')
       if (parts.includes('..') || parts.length>65) continue
-      let d=project
+      let d=project, exact=true
       for (const [i,part] of parts.entries()) {
         if (!part || !d.children) break
-        if (!lookup.has(d)) lookup.set(d,new Map(d.children.map(child=>[child.name,child])))
-        d=lookup.get(d).get(part)
+        d=children(lookup,d).get(keyOf(part))
+        if (d===null) entry.ambiguous=true
         if (!d) break
+        exact &&= d.name===part
+        if (!exact && targets.has(d)) entry.aliases.add(d)
         if (!targets.has(d)) continue
         if (i===parts.length-1) entry.explicit.add(d)
         if (d.children || i===parts.length-1) paths.add(d)
@@ -84,14 +107,14 @@ async function analyze(index,current,report) {
     targets.add(d)
     for (const child of d.children) targets.add(child)
   }
+  const checked=[]
   const linked=new Map(), lookup=new Map(), topics=new Map()
   for (const file of index.artifactFiles) {
     const parent=file.parent
-    if (!lookup.has(parent)) lookup.set(parent,new Map(parent.children.map(d=>[d.name,d])))
-    lookup.get(parent).set(file.name,file)
+    addChild(children(lookup,parent),file)
     targets.add(file)
   }
-  let skipped=index.omittedDocuments, readCount=0, budget=4*1024*1024
+  let ambiguous=false, skipped=index.omittedDocuments, readCount=0, budget=4*1024*1024
   for (const doc of index.documents) {
     if (!current()) return
     const project=doc.dir.parent?.parent?.parent
@@ -101,8 +124,10 @@ async function analyze(index,current,report) {
     try { text=await read(index,doc,current) }
     catch { skipped++; continue }
     if (!current()) return
-    const entry={doc,plan:doc.dir.purpose==='Superpowers plans',open:0,done:0,explicit:new Set()}
+    checked.push(doc)
+    const entry={doc,plan:doc.dir.purpose==='Superpowers plans',open:0,done:0,explicit:new Set(),aliases:new Set()}
     const refs=references(text,project,entry,lookup,targets)
+    ambiguous ||= !!entry.ambiguous
     for (const d of refs) {
       if (!linked.has(d)) linked.set(d,[])
       linked.get(d).push(entry)
@@ -117,15 +142,15 @@ async function analyze(index,current,report) {
   const finished=new Set()
   const trees=new Set(index.worktrees)
   const containers=new Set(index.artifacts)
-  if (!skipped) for (const [item,refs] of linked) {
+  if (!skipped && !ambiguous) for (const [item,refs] of linked) {
     const tree=trees.has(item)
     if (!tree && (!containers.has(item.parent) || item.protected || item.containsProtected || item.skipped)) continue
     if (tree && item.skipped>1) continue
     if (!tree && (linked.get(item.parent)||[]).some(e=>e.explicit.has(item.parent) && (!e.plan || e.open || !e.done))) continue
-    if (!refs.every(e=>e.plan && e.done>0 && !e.open && item.newest<=Number(e.doc.stat.mtimeMs))) continue
+    if (!refs.every(e=>e.plan && e.done>0 && !e.open && !e.aliases.has(item) && item.newest<=Number(e.doc.stat.mtimeMs))) continue
     if (!held(item)) finished.add(item)
   }
-  return {linked,topics,readCount,skipped,finished}
+  return {linked,topics,readCount,skipped,finished,checked,ambiguous}
 }
 
 function describe(result,d) {
@@ -164,7 +189,7 @@ function held(item) {
 }
 
 function leftovers(index) {
-  if (!index.artifacts?.length || index.evidence?.skipped) return []
+  if (!index.artifacts?.length || index.evidence?.skipped || index.evidence?.ambiguous) return []
   const cutoff=index.scannedAt-index.options.staleDays*86400000
   const links=index.evidence?.linked
   return [...index.artifacts.flatMap(d=>d.children),...index.artifactFiles].filter(item=>
@@ -173,12 +198,14 @@ function leftovers(index) {
     !links?.has(item) && !links?.get(item.parent)?.some(e=>e.explicit.has(item.parent)))
 }
 
-async function stillFinished(index,item,signal) {
+// An edited plan can start referencing a previously unrelated target.
+async function unchanged(index,signal) {
   try {
-    for (const entry of index.evidence.linked.get(item)) {
-      await read(index,entry.doc,()=>!signal.aborted)
+    for (const doc of index.evidence.checked) {
+      if (signal.aborted) return false
+      await validate(index,doc,()=>!signal.aborted)
     }
     return true
   } catch { return false }
 }
-module.exports={analyze,describe,stillFinished,leftovers}
+module.exports={analyze,describe,unchanged,leftovers}

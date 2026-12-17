@@ -136,7 +136,7 @@ function reportTree(index, values, snapshot, samples=[]) {
       }))
     ] : []
     return [section('Finished plans','check-all',finished.size+' to check',()=>[
-      note(skipped?'Some documents were skipped. Scan again for a complete check.':
+      note(index.evidence.ambiguous?'Ambiguous document path. Check case and rescan.':skipped?'Some documents were skipped. Scan again for a complete check.':
         finished.size?'All listed steps checked. Verify Git status and ownership before cleanup.':'No unchanged paths linked to fully checked plans.'),
       ...group(trees,'Check worktrees from finished plans…','git-branch','agentCustodian.cleanWorktrees'),
       ...group(artifacts,'Check artifacts from finished plans…','archive','agentCustodian.cleanArtifacts')

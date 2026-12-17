@@ -98,10 +98,10 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   }
 
   const excluded = new Set(inventory?.options.exclusions)
-  async function visit(path: string, before: BigIntStats, depth: number, group: number, parent?: Directory) {
+  async function visit(path: string, before: BigIntStats, depth: number, group: number, parent?: Directory, inheritDigest = false) {
     const detail = inventory?.enter(path, before, group, parent)
     // Stream metadata for cleanup candidates. A changed traversal order fails closed.
-    const digest = detail && (group < 3 || fingerprint) ? createHash('sha256') : undefined
+    const digest = detail && (group < 3 || fingerprint || inheritDigest || detail.purpose==='Local artifacts' || detail.purpose==='Possible worktrees') ? createHash('sha256') : undefined
     function record(name:string, s:BigIntStats) {
       digest?.update(JSON.stringify([name,String(s.dev),String(s.ino),String(s.size),
         String(s.mode),String(s.nlink),String(s.mtimeNs),String(s.ctimeNs)]))
@@ -154,7 +154,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
             const index = groups.findIndex(names => names.has(key))
             folders++
             if (count() === 1) report()
-            await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group, detail)
+            await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group, detail, !!digest)
             if (digest && detail) {
               record(item.name,stat)
               digest.update(detail.children[detail.children.length-1].fingerprint!)

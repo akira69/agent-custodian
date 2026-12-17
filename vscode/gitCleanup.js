@@ -55,6 +55,7 @@ async function identity(index,item,tree) {
 }
 function evidence(index,item) {
   const links=index.evidence?.linked
+  check(!index.evidence?.ambiguous,'Ambiguous document path. Check case and rescan')
   if (!links) return ''
   const refs=links.get(item) || (!item.children && links.get(item.parent)) || []
   if (item.parent && (links.get(item.parent)||[]).some(e=>e.explicit?.has(item.parent) && (!e.plan || e.open)))
@@ -68,6 +69,7 @@ async function snapshot(index,item,tree,signal) {
   if (!item.children) {
     const stat=await fs.lstat(target,{bigint:true})
     check(stat.isFile() && stat.size===BigInt(item.bytes) && stat.nlink===1n && stat.ino===item.ino)
+    check(stat.mtimeNs===item.mtimeNs && stat.ctimeNs===item.ctimeNs,'File changed since scan. Scan again')
     const root=fresh.enter(target,stat,3)
     fresh.file(root,item.name,item.bytes,stat)
     check(!root.containsProtected && !item.name.startsWith('.') && !/\.(?:md|rst|docx?|xlsx?|pptx?|pdf)$/i.test(item.name),'Sensitive or document file')
@@ -76,6 +78,8 @@ async function snapshot(index,item,tree,signal) {
   await scan(target,async()=>true,signal,30000,undefined,fresh,true)
   const d=fresh.root
   check(d.ino===item.ino && d.dev===item.dev && d.files===item.files && d.bytes===item.bytes)
+  if (!tree || index.evidence?.finished?.has(item))
+    check(item.fingerprint && d.fingerprint===item.fingerprint,'Folder changed since scan. Scan again')
   check(!d.active && !d.keep && !d.shared,'Active or shared folder')
   if (tree) {
     check(d.skipped===1 && fresh.repositories.length===1 && fresh.repositories[0]===d,'Links, incomplete scan or nested repository')
@@ -100,8 +104,8 @@ const canonicalPath=p=>canonical(path.resolve(p))
 async function inspect(api,index,repo,item,base,tree,signal) {
   const target=await identity(index,item,tree)
   const why=evidence(index,item)
-  if (index.evidence?.finished?.has(item))
-    check(await require('./evidence').stillFinished(index,item,signal),'Plan changed or unavailable. Scan again')
+  if (index.evidence?.checked?.length)
+    check(await require('./evidence').unchanged(index,signal),'Plan changed or unavailable. Scan again')
   check(available(api,target),'Close editors, workspaces and active terminals first')
   const fingerprint=await snapshot(index,item,tree,signal)
   const record=tree && repo.trees.find(t=>same(t.folder,target))

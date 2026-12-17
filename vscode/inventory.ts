@@ -146,7 +146,7 @@ export class Inventory {
   agentRoots: Directory[] = []
   worktrees: Directory[] = []
   artifacts: Directory[] = []
-  artifactFiles: {parent:Directory,name:string,bytes:number,newest:number,generatedFiles:number,protected:boolean,dev:bigint,ino:bigint}[] = []
+  artifactFiles: {parent:Directory,name:string,bytes:number,newest:number,mtimeNs:bigint,ctimeNs:bigint,generatedFiles:number,protected:boolean,dev:bigint,ino:bigint}[] = []
   omittedArtifactFiles = 0
   sessions: Directory[] = []
   types = new Map<string,number>()
@@ -212,7 +212,7 @@ export class Inventory {
     if (output) dir.generatedFiles++
     if (artifactFolder.test(dir.name)) {
       if (this.artifactFiles.length<1000) this.artifactFiles.push({parent:dir,name,bytes:size,dev:stat.dev,ino:stat.ino,
-        generatedFiles:Number(output),newest:Number(stat.mtimeMs),protected:family==='Archives and backups' || privateData(name,family) || stat.nlink>1n || name.startsWith('.') ||
+        mtimeNs:stat.mtimeNs,ctimeNs:stat.ctimeNs,generatedFiles:Number(output),newest:Number(stat.mtimeMs),protected:family==='Archives and backups' || privateData(name,family) || stat.nlink>1n || name.startsWith('.') ||
           /\.(?:md|rst|docx?|xlsx?|pptx?|pdf|zip|tar|tar\.gz|tgz|bak|dump|sql|7z|rar)$/i.test(name)})
       else this.omittedArtifactFiles++
     }

@@ -128,3 +128,17 @@ test('old output uses every file, skips mixed folders, holds, recent changes and
   assert.match(review.description,/2 items.*3 B/)
   assert.deepEqual(review.children().find(r=>r.command).command.arguments,['leftovers'])
 })
+
+test('case aliases for open references block both lists',async t=>{
+  const index=await fixture(t,{
+    'docs/superpowers/plans/done.md':'- [x] local_artifacts/trace.log .worktrees/job',
+    'docs/superpowers/plans/open.md':'- [ ] LOCAL_ARTIFACTS/TRACE.LOG .WORKTREES/JOB local_ARTIFACTS/OLD.LOG',
+    '.worktrees/job/a':'1','local_artifacts/trace.log':'2','local_artifacts/old.log':'3'
+  })
+  index.scannedAt+=31*86400000
+  for(const item of [...index.worktrees,...index.artifactFiles]) item.newest=1
+  index.evidence=await check(index)
+  assert.equal(index.evidence.finished.size,0)
+  assert.deepEqual(require('../evidence').leftovers(index),[])
+  for(const item of [...index.worktrees,...index.artifactFiles]) assert.match(describe(index.evidence,item).label,/Keep/)
+})
