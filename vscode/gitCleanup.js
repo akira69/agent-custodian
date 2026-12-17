@@ -24,6 +24,7 @@ function available(api,target) {
       same(target,t.shellIntegration.cwd.fsPath)||inside(target,t.shellIntegration.cwd.fsPath)))
 }
 async function identity(index,item,tree) {
+  for(let d=item;d;d=d.parent) check(!d.activity?.hold,'Unresolved task activity. Review before cleanup')
   const target=path.join(index.folder,relative(item))
   check(inside(index.folder,target) && !unsafe.test(target) && !target.split(path.sep).some(p=>forbidden.test(p)),'Protected location')
   check(!index.agent && !index.root.protected && !index.root.active && !index.root.shared && !index.root.keep,'Protected scan root')
@@ -147,7 +148,7 @@ async function cleanup(api,index,tree,current,invalidate,allow=personal,scope) {
       base=choices.length===1?choices[0].pair:(await window.showQuickPick(choices,{title:'Choose the local branch to verify merges against'}))?.pair
       if (!base || !valid()) return
     }
-    const options=list.map(item=>({item,label:relative(item).replaceAll('$(', '＄('),description:size(item.bytes)+(index.evidence?.finished?.has(item)?' · finished plan':'')}))
+    const options=list.map(item=>({item,label:relative(item).replaceAll('$(', '＄('),description:size(item.bytes)+(item.activity?' · '+(item.activity.hold?'Keep · ':'')+item.activity.label:'')+(index.evidence?.finished?.has(item)?' · finished plan':'')}))
     const selected=await window.showQuickPick(options,{canPickMany:true,
       title:tree?'Check worktrees against local '+base[0].slice(11):'Check local artifacts against Git',
       placeHolder:'Choose up to 10 items to check. Nothing is removed at this step.'})

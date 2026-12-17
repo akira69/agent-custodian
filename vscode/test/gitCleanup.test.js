@@ -241,3 +241,15 @@ test('a reopened parent plan blocks selected output even with a separate finishe
   assert.deepEqual(h.trash,[])
   assert.match(h.messages.join(' '),/Plan changed/)
 })
+
+test('conflicting task observations stop worktree and artifact checks before confirmation',async t=>{
+  const h=await project(t)
+  const index=await h.measure()
+  for(const item of [...index.worktrees,...index.artifactFiles]) item.activity={label:'Two tasks',hold:true}
+  h.pick=['done','trace.log']
+  for(const tree of [true,false]) await cleanup(h.api,index,tree,()=>true,()=>{},()=>true)
+  assert.match(h.messages.join(' '),/Unresolved task activity/)
+  assert.equal(h.modal,undefined)
+  assert.ok(fs.existsSync(h.tree))
+  assert.deepEqual(h.trash,[])
+})

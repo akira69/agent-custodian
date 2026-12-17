@@ -184,7 +184,7 @@ function describe(result,d) {
 }
 function held(item) {
   for(let d=item;d;d=d.parent)
-    if (d.active || d.shared || d.keep || d.agent || (d.protected && d!==item && d!==item.parent)) return true
+    if (d.activity?.hold || d.active || d.shared || d.keep || d.agent || (d.protected && d!==item && d!==item.parent)) return true
   return false
 }
 

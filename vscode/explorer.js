@@ -156,7 +156,20 @@ function reportTree(index, values, snapshot, samples=[]) {
         tooltip:item.generatedFiles+' output file(s) matching logs, test reports, numbered screenshots or build outputs. Git status pending.'}))
     ])]
   }
+  function activityRows() {
+    const rows=index.observations||[]
+    return [
+      action(index.tracking?'Finish or stop task tracking…':'Manage task tracking…','pulse','agentCustodian.taskActivity'),
+      ...(rows.length?[section('Task activity','history',rows.length+' observed',()=>[
+        note('Events show timing only. Ownership unverified. Sizes are already included in the report.'),
+        ...page(rows,item=>({label:clean(localName(item)),description:(item.activity.hold?'Keep':'Finished')+' · '+item.activity.label+' · '+size(item.bytes),
+          tooltip:'First observed '+new Date(item.activity.at).toLocaleString()+' · '+(item.activity.hold?'Overlapping, changed, pre-existing or incomplete.':'Review in Cleanup. Git checks still required.'),
+          dir:item.children?item:item.parent}))
+      ])]:[])
+    ]
+  }
   const agents = section('Agents & Worktrees','hubot','',()=>[
+    ...activityRows(),
     action('Check Superpowers plans and specs…','book','agentCustodian.checkSuperpowers'),
     ...(index.evidence ? [note(index.evidence.readCount+' documents checked · '+index.evidence.skipped+' skipped · review only')] : []),
     ...finishedPlans(),
@@ -269,7 +282,13 @@ function createPanel(api,context,notify=()=>{}) {
       notify()
     } finally { checking=false }
   }
+  function tracking() {
+    if (!activity.active()) return false
+    void api.window.showWarningMessage('Finish task tracking and rescan before cleanup.')
+    return true
+  }
   async function gitCleanup(tree,scope) {
+    if (tracking()) return
     if (recycling || checking || !live()) return
     if (!index) return api.window.showInformationMessage('Scan your main Git checkout first.')
     const original=index, batch=scans
@@ -282,6 +301,7 @@ function createPanel(api,context,notify=()=>{}) {
     } finally { recycling=false }
   }
   async function recycleSelected() {
+    if (tracking()) return
     if (process.platform!=='win32' || recycling || !live()) return
     if (selection?.count>10) return api.window.showWarningMessage('Choose up to ten folders for one Recycle Bin review.')
     if (!selection?.count || !index) return api.window.showInformationMessage('Choose Cleanup → Select items for preview first.')
@@ -377,6 +397,15 @@ function createPanel(api,context,notify=()=>{}) {
   let active = new WeakSet()
   let next = 0
   const live = () => api.workspace.isTrusted && !api.env.remoteName && api.env.uiKind===api.UIKind.Desktop
+  const activity=require('./activity').tracker(api,context,()=>index,()=>{
+    if (!index) return
+    index.tracking=activity.active()
+    activity.attach(index)
+    roots=sections()
+    targets.clear()
+    active=new WeakSet()
+    notify()
+  },()=>recycling || checking)
   async function reveal(id) {
     const dir = active.has(id) ? id.dir : targets.get(id)
     if (!dir || !live()) return
@@ -436,6 +465,7 @@ function createPanel(api,context,notify=()=>{}) {
     picker++
     selection = undefined
     index = scan?.inventory
+    if (index) {index.tracking=activity.active();activity.attach(index)}
     totals = scan?.values
     snapshot = scan?.rows[0]
     samples = scan?.samples

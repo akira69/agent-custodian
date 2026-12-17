@@ -1,0 +1,154 @@
+'use strict'
+const path=require('node:path')
+const {createHash,randomUUID}=require('node:crypto')
+const hash=value=>createHash('sha256').update(value).digest('hex')
+const fold=p=>p.normalize('NFC').toUpperCase()
+const storage='custodian.taskActivity.v1'
+const limit=1000
+
+// Key the outermost review target once, even for nested tool output.
+function target(root,file) {
+  const rel=path.relative(root,file)
+  if (!rel || path.isAbsolute(rel)) return
+  const parts=rel.split(path.sep)
+  if (parts.includes('..') || parts.some(p=>p.toLowerCase()==='.git')) return
+  const i=parts.findIndex(p=>/^(?:worktrees|workspaces|.*\.worktrees|[._-]?(?:local[._ -]?)?artifacts?)$/i.test(p))
+  if (i<0 || !parts[i+1]) return
+  const name=parts.slice(0,i+2).join(path.sep)
+  return {id:hash(fold(path.join(root,name))),name}
+}
+
+function tracker(api,context,current,refresh,busy) {
+  const {workspace,window,tasks}=api
+  const state=context.workspaceState
+  const records=new Map(state?.get?.(storage)??[])
+  let session,dialog=false,disposed=false
+  const valid=()=>!disposed && workspace.isTrusted && !api.env.remoteName && api.env.uiKind===api.UIKind.Desktop
+  const save=()=>Promise.resolve(state.update(storage,[...records])).catch(()=>window.showWarningMessage('Could not save local task observations.'))
+  function attach(index) {
+    if (!index || !valid()) return
+    for (const item of index.observations||[]) delete item.activity
+    index.observations=[]
+    if (!records.size) return
+    const seen=new Map()
+    let changed=false
+    const items=[...index.worktrees,...index.artifacts.flatMap(d=>d.children),...index.artifactFiles]
+    for (const item of items) {
+      const parts=[]
+      for(let d=item;d?.parent;d=d.parent) parts.unshift(d.name)
+      const name=parts.join(path.sep)
+      const key=target(index.folder,path.join(index.folder,name))
+      if (key?.name!==name) continue
+      const r=records.get(key.id)
+      if (!r) continue
+      const stamp=item.fingerprint || (item.mtimeNs!=null && hash([item.dev,item.ino,item.mtimeNs,item.ctimeNs].join('/')))
+      if (seen.has(key.id)) {
+        seen.get(key.id).activity.hold=true
+        r.hold=true
+        changed=true
+      }
+      seen.set(key.id,item)
+      if (!session && r.finished && index.scannedAt>=r.finished && stamp) {
+        if (!r.stamp) {r.stamp=stamp;changed=true}
+        else if (r.stamp!==stamp) {r.hold=true;changed=true}
+      }
+      const hold=!!(session || r.hold || !r.finished || !stamp || r.stamp!==stamp || index.scannedAt<r.finished)
+      item.activity={label:r.label,hold,at:r.at}
+      index.observations.push(item)
+    }
+    if (changed) void save()
+  }
+  function finish(ok) {
+    const s=session
+    if (!s) return
+    session=undefined
+    for(const d of s.listeners) d.dispose()
+    for (const r of records.values()) if (r.run===s.id) {
+      r.hold ||= !ok || s.overlap || s.full
+      if (ok) r.finished=Date.now()
+    }
+    if (!disposed) {
+      refresh()
+      window.showInformationMessage('Tracking stopped. Scan again to match observed paths to current items.')
+    }
+    return save()
+  }
+  function start(index,folder,execution,label) {
+    const root=index.folder
+    const watcher=workspace.createFileSystemWatcher(new api.RelativePattern(folder,'**/*'))
+    const s=session={id:randomUUID(),listeners:[watcher],execution,overlap:false,full:false}
+    const prior=new Set()
+    for(const item of [...index.worktrees,...index.artifacts.flatMap(d=>d.children),...index.artifactFiles]){
+      const parts=[]
+      for(let d=item;d?.parent;d=d.parent) parts.unshift(d.name)
+      prior.add(hash(fold(path.join(root,...parts))))
+    }
+    const affected=e=>!e.task.scope?.uri || e.task.scope.uri.fsPath===root
+    s.overlap=tasks.taskExecutions.some(e=>e!==execution && affected(e))
+    function observe(uri,kind) {
+      if (session!==s) return
+      if (!valid()) return void finish(false)
+      if (uri.scheme!=='file' || uri.authority) return
+      const key=target(root,uri.fsPath)
+      if (!key) return
+      let r=records.get(key.id)
+      if (!r) {
+        if (records.size>=limit) {
+          if (!s.full) window.showWarningMessage('Task history full. Clear observations before another session.')
+          s.full=true
+          return
+        }
+        r={label,run:s.id,at:Date.now(),hold:kind!=='create' || prior.has(key.id)}
+        records.set(key.id,r)
+      }
+      if (r.run!==s.id) {r.hold=true;r.label='Multiple sessions'}
+      if (kind==='delete') r.hold=true
+      r.last=Date.now()
+    }
+    s.listeners.push(watcher.onDidCreate(u=>observe(u,'create')),watcher.onDidChange(u=>observe(u,'change')),
+      watcher.onDidDelete(u=>observe(u,'delete')),workspace.onDidChangeWorkspaceFolders(()=>finish(false)),
+      tasks.onDidStartTask(({execution:e})=>{if (e!==execution && affected(e)) s.overlap=true}),
+      tasks.onDidEndTaskProcess(e=>{if (e.execution===execution) finish(e.exitCode===0)}),
+      tasks.onDidEndTask(e=>{if (e.execution===execution) finish(false)}))
+    refresh()
+  }
+  async function manage() {
+    if (dialog || busy() || !valid()) return
+    dialog=true
+    try {
+      const index=current()
+      if (session) {
+        const s=session
+        const options=s.execution?['Stop as incomplete']:['Mark task finished','Stop as incomplete']
+        const result=await window.showQuickPick(options,{title:'Task activity · '+records.size+' observed paths in this workspace'})
+        if (result && session===s) await finish(valid() && result==='Mark task finished')
+        return
+      }
+      const folder=workspace.workspaceFolders?.find(f=>f.uri.scheme==='file' && !f.uri.authority && f.uri.fsPath===index?.folder)
+      const choices=folder && !index.agent && !index.root.protected ? [
+        ...tasks.taskExecutions.filter(e=>e.task.scope===folder).map(execution=>({label:'Link running task · '+execution.task.name,execution})),
+        {label:'Track a manual agent task'}] : []
+      if (records.size) choices.push({label:'Clear local task observations',clear:true})
+      if (!choices.length) return window.showInformationMessage('Scan an open local workspace root first.')
+      const pick=await window.showQuickPick(choices,{title:'Task activity · watch worktrees and local artifacts only'})
+      if (!pick || !valid() || busy()) return
+      if (pick.clear) {
+        if (await window.showWarningMessage('Clear task observations for this workspace?',{modal:true},'Clear')!=='Clear') return
+        records.clear()
+        await save()
+        refresh()
+        return
+      }
+      const label=await window.showInputBox({title:'Start task tracking',prompt:'Local label, e.g. Woody IT-42. Stored with hashed paths and times. No secrets. Events cannot prove authorship.',ignoreFocusOut:true})
+      if (!label || !valid() || busy() || current()!==index || !workspace.workspaceFolders.includes(folder)) return
+      if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(label))
+        return window.showWarningMessage('Use a short task label with letters, numbers, spaces, dots, dashes or underscores.')
+      if (pick.execution && !tasks.taskExecutions.includes(pick.execution)) return window.showWarningMessage('Task already ended.')
+      start(index,folder,pick.execution,label)
+    } finally {dialog=false}
+  }
+  context.subscriptions.push(api.commands.registerCommand('agentCustodian.taskActivity',manage),
+    {dispose(){ disposed=true;return finish(false) }})
+  return {attach,count:()=>records.size,active:()=>!!session}
+}
+module.exports={tracker}

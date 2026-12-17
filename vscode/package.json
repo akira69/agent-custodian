@@ -25,6 +25,7 @@
       }
     },
     "commands": [
+      { "command": "agentCustodian.taskActivity", "title": "Agent Custodian · Manage Task Tracking" },
       { "command": "agentCustodian.cleanWorktrees", "title": "Agent Custodian · Check and Remove Merged Worktrees" },
       { "command": "agentCustodian.cleanArtifacts", "title": "Agent Custodian · Check and Recycle Local Artifacts" },
       { "command": "agentCustodian.checkSuperpowers", "title": "Agent Custodian · Check Superpowers Plans and Specs" },

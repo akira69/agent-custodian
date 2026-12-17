@@ -89,7 +89,7 @@ def check(base, modes):
             expat.ParserCreate("UTF-8").Parse(data, True)
         expected.update("extension/" + name for name in (
             "LICENSE.txt", "README.md", "icon.png", "package.json", "extension.js",
-            "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
+            "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
         ))
         if sorted(archive.namelist()) != sorted(expected):
             raise AssertionError("Unexpected VSIX payload")
