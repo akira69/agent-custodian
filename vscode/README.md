@@ -1,4 +1,4 @@
-# Agent Custodian 1.0 RC 3
+# Agent Custodian 1.0 RC 4
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
@@ -32,11 +32,20 @@ Find what takes up space in local projects and agent folders. Compare scans, pre
 
 1. Use **Scan Folder** on a project root that contains both the work folders and `docs/superpowers/plans` or `docs/superpowers/specs`.
 2. Choose **Agents & Worktrees → Check Superpowers plans and specs**. Confirm to read local Markdown. Normal scans still use metadata only.
-3. Expand **Possible worktrees** or **Report → Local artifact folders**. Expand a folder to see matching document names, open and checked steps, and the reason for the match. Select a document name to reveal its folder.
+3. Open **Finished plans** under **Agents & Worktrees** or **Cleanup**. Choose the worktree or artifact check to review only those matches. Expand each path for plan names and checked step counts. Nothing is preselected.
+4. Expand **Possible worktrees** or **Report → Local artifact folders**. Expand a folder to see matching document names, open and checked steps, and the reason for the match. Select a document name to reveal its folder.
+
+The shortlist requires an explicit project-relative path, at least one checked step in every linked plan, no open steps or linked specs, and no newer observed changes to the item. Skipped documents suppress recommendations. The Git checks below still apply. A changed linked plan stops the action. Recheck after adding documents.
 
 A project-relative path in a spec or a plan with open tasks is a reason to keep the folder. A similar feature name is a weaker clue. Counts cover the whole plan. Checked steps do not prove that a branch was merged or that files can be recreated. If no document matches, the folder remains unknown. Recheck after editing plans and rescan after changes to folders.
 
 The check reads at most 128 Markdown files of up to 256 KiB each and 4 MiB overall. Changed, linked, unreadable or oversized documents can leave gaps. It never executes instructions or follows links from the documents. Results stay in memory with the scan, outside diagnostics, exports and trend history. They never authorize cleanup.
+
+## Find leftover output without a plan
+
+Open **Cleanup → Likely generated leftovers**. This appears when a local artifact file or batch is older than the configured age threshold and every file matches a log, test report, numbered screenshot or compiled output pattern. Review the largest batches first. Mixed folders, holds and incomplete folders stay out. After a document check, directly referenced items leave this list and skipped documents suppress it. The scanner cannot identify who created a file. An old log can still be valuable.
+
+Choose **Check generated artifacts with Git** to narrow the existing artifact picker to those matches. Verify that you can recreate each selected item before confirming.
 
 ## Git cleanup on Windows
 

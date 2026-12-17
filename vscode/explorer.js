@@ -122,9 +122,44 @@ function reportTree(index, values, snapshot, samples=[]) {
   ])
   report.expanded = true
   const largest = section('Largest Folders','list-ordered','',()=>root.children.length || root.direct ? contents(root) : [note('Empty folder')])
+  function finishedPlans() {
+    if (!index.evidence?.finished) return []
+    const {finished,skipped}=index.evidence
+    const trees=index.worktrees.filter(d=>finished.has(d))
+    const containers=new Set(index.artifacts)
+    const artifacts=[...finished].filter(d=>containers.has(d.parent))
+    const group=(items,label,icon,command)=>items.length ? [
+      {label,icon,command:{title:label,command,arguments:['finished']},description:String(items.length)},
+      ...page(items.sort(bySize),item=>({
+        label:clean(localName(item)),icon,description:size(item.bytes),
+        children:()=>require('./evidence').describe(index.evidence,item).rows
+      }))
+    ] : []
+    return [section('Finished plans','check-all',finished.size+' to check',()=>[
+      note(skipped?'Some documents were skipped. Scan again for a complete check.':
+        finished.size?'All listed steps checked. Verify Git status and ownership before cleanup.':'No unchanged paths linked to fully checked plans.'),
+      ...group(trees,'Check worktrees from finished plans…','git-branch','agentCustodian.cleanWorktrees'),
+      ...group(artifacts,'Check artifacts from finished plans…','archive','agentCustodian.cleanArtifacts')
+    ])]
+  }
+  function generatedReview() {
+    const items=require('./evidence').leftovers(index).sort(bySize)
+    if (!items.length) return []
+    const total=items.reduce((sum,item)=>sum+item.bytes,0)
+    const label='Check generated artifacts with Git…'
+    return [section('Likely generated leftovers','history',items.length+(items.length===1?' item':' items')+' · '+size(total),()=>[
+      note('Only recognizable output files, unchanged for at least '+index.options.staleDays+' days. Verify before recycling.'),
+      ...(!index.evidence ? [action('Check Superpowers plans and specs…','book','agentCustodian.checkSuperpowers')] : []),
+      {label,icon:'archive',command:{title:label,command:'agentCustodian.cleanArtifacts',arguments:['leftovers']}},
+      ...page(items,item=>({label:clean(localName(item)),icon:item.children?'folder':'file',dir:item.children?item:item.parent,
+        description:size(item.bytes)+' · '+Math.floor((index.scannedAt-item.newest)/86400000)+'d ago',
+        tooltip:item.generatedFiles+' output file(s) matching logs, test reports, numbered screenshots or build outputs. Git status pending.'}))
+    ])]
+  }
   const agents = section('Agents & Worktrees','hubot','',()=>[
     action('Check Superpowers plans and specs…','book','agentCustodian.checkSuperpowers'),
     ...(index.evidence ? [note(index.evidence.readCount+' documents checked · '+index.evidence.skipped+' skipped · review only')] : []),
+    ...finishedPlans(),
     action('Scan Agent Storage…','search','agentCustodian.scanAgent'),
     section('Repository review','repo','',()=>require('./dist/repositories').repositoryRows(index)),
     ...(index.agentRoots.length ? page([...index.agentRoots].sort(bySize),d=>({
@@ -145,6 +180,8 @@ function reportTree(index, values, snapshot, samples=[]) {
   const cleanup = section('Cleanup','checklist',size(preview.bytes)+' to review',()=>[
     {label:process.platform==='win32' ? 'Preview first · Recycle Bin requires confirmation' : 'Read-only · no cleanup authorized',icon:'shield',
       tooltip:'Logical sizes only. Git status, active processes, holds and recovery are unverified.'},
+    ...finishedPlans(),
+    ...generatedReview(),
     action('Check and remove merged worktrees…','git-branch','agentCustodian.cleanWorktrees'),
     action('Check and recycle local artifacts…','archive','agentCustodian.cleanArtifacts'),
     ...(index.omittedArtifactFiles ? [note(index.omittedArtifactFiles+' files beyond the 1,000 direct artifact file limit')] : []),
@@ -232,7 +269,7 @@ function createPanel(api,context,notify=()=>{}) {
       notify()
     } finally { checking=false }
   }
-  async function gitCleanup(tree) {
+  async function gitCleanup(tree,scope) {
     if (recycling || checking || !live()) return
     if (!index) return api.window.showInformationMessage('Scan your main Git checkout first.')
     const original=index, batch=scans
@@ -241,7 +278,7 @@ function createPanel(api,context,notify=()=>{}) {
       await require('./gitCleanup').cleanup(api,index,tree,
         ()=>live() && original===index && batch===scans,()=>{
           if (batch===scans) { set([]); notify() }
-        })
+        },undefined,scope)
     } finally { recycling=false }
   }
   async function recycleSelected() {
@@ -325,8 +362,8 @@ function createPanel(api,context,notify=()=>{}) {
     try { await saved } catch { void api.window.showWarningMessage('Could not clear saved trends.') }
   }
   context.subscriptions.push(
-    api.commands.registerCommand('agentCustodian.cleanWorktrees',()=>gitCleanup(true)),
-    api.commands.registerCommand('agentCustodian.cleanArtifacts',()=>gitCleanup(false)),
+    api.commands.registerCommand('agentCustodian.cleanWorktrees',scope=>gitCleanup(true,scope)),
+    api.commands.registerCommand('agentCustodian.cleanArtifacts',scope=>gitCleanup(false,scope)),
     api.commands.registerCommand('agentCustodian.checkSuperpowers',checkSuperpowers),
     api.commands.registerCommand('agentCustodian.recycleSelected',recycleSelected),
     api.commands.registerCommand('agentCustodian.previewPlan', selectItems),

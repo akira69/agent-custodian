@@ -172,3 +172,40 @@ test('protected directories directly inside local artifacts never reach confirma
   assert.equal(h.modal,undefined,h.messages.join(' '))
   assert.deepEqual(h.trash,[])
 })
+
+test('finished plan picker isolates the named file and rechecks the plan before trash',async t=>{
+  const h=await project(t)
+  const plan=path.join(h.root,'docs','superpowers','plans','complete.md')
+  h.write(plan,'- [x] local_artifacts/trace.log\n- [x] .worktrees/done')
+  const index=await h.measure()
+  index.evidence=await require('../evidence').analyze(index,()=>true,()=>{})
+  const run=tree=>cleanup(h.api,index,tree,()=>true,()=>{},()=>true,'finished')
+  assert.equal(index.evidence.finished.size,2)
+  h.write(path.join(h.tree,'source.txt'),'dirty')
+  await run(true)
+  assert.equal(h.modal,undefined)
+  assert.ok(fs.existsSync(h.tree))
+  h.before=()=>h.write(plan,'- [ ] local_artifacts/trace.log')
+  await run(false)
+  assert.match(h.modal.detail,/trace.log/)
+  assert.doesNotMatch(h.modal.detail,/render.bin|draft.txt|record.txt/)
+  assert.deepEqual(h.trash,[])
+  assert.match(h.messages.join(' '),/Plan changed/)
+})
+
+test('leftovers filter offers only stale generated output and keeps the final confirmation',async t=>{
+  const h=await project(t,false)
+  const index=await h.measure()
+  index.scannedAt+=31*86400000
+  h.confirm=false
+  const offered=[]
+  const pick=h.api.window.showQuickPick
+  h.api.window.showQuickPick=(items,opts)=>{
+    offered.push(items.map(o=>o.item.name))
+    return pick(items,opts)
+  }
+  await cleanup(h.api,index,false,()=>true,()=>{},()=>true,'leftovers')
+  assert.deepEqual(offered,[['trace.log'],['trace.log']])
+  assert.match(h.modal.detail,/trace.log/)
+  assert.deepEqual(h.trash,[])
+})

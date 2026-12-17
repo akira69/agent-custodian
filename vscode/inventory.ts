@@ -32,6 +32,7 @@ export class Directory {
   fingerprint?: string
   purpose?: string
   outputFolder?: string
+  generatedFiles = 0
   newest: number
   keep = false
   containsProtected = false
@@ -145,7 +146,7 @@ export class Inventory {
   agentRoots: Directory[] = []
   worktrees: Directory[] = []
   artifacts: Directory[] = []
-  artifactFiles: {parent:Directory,name:string,bytes:number,dev:bigint,ino:bigint}[] = []
+  artifactFiles: {parent:Directory,name:string,bytes:number,newest:number,generatedFiles:number,protected:boolean,dev:bigint,ino:bigint}[] = []
   omittedArtifactFiles = 0
   sessions: Directory[] = []
   types = new Map<string,number>()
@@ -200,14 +201,21 @@ export class Inventory {
         this.documents.push({dir,name,stat})
       else this.omittedDocuments++
     }
-    if (artifactFolder.test(dir.name)) {
-      if (this.artifactFiles.length<1000) this.artifactFiles.push({parent:dir,name,bytes:size,dev:stat.dev,ino:stat.ino})
-      else this.omittedArtifactFiles++
-    }
     dir.direct += size
     dir.files++
     dir.newest = Math.max(dir.newest, Number(stat.mtimeMs))
     const family = recordFile(this.allTypes, this.allLargest, name, size, dir)
+    const output = (dir.purpose==='Local artifacts' || artifactFolder.test(dir.name)) &&
+      (/\.(?:log|pyc|pyo|tsbuildinfo|js\.map|css\.map|gcda|gcno)$/i.test(name) ||
+       /^(?:test-results?|junit|coverage|playwright-report|lcov)(?:[-_.][\w.-]+)?\.(?:xml|json|html|info)$/i.test(name) ||
+       /^(?:screenshot|test-failed|playwright-screenshot)[-_][\dT_.-]+\.(?:png|jpe?g|webp)$/i.test(name))
+    if (output) dir.generatedFiles++
+    if (artifactFolder.test(dir.name)) {
+      if (this.artifactFiles.length<1000) this.artifactFiles.push({parent:dir,name,bytes:size,dev:stat.dev,ino:stat.ino,
+        generatedFiles:Number(output),newest:Number(stat.mtimeMs),protected:family==='Archives and backups' || privateData(name,family) || stat.nlink>1n || name.startsWith('.') ||
+          /\.(?:md|rst|docx?|xlsx?|pptx?|pdf|zip|tar|tar\.gz|tgz|bak|dump|sql|7z|rar)$/i.test(name)})
+      else this.omittedArtifactFiles++
+    }
     if (stat.nlink > 1n || family==='Archives and backups' || privateData(name,family)) dir.containsProtected = true
     if (/\.(?:zip|tar|tar\.gz|tgz|bak|dump|sql|7z|rar)$/i.test(name)) {
       this.archiveBytes += size
@@ -239,6 +247,7 @@ export class Inventory {
     parent.bytes += dir.bytes
     parent.other += dir.other
     parent.files += dir.files
+    parent.generatedFiles += dir.generatedFiles
     parent.newest = Math.max(parent.newest, dir.newest)
     parent.containsProtected ||= dir.keep || dir.shared || dir.active || dir.protected || dir.containsProtected
   }

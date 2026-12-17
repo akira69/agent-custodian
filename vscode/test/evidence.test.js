@@ -83,3 +83,48 @@ test('numbered open tasks override checked bullet steps and fenced examples',asy
   assert.match(result.label,/Keep/)
   assert.match(result.rows[0].description,/2 open, 1 checked/)
 })
+
+test('finished plans shortlist exact paths only, with no open, newer, protected or partial evidence',async t=>{
+  const index=await fixture(t,{
+    'docs/superpowers/plans/release.md':'- [x] .worktrees/merged local_artifacts/batch local_artifacts/out.log local_artifacts/checkpoints local_artifacts/new local_artifacts/shared local_artifacts/spec',
+    'docs/superpowers/plans/pending.md':'- [ ] local_artifacts/shared',
+    'docs/superpowers/plans/empty.md':'local_artifacts/unknown',
+    'docs/superpowers/specs/retain.md':'local_artifacts/spec',
+    '.worktrees/merged/src':'a','.worktrees/release/src':'b',
+    'local_artifacts/batch/a':'c','local_artifacts/out.log':'d','local_artifacts/unrelated.log':'e',
+    'local_artifacts/checkpoints/a':'f','local_artifacts/new/a':'g','local_artifacts/shared/a':'h',
+    'local_artifacts/spec/a':'i','local_artifacts/unknown/a':'j'
+  })
+  for (const item of [...index.worktrees,...index.artifacts[0].children,...index.artifactFiles])
+    item.newest=item.name==='new'?Date.now()+60000:1
+  index.evidence=await check(index)
+  assert.deepEqual([...index.evidence.finished].map(d=>d.name).sort(),['batch','merged','out.log'])
+  const rows=require('../explorer').reportTree(index,[0,0,0,0,0,0,0],'')
+  const section=rows.find(r=>r.label==='Cleanup').children().find(r=>r.label==='Finished plans')
+  assert.equal(section.description,'3 to check')
+  assert.deepEqual(section.children().filter(r=>r.command).map(r=>r.command.arguments),[['finished'],['finished']])
+  index.omittedDocuments++
+  assert.equal((await check(index)).finished.size,0)
+})
+
+test('old output uses every file, skips mixed folders, holds, recent changes and unfinished references',async t=>{
+  const index=await fixture(t,{
+    'local_artifacts/run-7/worker.log':'a','local_artifacts/run-7/screenshot-2.png':'b',
+    'local_artifacts/mixed/render.log':'c','local_artifacts/mixed/client.md':'d',
+    'local_artifacts/saved/photo.png':'e','local_artifacts/fresh.log':'f',
+    'local_artifacts/held/.keep':'g','local_artifacts/held/log.log':'h',
+    'local_artifacts/test-results.xml':'i','local_artifacts/tasks/job.log':'j',
+    'docs/superpowers/plans/task.md':'- [ ] local_artifacts/tasks/job.log'
+  })
+  const {leftovers}=require('../evidence')
+  assert.equal(leftovers(index).length,0)
+  index.scannedAt+=31*86400000
+  index.artifactFiles.find(f=>f.name==='fresh.log').newest=index.scannedAt
+  assert.deepEqual(leftovers(index).map(d=>d.name).sort(),['run-7','tasks','test-results.xml'])
+  index.evidence=await check(index)
+  assert.deepEqual(leftovers(index).map(d=>d.name).sort(),['run-7','test-results.xml'])
+  const rows=require('../explorer').reportTree(index,[0,0,0,0,0,0,0],'')
+  const review=rows.find(r=>r.label==='Cleanup').children().find(r=>r.label==='Likely generated leftovers')
+  assert.match(review.description,/2 items.*3 B/)
+  assert.deepEqual(review.children().find(r=>r.command).command.arguments,['leftovers'])
+})

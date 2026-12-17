@@ -61,15 +61,17 @@ function references(text,project,entry,lookup,targets) {
     for (const match of tokens) {
       const token=(match[1]||match[0]).replace(/^\.\//,'').replace(/[.,:;]+$/,'')
       if ((!match[1] && !token.includes('/')) || !token || token.length>512 || token.startsWith('/') || token.includes(':')) continue
-      const parts=token.split('/')
+      const parts=token.replace(/\/$/,'').split('/')
       if (parts.includes('..') || parts.length>65) continue
       let d=project
-      for (const part of parts) {
-        if (!part) break
+      for (const [i,part] of parts.entries()) {
+        if (!part || !d.children) break
         if (!lookup.has(d)) lookup.set(d,new Map(d.children.map(child=>[child.name,child])))
         d=lookup.get(d).get(part)
         if (!d) break
-        if (targets.has(d)) paths.add(d)
+        if (!targets.has(d)) continue
+        if (i===parts.length-1) entry.explicit.add(d)
+        if (d.children || i===parts.length-1) paths.add(d)
       }
     }
   }
@@ -83,6 +85,12 @@ async function analyze(index,current,report) {
     for (const child of d.children) targets.add(child)
   }
   const linked=new Map(), lookup=new Map(), topics=new Map()
+  for (const file of index.artifactFiles) {
+    const parent=file.parent
+    if (!lookup.has(parent)) lookup.set(parent,new Map(parent.children.map(d=>[d.name,d])))
+    lookup.get(parent).set(file.name,file)
+    targets.add(file)
+  }
   let skipped=index.omittedDocuments, readCount=0, budget=4*1024*1024
   for (const doc of index.documents) {
     if (!current()) return
@@ -93,7 +101,7 @@ async function analyze(index,current,report) {
     try { text=await read(index,doc,current) }
     catch { skipped++; continue }
     if (!current()) return
-    const entry={doc,plan:doc.dir.purpose==='Superpowers plans',open:0,done:0}
+    const entry={doc,plan:doc.dir.purpose==='Superpowers plans',open:0,done:0,explicit:new Set()}
     const refs=references(text,project,entry,lookup,targets)
     for (const d of refs) {
       if (!linked.has(d)) linked.set(d,[])
@@ -106,7 +114,18 @@ async function analyze(index,current,report) {
     report(++readCount)
   }
   if (!current()) return
-  return {linked,topics,readCount,skipped}
+  const finished=new Set()
+  const trees=new Set(index.worktrees)
+  const containers=new Set(index.artifacts)
+  if (!skipped) for (const [item,refs] of linked) {
+    const tree=trees.has(item)
+    if (!tree && (!containers.has(item.parent) || item.protected || item.containsProtected || item.skipped)) continue
+    if (tree && item.skipped>1) continue
+    if (!tree && (linked.get(item.parent)||[]).some(e=>e.explicit.has(item.parent) && (!e.plan || e.open || !e.done))) continue
+    if (!refs.every(e=>e.plan && e.done>0 && !e.open && item.newest<=Number(e.doc.stat.mtimeMs))) continue
+    if (!held(item)) finished.add(item)
+  }
+  return {linked,topics,readCount,skipped,finished}
 }
 
 function describe(result,d) {
@@ -138,4 +157,28 @@ function describe(result,d) {
   rows.push({label:'Check for unique files and unmerged changes before cleanup.'})
   return {label,rows}
 }
-module.exports={analyze,describe}
+function held(item) {
+  for(let d=item;d;d=d.parent)
+    if (d.active || d.shared || d.keep || d.agent || (d.protected && d!==item && d!==item.parent)) return true
+  return false
+}
+
+function leftovers(index) {
+  if (!index.artifacts?.length || index.evidence?.skipped) return []
+  const cutoff=index.scannedAt-index.options.staleDays*86400000
+  const links=index.evidence?.linked
+  return [...index.artifacts.flatMap(d=>d.children),...index.artifactFiles].filter(item=>
+    item.generatedFiles && item.generatedFiles===(item.files??1) && item.newest<=cutoff &&
+    !item.protected && !item.containsProtected && !item.skipped && !held(item) &&
+    !links?.has(item) && !links?.get(item.parent)?.some(e=>e.explicit.has(item.parent)))
+}
+
+async function stillFinished(index,item,signal) {
+  try {
+    for (const entry of index.evidence.linked.get(item)) {
+      await read(index,entry.doc,()=>!signal.aborted)
+    }
+    return true
+  } catch { return false }
+}
+module.exports={analyze,describe,stillFinished,leftovers}

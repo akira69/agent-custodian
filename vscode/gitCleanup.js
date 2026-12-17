@@ -57,8 +57,10 @@ function evidence(index,item) {
   const links=index.evidence?.linked
   if (!links) return ''
   const refs=links.get(item) || (!item.children && links.get(item.parent)) || []
+  if (item.parent && (links.get(item.parent)||[]).some(e=>e.explicit?.has(item.parent) && (!e.plan || e.open)))
+    throw new Keep('Parent referenced by a spec or unfinished plan')
   check(!refs.some(e=>!e.plan || e.open),'Referenced by a spec or unfinished plan')
-  return refs.length ? ' · plan reference' : ''
+  return index.evidence?.finished?.has(item) ? ' · finished plan' : refs.length ? ' · plan reference' : ''
 }
 async function snapshot(index,item,tree,signal) {
   const target=await identity(index,item,tree)
@@ -98,6 +100,8 @@ const canonicalPath=p=>canonical(path.resolve(p))
 async function inspect(api,index,repo,item,base,tree,signal) {
   const target=await identity(index,item,tree)
   const why=evidence(index,item)
+  if (index.evidence?.finished?.has(item))
+    check(await require('./evidence').stillFinished(index,item,signal),'Plan changed or unavailable. Scan again')
   check(available(api,target),'Close editors, workspaces and active terminals first')
   const fingerprint=await snapshot(index,item,tree,signal)
   const record=tree && repo.trees.find(t=>same(t.folder,target))
@@ -110,7 +114,7 @@ function reason(error) {
   return error instanceof Keep ? error.message : 'Could not verify local Git or filesystem state'
 }
 
-async function cleanup(api,index,tree,current,invalidate,allow=personal) {
+async function cleanup(api,index,tree,current,invalidate,allow=personal,scope) {
   const {window,workspace}=api
   const root=index.folder
   const valid=()=>current() && workspace.isTrusted && !api.env.remoteName && api.env.uiKind===api.UIKind.Desktop
@@ -127,7 +131,10 @@ async function cleanup(api,index,tree,current,invalidate,allow=personal) {
     check(s.isDirectory() && s.dev===index.root.dev && s.ino===index.root.ino && same(root,await fs.realpath(root)))
     const repo=await repository(root)
     if (!valid()) return
-    const list=candidates(index,repo,tree)
+    const subset=scope==='finished' ? index.evidence?.finished :
+      scope==='leftovers' && !tree ? new Set(require('./evidence').leftovers(index)) : undefined
+    if (scope==='finished' && !subset) throw new Keep('Check Superpowers documents first')
+    const list=candidates(index,repo,tree).filter(item=>!subset || subset.has(item))
     if (!list.length) return window.showInformationMessage(tree?'No worktrees inside this scan.':'No local artifact files or subfolders in this scan.')
     let base
     if (tree) {
@@ -136,7 +143,7 @@ async function cleanup(api,index,tree,current,invalidate,allow=personal) {
       base=choices.length===1?choices[0].pair:(await window.showQuickPick(choices,{title:'Choose the local branch to verify merges against'}))?.pair
       if (!base || !valid()) return
     }
-    const options=list.map(item=>({item,label:relative(item).replaceAll('$(', '＄('),description:size(item.bytes)}))
+    const options=list.map(item=>({item,label:relative(item).replaceAll('$(', '＄('),description:size(item.bytes)+(index.evidence?.finished?.has(item)?' · finished plan':'')}))
     const selected=await window.showQuickPick(options,{canPickMany:true,
       title:tree?'Check worktrees against local '+base[0].slice(11):'Check local artifacts against Git',
       placeHolder:'Choose up to 10 items to check. Nothing is removed at this step.'})
