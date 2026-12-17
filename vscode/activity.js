@@ -46,6 +46,7 @@ function tracker(api,context,current,refresh,busy) {
   const {workspace,window,tasks}=api
   const state=context.workspaceState
   const records=new Map(state?.get?.(storage)??[])
+  const pending=new Map()
   let session,dialog=false,disposed=false
   const valid=()=>!disposed && workspace.isTrusted && !api.env.remoteName && api.env.uiKind===api.UIKind.Desktop
   const save=()=>Promise.resolve(state.update(storage,[...records])).catch(()=>window.showWarningMessage('Could not save local task observations.'))
@@ -53,11 +54,27 @@ function tracker(api,context,current,refresh,busy) {
     if (!index || !valid()) return
     for (const item of index.observations||[]) delete item.activity
     index.observations=[]
-    if (!records.size) return
+    // Some watchers coalesce an entire new directory into its parent event.
+    // Timing can only place a hold. It cannot establish task ownership.
+    const rootKey=hash(fold(index.folder))
+    const windows=pending.get(rootKey)||[]
+    const ready=windows.filter(w=>w.before.deref()!==index && index.measuredAt>=w.end)
+    if (!records.size && !ready.length) return
     const seen=new Map()
     let changed=false
     const repos=checkouts(index)
     const candidates=items(index)
+    if (ready.length) {
+      if (ready.length===windows.length) pending.delete(rootKey)
+      else pending.set(rootKey,windows.filter(w=>!ready.includes(w)))
+      for (const item of candidates) {
+        const key=target(index.folder,path.join(index.folder,nameOf(item)),repos)
+        if (!key || records.has(key.id) || records.size>=limit) continue
+        if (!ready.some(w=>item.newest>=w.start && item.newest<=w.end && !w.prior.has(key.id))) continue
+        records.set(key.id,{hold:true,label:'Unconfirmed activity',at:item.newest})
+        changed=true
+      }
+    }
     // A checkout can first appear on the rescan. Roll any earlier descendant
     // observations into a single held checkout rather than losing the hold.
     for (const item of candidates) {
@@ -106,6 +123,10 @@ function tracker(api,context,current,refresh,busy) {
       if (s.overlap) r.label='Overlapping tasks'
       if (ok) r.finished=Date.now()
     }
+    if (!disposed && valid()) {
+      const windows=pending.get(s.rootKey)||[]
+      pending.set(s.rootKey,[...windows.slice(-7),{start:s.start,end:Date.now(),prior:s.prior,before:s.before}])
+    }
     if (!disposed) {
       refresh()
       window.showInformationMessage('Tracking stopped. Scan again to match observed paths to current items.')
@@ -116,7 +137,10 @@ function tracker(api,context,current,refresh,busy) {
     const root=index.folder
     const watcher=workspace.createFileSystemWatcher(new api.RelativePattern(folder,'**/*'))
     const s=session={id:randomUUID(),listeners:[watcher],execution,overlap:false,full:false}
-    const prior=new Set()
+    s.start=Date.now()
+    s.rootKey=hash(fold(root))
+    s.before=new WeakRef(index)
+    const prior=s.prior=new Set()
     const repos=checkouts(index)
     for (const item of items(index)) prior.add(hash(fold(path.join(root,nameOf(item)))))
     const affected=e=>{
@@ -167,12 +191,13 @@ function tracker(api,context,current,refresh,busy) {
       const choices=folder && !index.agent && !index.root.protected ? [
         ...tasks.taskExecutions.filter(e=>e.task.scope===folder).map(execution=>({label:'Link running task · '+execution.task.name,execution})),
         {label:'Track a manual agent task'}] : []
-      if (records.size) choices.push({label:'Clear local task observations',clear:true})
+      if (records.size || pending.size) choices.push({label:'Clear local task observations',clear:true})
       if (!choices.length) return window.showInformationMessage('Scan an open local workspace root first.')
       const pick=await window.showQuickPick(choices,{title:'Task activity · watch worktrees and local artifacts only'})
       if (!pick || !valid() || busy()) return
       if (pick.clear) {
         if (await window.showWarningMessage('Clear task observations for this workspace?',{modal:true},'Clear')!=='Clear') return
+        pending.clear()
         records.clear()
         await save()
         refresh()

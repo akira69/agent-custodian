@@ -123,3 +123,21 @@ test('a nested task already running at opt-in prevents attribution after success
   h.events.exit({execution:root,exitCode:0})
   assert.equal(h.rescan().activity.hold,true)
 })
+
+test('a missed first batch is held once on the next scan and never grants ownership',async t=>{
+  const h=setup(t)
+  await h.command()
+  const newest=Date.now()
+  h.event('local_artifacts')
+  await h.command()
+  const scan={...h.index,measuredAt:Date.now(),scannedAt:Date.now()}
+  const make=(name,time)=>({name,parent:scan.parent,children:[],fingerprint:name,bytes:12,newest:time})
+  const job=make('new',newest)
+  scan.parent.children=[job,make('older',newest-60000),make('later',newest+60000)]
+  h.ledger.attach(scan)
+  assert.deepEqual(scan.observations,[job])
+  assert.equal(job.activity.hold,true)
+  assert.match(job.activity.label,/Unconfirmed/)
+  h.ledger.attach(scan)
+  assert.equal(h.ledger.count(),1)
+})

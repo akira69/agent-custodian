@@ -1,4 +1,4 @@
-# Agent Custodian 1.0 RC 5
+# Agent Custodian 1.0 RC 6
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
@@ -33,7 +33,7 @@ Find what takes up space in local projects and agent folders. Compare scans, pre
 Tracking is off by default. In a trusted desktop window, scan the open project root before starting work. Under **Agents & Worktrees → Manage task tracking**, choose a running VS Code task or a manual session for an external agent. Enter a short label such as Woody IT-42. Avoid secrets and private paths in labels.
 
 - Start a manual session before the agent begins. Choose **Finish or stop task tracking** when the task finishes. A linked VS Code task finishes automatically on process exit. Only exit code zero counts as success.
-- Rescan after finishing. **Task activity** matches observations to current worktrees and local artifacts. The first post-task scan establishes the baseline for subsequent comparisons. Labels also appear in the existing Git pickers. Storage totals count scanned files once. No automatic deletion.
+- Rescan after finishing. **Task activity** matches observations to current worktrees and local artifacts. The first post-task scan establishes the baseline for subsequent comparisons. Rescan before closing the window. If the watcher missed a new item and its newest timestamp falls inside the session, the next scan can show **Unconfirmed activity**. That places the item on hold without assigning it to the agent. The window retains up to eight pending time ranges per project. Labels also appear in the existing Git pickers. Storage totals count scanned files once. No automatic deletion.
 - One session runs per window. The outermost worktree or artifact batch gets one record. A second session touching it, overlapping VS Code tasks (including parent and nested scopes), pre-existing items, deletions, later metadata changes or incomplete work can place it on hold. Review these separately. Tracking blocks cleanup in this window while active.
 - Events show timing. They cannot prove authorship, detect concurrent agents outside VS Code or coordinate separate windows. Watch exclusions, missed events and edits before the first rescan can leave gaps. Keep a single window per project. This does not connect to Multica or change agent prompts.
 - Observations stay in memory until tracking stops. VS Code workspace state stores up to 1,000 hashed targets with labels, timestamps, session IDs, status and metadata fingerprints. No document contents or raw paths are stored by this feature. Use **Manage task tracking → Clear local task observations** to forget all observations for this workspace. Clearing removes activity holds. Existing Git checks and confirmation still apply.
