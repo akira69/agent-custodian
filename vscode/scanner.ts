@@ -98,23 +98,39 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   }
 
   const excluded = new Set(inventory?.options.exclusions)
+  function denied(error: unknown, path: string) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    // Root access and cleanup verification must still fail closed.
+    if (path === folder || fingerprint || (code !== 'EPERM' && code !== 'EACCES')) throw error
+    check()
+    skipped++
+    inventory?.inaccessible.push(relative(folder, path))
+  }
   async function visit(path: string, before: BigIntStats, depth: number, group: number, parent?: Directory, inheritDigest = false) {
-    const detail = inventory?.enter(path, before, group, parent)
-    // Stream metadata for cleanup candidates. A changed traversal order fails closed.
-    const digest = detail && (group < 3 || fingerprint || inheritDigest || detail.purpose==='Local artifacts' || detail.purpose==='Possible worktrees') ? createHash('sha256') : undefined
-    function record(name:string, s:BigIntStats) {
-      digest?.update(JSON.stringify([name,String(s.dev),String(s.ino),String(s.size),
-        String(s.mode),String(s.nlink),String(s.mtimeNs),String(s.ctimeNs)]))
-    }
-    record('',before)
-    const skippedBefore = skipped
-    await verify(path, before)
-    const dir = await opendir(path, {bufferSize: 64})
+    let dir
     try {
       await verify(path, before)
+      dir = await opendir(path, {bufferSize: 64})
+    } catch (error) {
+      denied(error, path)
+      return false
+    }
+    try {
+      await verify(path, before)
+      if (depth) folders++
+      if (count() === 1) report()
+      const detail = inventory?.enter(path, before, group, parent)
+      // Stream metadata for cleanup candidates. A changed traversal order fails closed.
+      const digest = detail && (group < 3 || fingerprint || inheritDigest || detail.purpose==='Local artifacts' || detail.purpose==='Possible worktrees') ? createHash('sha256') : undefined
+      function record(name:string, s:BigIntStats) {
+        digest?.update(JSON.stringify([name,String(s.dev),String(s.ino),String(s.size),
+          String(s.mode),String(s.nlink),String(s.mtimeNs),String(s.ctimeNs)]))
+      }
+      record('',before)
+      const skippedBefore = skipped
       for (;;) {
         check()
-        const item = await dir.read()
+        const item = await dir.read().catch(error => denied(error, path))
         check()
         if (!item) break
         const key = item.name.toLowerCase()
@@ -132,7 +148,8 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
           skipped++
         } else {
           const child = join(path, item.name)
-          const stat = await lstat(child, {bigint: true})
+          const stat = await lstat(child, {bigint: true}).catch(error => denied(error, child))
+          if (!stat) continue
           check()
           if (stat.isSymbolicLink() || stat.dev !== before.dev) {
             skipped++
@@ -152,9 +169,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
             if (detail) inventory!.file(detail, item.name, size, stat)
           } else if (stat.isDirectory() && depth < (inventory?.options.depth ?? 64)) {
             const index = groups.findIndex(names => names.has(key))
-            folders++
-            if (count() === 1) report()
-            await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group, detail, !!digest)
+            if (!await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group, detail, !!digest)) continue
             if (digest && detail) {
               record(item.name,stat)
               digest.update(detail.children[detail.children.length-1].fingerprint!)
@@ -165,15 +180,16 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         }
         if (count() === 1) report()
       }
+      await verify(path, before)
+      if (detail) {
+        detail.runMarkers = {ready:detail.ready,shared:detail.shared,active:detail.active}
+        detail.fingerprint = digest?.digest("hex")
+        detail.skipped = skipped - skippedBefore
+        inventory!.finish(detail)
+      }
+      return true
     } finally {
       await dir.close()
-    }
-    await verify(path, before)
-    if (detail) {
-      detail.runMarkers = {ready:detail.ready,shared:detail.shared,active:detail.active}
-      detail.fingerprint = digest?.digest("hex")
-      detail.skipped = skipped - skippedBefore
-      inventory!.finish(detail)
     }
   }
 

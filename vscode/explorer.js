@@ -112,13 +112,15 @@ function reportTree(index, values, snapshot, samples=[]) {
   const report = section('Report','custodian',size(root.bytes),()=>[
     action('Export summary as JSON…','export','agentCustodian.exportSummary'),
     action('Overview','graph','agentCustodian.dashboard'),
+    ...(index.inaccessible?.length ? [section('Access denied','warning',index.inaccessible.length+' skipped · partial scan',
+      ()=>index.inaccessible.map(name=>note(clean(name))))] : []),
     {...entry(root), description:'Measured folder', children:undefined},
     {label:values[0].toLocaleString()+' files',description:values[1].toLocaleString()+' subfolders'},
     section('Storage by category','pie-chart','',()=>labels.map((_,i)=>category(i))),
     ...(index.artifacts?.length ? [section('Local artifact folders','archive',String(index.artifacts.length),()=>dated(index.artifacts,true))] : []),
     largest,
     ...fileRows(index.allTypes,index.allLargest),
-    {label:values[2].toLocaleString()+' skipped',description:'Links, .git and exclusions',tooltip:snapshot}
+    {label:values[2].toLocaleString()+' skipped',description:'Includes links, .git and exclusions',tooltip:snapshot}
   ])
   report.expanded = true
   const largest = section('Largest Folders','list-ordered','',()=>root.children.length || root.direct ? contents(root) : [note('Empty folder')])

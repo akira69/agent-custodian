@@ -126,6 +126,7 @@ function classify(dir:Directory,name:string,family:string) {
 }
 
 export class Inventory {
+  readonly inaccessible: string[] = []
   readonly measuredAt = Date.now()
   documents: {dir:Directory,name:string,stat:BigIntStats}[] = []
   omittedDocuments = 0

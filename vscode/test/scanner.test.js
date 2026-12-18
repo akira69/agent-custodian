@@ -68,3 +68,48 @@ test('refuses unsafe integer totals', async t => {
   })
   await assert.rejects(scan(dir,yes,signal),/overflow/)
 })
+
+test('denied children are listed locally and block cleanup without losing readable siblings', async t => {
+  const root = tree(t)
+  const {Inventory} = require('../dist/inventory')
+  const index = new Inventory(root)
+  const cache = path.join(root,'.cache')
+  for (const name of ['open','resolve','stat']) {
+    const target = path.join(cache,name)
+    fs.mkdirSync(target,{recursive:true})
+    const op = {open:'opendir',resolve:'realpath',stat:'lstat'}[name]
+    const original = fs.promises[op]
+    t.mock.method(fs.promises,op,async (file,...args)=>{
+      if (file === target) throw Object.assign(Error(),{code:name==='open'?'EACCES':'EPERM'})
+      return original(file,...args)
+    })
+  }
+  fs.writeFileSync(path.join(cache,'ok'),'abc')
+  const values = await scan(root,yes,signal,30000,undefined,index)
+  assert.deepEqual(values,[1,1,3,0,0,3,0])
+  const report = require('../explorer').reportTree(index,values,'')[0]
+  const denied = report.children().find(row=>row.label==='Access denied')
+  assert.deepEqual(denied.children().map(row=>row.label).sort(),
+    ['open','resolve','stat'].map(name=>path.join('.cache',name)))
+  const plan = require('../plan').buildPlan(index,values,Date.now()+30*86400000)
+  assert.equal(plan.groups[2].findings[0].selectable,false)
+  await assert.rejects(scan(root,yes,signal,30000,undefined,new Inventory(root),true),{code:/^E(ACCES|PERM)$/})
+  await assert.rejects(scan(path.join(cache,'open'),yes,signal),{code:'EACCES'})
+})
+
+test('a denied directory read closes the handle and other I/O errors still stop the scan', async t => {
+  const root = tree(t)
+  const target = path.join(root,'blocked')
+  fs.mkdirSync(target)
+  fs.writeFileSync(path.join(root,'ok'),'x')
+  const original = fs.promises.opendir
+  let code = 'EACCES', closed = 0
+  t.mock.method(fs.promises,'opendir',async (file,...args)=>file === target ? {
+    async read() { throw Object.assign(Error(),{code}) },
+    async close() { closed++ }
+  } : original(file,...args))
+  assert.deepEqual(await scan(root,yes,signal),[1,1,1,0,0,0,1])
+  code = 'EIO'
+  await assert.rejects(scan(root,yes,signal),{code})
+  assert.equal(closed,2)
+})

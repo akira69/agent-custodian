@@ -1,4 +1,4 @@
-# Agent Custodian 1.0 RC 6
+# Agent Custodian 1.0.1
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
@@ -10,6 +10,8 @@ Find what takes up space in local projects and agent folders. Compare scans, pre
 2. Pick a project folder on a local drive. The scan starts immediately. You can cancel it from the progress notification.
 3. Open **Explorer → Agent Custodian → Report → Overview** to see the largest folders and files. Expand **Cleanup** to select items for a preview and inspect why actions are blocked.
 4. Scan the same folder again in the same workspace to see the size change under **Storage Trends**. Use the same drive letter and folder spelling each time.
+
+If Windows denies access to a nested file or folder, the scan continues. Expand **Report → Access denied** to see skipped paths relative to the selected folder. Totals cover only measured data. Incomplete folders cannot be selected for cleanup. Access to the selected folder itself is required. Copied diagnostics omit paths.
 
 ## Windows support
 
