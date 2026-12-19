@@ -33,6 +33,10 @@ export class Directory {
   purpose?: string
   outputFolder?: string
   generatedFiles = 0
+  gitMetadata = 0
+  activityDates?: ActivityDates
+  withinTree = false
+  generatedPath = false
   newest: number
   keep = false
   containsProtected = false
@@ -43,7 +47,7 @@ export class Directory {
   runMarkers?: {ready:boolean | 'invalid',shared:boolean,active:boolean}
   protected: boolean
   constructor(readonly name: string, readonly parent: Directory | undefined,
-              readonly group: number, readonly dev: bigint, readonly ino: bigint, modified: number) {
+              readonly group: number, readonly dev: bigint, readonly ino: bigint, readonly modified: number) {
     this.newest = modified
     const key = name.toLowerCase()
     this.agent = agents.get(key)
@@ -114,13 +118,34 @@ function privateData(name:string,family:string) {
     /^(?:\.env(?:\..*)?|.*\.(?:key|pem|pfx|pbix|db|sqlite3?))$/i.test(name)
 }
 
+const generatedFile = /\.(?:pyc|pyo|tsbuildinfo|js\.map|css\.map|class|o|pdb|gcda|gcno)$/i
+
+class ActivityDates {
+  source: number | null = null
+  any: number | null = null
+  unknown = 0
+  invalid = 0
+  details: {name:string, role:string, modified:number|null, bytes:number}[] = []
+
+  observe(role:string, time:number) {
+    if (role==='Unknown') this.unknown++
+    if (!Number.isFinite(new Date(time).getTime())) {
+      this.invalid++
+      return null
+    }
+    this.any = Math.max(this.any ?? time,time)
+    if (role==='Source') this.source = Math.max(this.source ?? time,time)
+    return time
+  }
+}
+
 function classify(dir:Directory,name:string,family:string) {
   if (dir.purpose==='Possible worktrees' || dir.purpose==='Agent data') return dir.purpose
   if (dir.purpose?.startsWith('Superpowers') && /\.md$/i.test(name)) return dir.purpose
   if (family==='Archives and backups' || dir.purpose==='Archives and backups') return 'Archives and backups'
   if (privateData(name,family)) return 'Models and data'
   if (dir.purpose==='Local artifacts') return dir.purpose
-  if (dir.purpose==='Likely generated' || /\.(?:pyc|pyo|tsbuildinfo|js\.map|css\.map|class|o|pdb|gcda|gcno)$/i.test(name)) return 'Likely generated'
+  if (dir.purpose==='Likely generated' || generatedFile.test(name)) return 'Likely generated'
   if (family==='Source and text' || family==='Data and documents') return 'Source and documents'
   return 'Unclassified'
 }
@@ -145,6 +170,7 @@ export class Inventory {
   archiveCount = 0
   backupFolders: Directory[] = []
   agentRoots: Directory[] = []
+  private detailBudget = 4096
   worktrees: Directory[] = []
   artifacts: Directory[] = []
   artifactFiles: {parent:Directory,name:string,bytes:number,newest:number,mtimeNs:bigint,ctimeNs:bigint,generatedFiles:number,protected:boolean,dev:bigint,ino:bigint}[] = []
@@ -159,6 +185,8 @@ export class Inventory {
   enter(path: string, stat: BigIntStats, group: number, parent?: Directory) {
     const dir = new Directory(basename(path), parent, group, stat.dev, stat.ino, Number(stat.mtimeMs))
     const key = dir.name.toLowerCase()
+    dir.withinTree = !!parent?.withinTree
+    dir.generatedPath = group < 3 || !!parent?.generatedPath || generated.has(key) || artifactFolder.test(key)
     if (group===3) dir.purpose = this.agent ? 'Agent data' : purpose(path,dir)
     if (!parent) {
       this.root = dir
@@ -179,6 +207,8 @@ export class Inventory {
     if (['checkpoints','snapshot','snapshots'].includes(key)) this.checkpoints.push(dir)
     if (['sessions','archived_sessions','session-state','chatsessions','chateditingsessions','agentsessiondata','file-history','github.copilot-chat'].includes(key)) this.sessions.push(dir)
     if (parent && worktreeParent(parent.name.toLowerCase())) {
+      dir.withinTree = true
+      dir.activityDates = new ActivityDates()
       this.worktrees.push(dir)
       dir.protected = true
     }
@@ -206,6 +236,20 @@ export class Inventory {
     dir.files++
     dir.newest = Math.max(dir.newest, Number(stat.mtimeMs))
     const family = recordFile(this.allTypes, this.allLargest, name, size, dir)
+    const role = dir.generatedPath || generatedFile.test(name) ? 'Generated / dependency'
+      : (family==='Source and text' || family==='Data and documents') && !privateData(name,family) ? 'Source' : 'Unknown'
+    let relative = name
+    for (let d: Directory | undefined = dir; d?.withinTree; d=d.parent) {
+      const dates = d.activityDates
+      if (dates) {
+        const modified = dates.observe(role,Number(stat.mtimeMs))
+        if (dates.details.length < 32 && this.detailBudget && relative.length <= 1024) {
+          dates.details.push({name:relative,role,modified,bytes:size})
+          this.detailBudget--
+        }
+      }
+      if (this.detailBudget && relative.length <= 1024) relative = d.name+'/'+relative
+    }
     const output = (dir.purpose==='Local artifacts' || artifactFolder.test(dir.name)) &&
       (/\.(?:log|pyc|pyo|tsbuildinfo|js\.map|css\.map|gcda|gcno)$/i.test(name) ||
        /^(?:test-results?|junit|coverage|playwright-report|lcov)(?:[-_.][\w.-]+)?\.(?:xml|json|html|info)$/i.test(name) ||
@@ -245,6 +289,7 @@ export class Inventory {
     if (dir.group === 3) dir.other += dir.direct
     const parent = dir.parent
     if (!parent) return
+    parent.gitMetadata += dir.gitMetadata
     parent.bytes += dir.bytes
     parent.other += dir.other
     parent.files += dir.files

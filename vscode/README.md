@@ -151,3 +151,22 @@ These checks cover receipt structure and metadata only. No archive is opened, ex
 ## Limits of automatic cleanup
 
 Expand a selected item to see which checks block automated cleanup. Imported reports and matching hashes cannot authorize changes. Quarantine, automatic cleanup, restore, hold changes, archive transfers, purge and shared mutations are unavailable.
+
+## Desktop Summary (private candidate)
+
+Scan a stable local folder containing worktrees. Use the table icon in the view title or **Report → Summary** to open the editor. Tab to a column and press Enter to sort, or select a worktree name for file details and Reveal in Explorer. The question preview never includes scan data by default. Copy is optional. Nothing is sent.
+
+For offline HTML use the source checkout with Node 20+ after the TypeScript build in TESTING.md. From the repository root, in a UTF-8 shell, redirect to a **new private file outside the scanned folder**.
+
+```sh
+node vscode/summary-cli.js /absolute/local/fixture > summary.html
+```
+
+Open the file locally in a browser with JavaScript enabled. It contains relative filenames, so treat it as private. The CLI uses default folder scan options. No workspace trends, reveal operation or server are required. The Python report command and the JSON export retain their existing contracts.
+
+### Reading the dates
+
+- Like Explorer, Summary treats direct children of worktrees, workspaces and names ending in .worktrees as possible checkouts. Relative paths identify ties. Source is an estimate based on Inventory's Source and text or Data and documents families, excluding private data. The scanner's dependency, build and cache categories, recognized output folders (including coverage, test-results and local artifacts) and generated suffixes take precedence. Everything else is unknown. No file contents or Git history are needed.
+- The default is the oldest of the newest source edits. Unknown roles make the source date unknown even if another file looks old. Newest file includes rebuilds and unclassified files. Folder metadata is separate. Ages use whole 24-hour days at the UTC measurement start. They never establish last use or permission to remove anything.
+- Git metadata is outside scope. Other skips, including links, filters, depth limits and denied access, leave observed counts and details visible but make affected totals and maxima unknown. Other report sections summarize observations and can overlap.
+- Each file updates the dates before display limits apply. Details retain up to 32 observations per worktree and 4096 per scan, with relative names up to 1024 UTF-16 units. The page includes the first 2048 worktrees encountered, 50 at a time. If the limit is reached, scan a smaller parent before comparing. Sorting and filtering operate on the included set.

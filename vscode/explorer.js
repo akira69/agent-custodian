@@ -111,6 +111,7 @@ function reportTree(index, values, snapshot, samples=[]) {
   }
   const report = section('Report','custodian',size(root.bytes),()=>[
     action('Export summary as JSON…','export','agentCustodian.exportSummary'),
+    action('Summary','table','agentCustodian.summary'),
     action('Overview','graph','agentCustodian.dashboard'),
     ...(index.inaccessible?.length ? [section('Access denied','warning',index.inaccessible.length+' skipped · partial scan',
       ()=>index.inaccessible.map(name=>note(clean(name))))] : []),
@@ -359,6 +360,25 @@ function createPanel(api,context,notify=()=>{}) {
     const doc = await api.workspace.openTextDocument({language:'plaintext',content})
     if (live()) await api.window.showTextDocument(doc)
   }
+  let summaryPanel
+  function openSummary() {
+    if (!live() || !index) return api.window.showInformationMessage('Scan a local folder to open Summary.')
+    if (summaryPanel) return summaryPanel.reveal()
+    const current = index
+    const {model,html} = require('./summary')
+    const data = model(current,totals,samples,true)
+    const allowed = new Map(data.rows.map((row,i)=>[row.id,current.worktrees[i]]))
+    const panel = summaryPanel = api.window.createWebviewPanel('custodianSummary','Agent Custodian · Summary',
+      api.ViewColumn.Active,{enableScripts:true,localResourceRoots:[],enableCommandUris:false})
+    panel.onDidDispose(()=>{ if (summaryPanel===panel) summaryPanel=undefined })
+    panel.webview.onDidReceiveMessage(message=>{
+      if (panel!==summaryPanel || current!==index || !live() || !allowed.has(message?.id)) return
+      const row = {dir:allowed.get(message.id)}
+      active.add(row)
+      return reveal(row)
+    })
+    panel.webview.html = html(data)
+  }
   function openDashboard() {
     if (!live() || !index) return api.window.showInformationMessage('Scan a local folder to open the dashboard.')
     if (view) return view.reveal()
@@ -391,6 +411,7 @@ function createPanel(api,context,notify=()=>{}) {
     api.commands.registerCommand('agentCustodian.previewPlan', selectItems),
     api.commands.registerCommand('agentCustodian.switchFolder',switchFolder),
     api.commands.registerCommand('agentCustodian.exportSummary',exportSummary),
+    api.commands.registerCommand('agentCustodian.summary',openSummary),
     api.commands.registerCommand('agentCustodian.dashboard',openDashboard),
     api.commands.registerCommand('agentCustodian.clearTrends',clearTrends)
   )
@@ -463,6 +484,7 @@ function createPanel(api,context,notify=()=>{}) {
   function show(scan) {
     targets.clear()
     active = new WeakSet()
+    summaryPanel?.dispose()
     view?.dispose()
     picker++
     selection = undefined

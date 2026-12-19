@@ -289,3 +289,26 @@ test('a late picker cannot restore a selection cleared by a newer picker',async 
   await stale
   assert.equal(panel.children(get('Cleanup')).some(row=>row.label==='Selected for review'),false)
 })
+
+test('Summary opens from Report and reveals only enumerated folders from this scan',async t=>{
+  const {api,commands,get,called,panel,root}=await fixture(t,{'worktrees/alpha/code.js':1})
+  let receive, dispose
+  const webview={onDidReceiveMessage(fn){receive=fn}}
+  api.ViewColumn={Active:1}
+  api.window.createWebviewPanel=(type,title,column,opts)=>{
+    assert.equal(column,1)
+    assert.deepEqual(opts.localResourceRoots,[])
+    assert.equal(opts.enableCommandUris,false)
+    return {webview,onDidDispose(fn){dispose=fn},dispose(){dispose()}}
+  }
+  commands[get('Report','Summary').command.command]()
+  assert.match(webview.html,/worktrees\/alpha/)
+  await receive({id:'../alpha'})
+  assert.equal(called.length,0)
+  await receive({id:'worktrees/alpha'})
+  assert.equal(called[0][0],'revealInExplorer')
+  assert.equal(called[0][1].fsPath,path.join(root,'worktrees','alpha'))
+  panel.set([])
+  await receive({id:'worktrees/alpha'})
+  assert.equal(called.length,1)
+})

@@ -143,7 +143,10 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
           if (key === '.active') detail.active = true
           if (detail.keep || detail.shared || detail.active) detail.containsProtected = true
         }
-        if (detail && key === '.git') inventory!.repositories.push(detail)
+        if (detail && key === '.git') {
+          inventory!.repositories.push(detail)
+          detail.gitMetadata++
+        }
         if (excluded.has(key) || key === '.git' || item.isSymbolicLink() || !validName(item.name)) {
           skipped++
         } else {

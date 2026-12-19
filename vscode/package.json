@@ -37,6 +37,7 @@
       { "command": "agentCustodian.importHistory", "title": "Agent Custodian · Review Active History File" },
       { "command": "agentCustodian.switchFolder", "title": "Agent Custodian · Switch Measured Folder" },
       { "command": "agentCustodian.exportSummary", "title": "Agent Custodian · Export Folder Summary" },
+      { "command": "agentCustodian.summary", "title": "Agent Custodian · Summary", "icon": "$(table)" },
       { "command": "agentCustodian.dashboard", "title": "Agent Custodian · Open Dashboard", "icon": "$(graph)" },
       { "command": "agentCustodian.clearTrends", "title": "Agent Custodian · Clear Workspace Trends" },
       { "command": "agentCustodian.revealFolder", "title": "Agent Custodian · Reveal Folder", "icon": "$(folder-opened)" },
@@ -55,6 +56,7 @@
         { "command": "agentCustodian.revealFolder", "when": "view == agentCustodian.report && viewItem == custodianFolder", "group": "inline" }
       ],
       "view/title": [
+        { "command": "agentCustodian.summary", "when": "view == agentCustodian.report", "group": "navigation@4" },
         { "command": "agentCustodian.dashboard", "when": "view == agentCustodian.report", "group": "navigation@3" },
         { "command": "agentCustodian.scanAgent", "when": "view == agentCustodian.report", "group": "navigation@2" },
         { "command": "agentCustodian.refreshFolder", "when": "view == agentCustodian.report", "group": "navigation" }

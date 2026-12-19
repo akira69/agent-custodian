@@ -640,3 +640,5 @@ PRs that add an agent's worktree or log location are welcome. Please include a l
 ## License
 
 [MIT](LICENSE)
+
+For a private, interactive HTML snapshot of worktree dates from the command line, see [Desktop Summary](vscode/README.md#desktop-summary-private-candidate). It uses the same local scanner as the VS Code extension.
