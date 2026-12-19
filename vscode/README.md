@@ -1,4 +1,4 @@
-# Agent Custodian 1.0.1
+# Agent Custodian 1.1.0
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 

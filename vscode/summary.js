@@ -171,14 +171,16 @@ function mount(data) {
 }
 
 function html(data) {
+  const logo = require('node:fs').readFileSync(require('node:path').join(__dirname, 'icon.png'), 'base64')
   const json=JSON.stringify(data).replaceAll('<','\\u003c').replaceAll('&','\\u0026')
   const script='('+mount.toString()+')(JSON.parse(document.getElementById("snapshot").textContent))'
   const hash=createHash('sha256').update(script.replace(/\r\n/g,'\n')).digest('base64')
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Agent Custodian · Summary</title><style>
 :root{color-scheme:light dark;--accent:var(--vscode-textLink-foreground,light-dark(#005c65,#72dbcd));--line:color-mix(in srgb,currentColor 20%,transparent)}
 body{font:14px/1.55 var(--vscode-font-family,system-ui);margin:32px auto;padding:0 3%;max-width:1250px;overflow-wrap:anywhere}
+header{display:flex;align-items:center;gap:16px}header img{flex:none}
 h1,h2{letter-spacing:-.03em;margin:20px 0 4px}h1{font-size:30px}small,#scope{display:block;color:var(--accent)}
 button,input,select,textarea{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);padding:6px 10px;border-radius:5px}
 button,summary{cursor:pointer;font-weight:600;color:var(--accent)}button:disabled{opacity:.55;cursor:default}
@@ -189,7 +191,7 @@ th:last-child{width:15%}td button,th button{border:none;padding:2px 0;text-align
 [aria-sort=ascending] button:after{content:' ↑'}[aria-sort=descending] button:after{content:' ↓'}
 [aria-expanded=false]:before{content:'+ '}[aria-expanded=true]:before{content:'− '}
 details{padding:12px;border-bottom:1px solid var(--line)}textarea{display:block;width:90%;margin:10px 0}
-</style></head><body><header>AGENT CUSTODIAN &nbsp; / &nbsp; SUMMARY <span id="scope"></span></header>
+</style></head><body><header><img src="data:image/png;base64,${logo}" alt="" width="64" height="64"><div><strong>Agent Custodian</strong> / Worktree summary<span id="scope"></span></div></header>
 <p id="stats"></p><main><h1>Which worktrees need a closer look?</h1>
 Compare source changes with rebuilds. Dates are UTC at scan time. Age alone never authorizes removal.
 <nav aria-label="Filter worktrees"><label>Name <input type="search" id="query"></label>

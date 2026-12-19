@@ -42,6 +42,10 @@ test('CLI and editor data match, including rebuild and separate directory metada
   const page=execFileSync(process.execPath,[path.join(__dirname,'../summary-cli.js'),root],{encoding:'utf8'})
   const cli=JSON.parse(page.match(/id="snapshot">(.+?)<\/script>/s)[1])
   assert.equal(html({...data,at:cli.at}),page)
+  const logo=page.match(/<header><img src="data:image\/png;base64,([^"]+)"/)
+  assert.ok(logo)
+  assert.deepEqual(Buffer.from(logo[1],'base64'),fs.readFileSync(path.join(__dirname,'../icon.png')))
+  assert.ok(page.includes('img-src data:;'))
 })
 
 test('unclassified content prevents a source inference only',async t=>{
@@ -85,8 +89,11 @@ test('late source survives the sample limit across 463694 synthetic observations
   assert.equal(data.rows[0].details.length,32)
   assert.equal(data.rows[0].files,463694)
   const page=html(data)
-  assert.doesNotMatch(page,/<img|https?:\/\//)
-  assert.ok(page.length<24000)
+  const icon=fs.readFileSync(path.join(__dirname,'../icon.png'),'base64')
+  const expected=`<img src="data:image/png;base64,${icon}" alt="" width="64" height="64">`
+  assert.ok(page.includes(expected))
+  assert.doesNotMatch(page.replace(expected,''),/<img|https?:\/\//)
+  assert.ok(page.length-icon.length<24000)
 })
 
 // Minimal DOM double exercises the emitted script without an installed browser.
