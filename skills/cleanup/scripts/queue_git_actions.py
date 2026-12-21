@@ -9,9 +9,10 @@ import queue_core
 import queue_git
 import recovery
 import run_archive
+from queue_disk_policy import Policy
 
 
-def restores(profile, locals_by_id, live, pins, clones):
+def restores(profile, locals_by_id, live, policy, clones):
     for path in Path(profile["_state"]).glob("branch-*.json"):
         receipt = queue_core._read(path)
         key = queue_core._digest(receipt)
@@ -43,7 +44,7 @@ def restores(profile, locals_by_id, live, pins, clones):
         ):
             continue
         evidence["name"] = name
-        if queue_git._blocker(evidence, local, info, profile, pins, clones[project] > 1):
+        if queue_git._blocker(evidence, local, info, profile, policy, clones[project] > 1):
             continue
         del evidence["name"]
         if queue_git._git(repo, "for-each-ref", "--format=%(objectname)%(symref)", ref) != receipt["tip"]:
@@ -78,7 +79,7 @@ def _check_local(row, profile):
         or local["busy"]
         or any(b != name and b.casefold() == name.casefold() for b in local["branches"])
         or local["owners"] != [os.getuid(), os.getuid()]
-        or queue_git._pinned(repo, queue_git._pins(profile))
+        or queue_git._pinned(repo, Policy(profile))
     ):
         raise ValueError("Local branch, owner, target, reservation or transport changed")
 
@@ -169,6 +170,7 @@ def execute(row, profile):
     inventory.guard_multica(state, repo, row["path"])
     with recovery.claim(state, [repo, row["path"]]):
         if row["action"] == "remove-worktree":
+            recovery.host_id(state, create=True)
             result = recovery.save_worktree(
                 queue_git._entry(row),
                 state / "recovery",

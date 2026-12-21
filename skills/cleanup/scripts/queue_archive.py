@@ -230,7 +230,7 @@ def _review(profile, fd, key, access):
             covered.add(source)
             independent = _independent(profile["archive"], source, files)
             if independent:
-                yield _offer(
+                retirement = _offer(
                     source,
                     "retire",
                     f"Reverify and remove this run. Keep {independent['path']}",
@@ -239,6 +239,9 @@ def _review(profile, fd, key, access):
                     inventory=item["inventory"],
                     **evidence,
                 )
+                # The disk provider already counted the inspected allocation.
+                retirement.update(volume=item["volume"], savings=item["bytes"], uncertainty=item["uncertainty"])
+                yield retirement
             else:
                 yield row(source, "retain", "keep", "Keep this run. No verified independent copy or rebuild.")
         except (*ERRORS, KeyError, TypeError) as exc:
@@ -392,7 +395,7 @@ def _recover(profile, item, fd, key, work):
     _recheck(profile, item, receipt, record)
     run_archive.remove_verified(stamps, state=work.parent.parents[1])
     _save(receipt, record, "retired", key)
-    return {"receipt": str(receipt), "retired": item["path"]}
+    return {"receipt": str(receipt), "retired": item["path"], "confirmed_freed_bytes": None}
 
 
 def apply(row, profile):

@@ -11,6 +11,7 @@ import agent_cleanup
 import queue_core
 import queue_github
 import recovery
+from queue_disk_policy import marked
 
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
 GH_URL = re.compile(
@@ -61,24 +62,23 @@ def _unknown(path, reason):
     return _row("git-source", str(path), "", str(path), "unknown", reason, incomplete=True)
 
 
-def _discover(profile):
+def _discover(policy):
     """Follow explicit roots only. Linked copies are enumerated from their common repository."""
-    explicit = {Path(p).resolve() for p in profile["repositories"]}
-    roots = {Path(p).resolve() for p in profile["roots"]}
+    explicit = {p.resolve() for p in policy.projects}
     candidates = set(explicit)
-    for root in roots:
-        for parent, dirs, files in os.walk(root, onerror=agent_cleanup.raise_walk_error):
-            if ".git" in dirs:
-                dirs.remove(".git")
-                candidates.add(Path(parent))
-            elif ".git" in files and not (Path(parent) / ".git").is_symlink():
-                # Never follow a repository's .git pointer beyond authorized scope.
-                admin = recovery.gitdir_target(Path(parent) / ".git")
-                if admin and admin.parent.name == "worktrees" and len(admin.parents) >= 3:
-                    main = admin.parents[2]
-                    if main.resolve() == main and (main in explicit or any(main.is_relative_to(r) for r in roots)):
-                        candidates.add(main)
-    return explicit, roots, candidates
+    for marker in policy.git_markers:
+        if not any(p in policy.roots for p in marker.parents) or marker.is_symlink():
+            continue
+        if marker.is_dir():
+            candidates.add(marker.parent)
+        else:
+            # Never follow a repository's .git pointer beyond authorized scope.
+            admin = recovery.gitdir_target(marker)
+            if admin and admin.parent.name == "worktrees" and len(admin.parents) >= 3:
+                main = admin.parents[2]
+                if main.resolve() == main and (main in explicit or any(main.is_relative_to(r) for r in policy.roots)):
+                    candidates.add(main)
+    return explicit, candidates
 
 
 def _config(repo, *options):
@@ -210,15 +210,12 @@ def _hold(name, profile, target, default):
     )
 
 
-def _pinned(path, pins):
+def _pinned(path, policy):
     return (
-        agent_cleanup.protected(path, pins, inspected=True)
-        or any(os.path.lexists(path / marker) for marker in (".keep", ".shared", ".active", ".archive-ready"))
-        or any(
-            part.casefold() in {".codex", ".claude", ".cursor", ".worktrees", ".copilot", ".multica"}
-            or part.endswith(".worktrees")
-            for part in path.parts
-        )
+        policy.hold(path)
+        or "agent-runs" in path.parts
+        or marked(path)
+        or any(marked(parent) for parent in path.parents)
     )
 
 
@@ -289,7 +286,7 @@ def _tracking(local, name):
     return tracking
 
 
-def _blocker(row, local, live, profile, pins, duplicate):
+def _blocker(row, local, live, profile, policy, duplicate):
     name = row["name"]
     if _hold(name, profile, row["target"], row["default"]) or row["protected"]:
         return "keep", "Default, protected, pinned or long-lived branch"
@@ -308,8 +305,8 @@ def _blocker(row, local, live, profile, pins, duplicate):
     repo = local["repo"]
     if duplicate:
         return "keep", "Multiple local clones have this GitHub identity"
-    if _pinned(repo, pins) or local["busy"]:
-        return "keep", "Managed or pinned repository, lock or interrupted Git operation"
+    if _pinned(repo, policy) or local["busy"]:
+        return "keep", "Managed, active or pinned repository, dependency, lock or interrupted Git operation"
     if os.name != "posix" or local["owners"] != [os.getuid(), os.getuid()]:
         return "unknown", "Local repository ownership unavailable"
     ref = "refs/heads/" + name
@@ -360,7 +357,7 @@ def _entry(row):
     }
 
 
-def _checkout(tree, local, profile, group, pins, roots, blocker):
+def _checkout(tree, local, profile, group, policy, blocker):
     repo, path = local["repo"], Path(tree["path"])
     name = tree["branch"]
     row = _row(
@@ -381,13 +378,17 @@ def _checkout(tree, local, profile, group, pins, roots, blocker):
     if blocker:
         row.update(status=blocker[0], reason=blocker[1])
         return row
-    if tree["locked"] or not any(path.is_relative_to(p) for p in roots) or path.resolve() != path:
+    if not policy.checkout_scope(path):
+        row.update(reason="Configure a parent directory in roots. Keep scan roots outside the checkout.")
+        return row
+    if tree["locked"] or path.resolve() != path:
         row.update(reason="Locked, unavailable or outside authorized roots")
         return row
-    if _pinned(path, pins) or agent_cleanup.in_use(str(path), agent_cleanup.process_cwds()):
-        row.update(reason="Managed, pinned or in active use")
+    if _pinned(path, policy):
+        row.update(reason="Managed, pinned, in active use or needed by another path")
         return row
     try:
+        policy.check(path)
         # Filters may execute external programs even for status. Check before inspecting a checkout.
         if recovery.linked_checkout(path, repo) != (path, repo, name):
             raise ValueError("Unverified checkout pointer")
@@ -472,7 +473,7 @@ def _evidence(local, live, profile, name, checkouts):
     return evidence
 
 
-def _review(local, live, profile, pins, roots, authorized, duplicate):
+def _review(local, live, profile, policy, authorized, duplicate):
     project = local["project"] if local else live["project"].casefold()
     repo = local["repo"] if local else ""
     branches = local["branches"] if local else {}
@@ -489,7 +490,7 @@ def _review(local, live, profile, pins, roots, authorized, duplicate):
         base, here, there = evidence["base"], evidence["local_tip"], evidence["remote_tip"]
         common = dict(evidence, name=name)
         try:
-            blocker = _blocker(common, local, live, profile, pins, duplicate)
+            blocker = _blocker(common, local, live, profile, policy, duplicate)
             if spellings[name.casefold()] > 1:
                 blocker = ("keep", "Ambiguous branch spelling across filesystems")
             if local and not authorized:
@@ -498,7 +499,7 @@ def _review(local, live, profile, pins, roots, authorized, duplicate):
             blocker = ("unknown", "Cannot verify branch policy")
             common["incomplete"] = True
         for tree in checkouts[name]:
-            worktree = _checkout(tree, local, profile, group, pins, roots, blocker)
+            worktree = _checkout(tree, local, profile, group, policy, blocker)
             worktree.update(evidence)
             yield worktree
         history = {}
@@ -552,14 +553,9 @@ def _review(local, live, profile, pins, roots, authorized, duplicate):
             yield row
 
 
-def _pins(profile):
-    pins = agent_cleanup.protected_paths(None, metadata_only=True)
-    for key in ("managed_roots", "protected_paths", "task_roots"):
-        pins.update(Path(p).resolve() for p in profile[key])
-    return pins
-
-
 def scan(profile, github=False):
+    import queue_disk
+
     rows = []
     live = {}
     names = {p.casefold() for p in profile["github_repositories"]}
@@ -572,8 +568,8 @@ def scan(profile, github=False):
                     _unknown(name, "Cannot verify GitHub repository, branches, PRs or policy. Check access.")
                 )
     queue_github.correlate(live)
-    explicit, roots, candidates = _discover(profile)
-    pins = _pins(profile)
+    policy = queue_disk.dependencies(profile)
+    explicit, candidates = _discover(policy)
     locals_by_id = {}
     for repo in sorted(candidates, key=lambda p: (p not in explicit, str(p))):
         try:
@@ -590,20 +586,19 @@ def scan(profile, github=False):
                 local,
                 live.get(project),
                 profile,
-                pins,
-                roots | explicit,
+                policy,
                 local["repo"] in explicit,
                 clones[project] > 1,
             )
         )
     for name in names - represented:
         if name in live:
-            rows.extend(_review(None, live[name], profile, pins, roots, False, False))
+            rows.extend(_review(None, live[name], profile, policy, False, False))
         elif not github:
             rows.append(_row("git-source", name, "", name, "unknown", "Enable --github for remote inventory"))
     from queue_git_actions import restores
 
-    rows.extend(restores(profile, locals_by_id, live, pins, clones))
+    rows.extend(restores(profile, locals_by_id, live, policy, clones))
     return rows
 
 

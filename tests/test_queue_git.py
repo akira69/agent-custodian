@@ -8,13 +8,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"))
 import agent_cleanup
 import queue_core
-import recovery
 import run_archive
 
 import queue_git
@@ -44,7 +44,6 @@ class GitQueue(unittest.TestCase):
         self.state = self.root / "private"
         self.queue = self.state / "queue" / "profile"
         self.queue.mkdir(mode=0o700, parents=True)
-        recovery.host_id(self.state, create=True)
         for hook in (
             patch.dict(os.environ, HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1"),
             patch.object(agent_cleanup, "STATE_DIR", self.state),
@@ -144,6 +143,28 @@ class GitQueue(unittest.TestCase):
             queue_core._finding("git", row, self.profile)
         return rows
 
+    def review(self, operation, **options):
+        path = self.root / "review.json"
+        if not path.exists():
+            config = {k: v for k, v in self.profile.items() if not k.startswith("_")}
+            queue_core._write(path, dict(version=1, **config))
+            self.profile["_state"] = str(self.state / "queue" / queue_core._digest(str(path))[:24])
+        opts = SimpleNamespace(operation=operation, profile=path, github=False, remote=False, **options)
+        result = queue_core.run(opts, self.state)
+        self.assertFalse(result.get("partial") or result.get("failed"), result.get("sources", result))
+        return result
+
+    def checkout(self):
+        linked = self.root / "trees" / "checkout"
+        git(self.repo, "worktree", "add", "-q", str(linked), "done")
+        self.profile["roots"].append(str(linked.parent))
+        return linked
+
+    def complete_checkout(self):
+        row = finding(self.review("scan")["items"], kind="worktree")
+        self.review("complete", ids=[row["id"]])
+        return finding(self.review("scan")["items"], kind="worktree")
+
     def pull(self, name="done", state="closed", merged=True, owner="Org/Project", base="main", tip=None):
         return {
             "number": 5,
@@ -197,26 +218,92 @@ class GitQueue(unittest.TestCase):
         (self.repo / ".git/rebase-merge").mkdir()
         self.assertFalse(finding(self.scan())["action"])
 
+    def test_repository_markers_hold_branches_and_invalidate_preview(self):
+        row = finding(self.review("scan")["items"])
+        selection = dict(ids=[row["id"]], action="remove-local")
+        digest = self.review("preview", **selection)["digest"]
+        for marker in (".pending", ".pin"):
+            with self.subTest(marker=marker):
+                hold = self.repo / marker
+                hold.touch()
+                self.assertFalse(finding(self.scan())["action"])
+                with self.assertRaises(ValueError):
+                    self.review("apply", approve=digest, **selection)
+                with self.assertRaises(ValueError):
+                    queue_git.apply(row, self.profile)
+                self.assertEqual(git(self.repo, "rev-parse", "done"), self.tip)
+                hold.unlink()
+
+    @patch.object(run_archive, "idle", return_value=True)
+    def test_checkout_requires_parent_root_even_inside_authorized_repository(self, _):
+        linked = self.repo / "checkout"
+        git(self.repo, "worktree", "add", "-q", str(linked), "done")
+        for roots in ([], [str(linked)], [str(self.repo), str(linked)]):
+            with self.subTest(roots=roots):
+                self.profile["roots"] = roots
+                row = finding(self.scan(), kind="worktree")
+                self.assertFalse(row.get("owner_eligible"))
+                self.assertIn("parent", row["reason"].lower())
+
+    @patch.object(run_archive, "idle", return_value=True)
+    def test_checkout_must_preserve_nested_scan_roots(self, _):
+        linked = self.checkout()
+        self.profile["generated_roots"] = [str(linked)]
+        self.assertFalse(finding(self.scan(), kind="worktree").get("owner_eligible"))
+
+    @patch.object(run_archive, "idle", return_value=True)
+    def test_fresh_queue_quarantine_rescan_and_restore(self, _):
+        linked = self.checkout()
+        row = self.complete_checkout()
+        for action in ("remove-worktree", "restore-worktree"):
+            selection = dict(ids=[row["id"]], action=action)
+            digest = self.review("preview", **selection)["digest"]
+            if action == "remove-worktree":
+                self.assertFalse((self.state / "host-id").exists())
+            self.review("apply", approve=digest, **selection)
+            self.assertEqual(git(self.repo, "rev-parse", "done"), self.tip)
+            if action == "remove-worktree":
+                self.assertFalse(linked.exists())
+                (row,) = [r for r in self.review("scan")["items"] if r["action"] == "restore-worktree"]
+        self.assertEqual(git(linked, "rev-parse", "HEAD"), self.tip)
+
+    @patch.object(run_archive, "idle", return_value=True)
+    def test_external_link_blocks_completed_checkout_after_preview(self, _):
+        linked = self.checkout()
+        other = self.root / "outputs"
+        other.mkdir()
+        self.profile["generated_roots"] = [str(other)]
+        row = self.complete_checkout()
+        selection = dict(ids=[row["id"]], action="remove-worktree")
+        digest = self.review("preview", **selection)["digest"]
+        (other / "depends-on").symlink_to(linked / ".gitignore")
+        self.assertFalse(finding(self.scan(), kind="worktree")["action"])
+        with self.assertRaises(ValueError):
+            self.review("apply", approve=digest, **selection)
+        with self.assertRaises(ValueError):
+            queue_git.apply(row, self.profile)
+        self.assertTrue(linked.is_dir())
+
     def test_symlink_alias_deduplicated_and_checked_out_branch_kept(self):
         alias = self.root / "alias"
         alias.symlink_to(self.repo, target_is_directory=True)
         self.profile["repositories"].append(str(alias))
-        linked = self.root / "checkout"
-        git(self.repo, "worktree", "add", "-q", str(linked), "done")
-        self.profile["roots"].append(str(linked))
+        linked = self.checkout()
         self.assertEqual(finding(self.scan())["status"], "keep")
+        self.profile["repositories"].remove(str(alias))
         for name in ("ignored", ".active", "dirty"):
             (linked / name).touch()
-            self.assertFalse(finding(self.scan(), kind="worktree").get("owner_eligible"))
+            row = finding(self.scan(), kind="worktree")
+            self.assertFalse(row.get("owner_eligible"))
+            if name != ".active":
+                self.assertIn("ignored", row["reason"])
             (linked / name).unlink()
         self.profile["managed_roots"].append(str(linked))
         self.assertFalse(finding(self.scan(), kind="worktree").get("owner_eligible"))
 
     @unittest.skipUnless(os.name == "posix", "Personal Git owner completion needs POSIX identity")
     def test_personal_worktree_requires_completion_and_quarantine_retains_branch(self):
-        linked = self.root / "checkout"
-        git(self.repo, "worktree", "add", "-q", str(linked), "done")
-        self.profile["roots"].append(str(linked))
+        linked = self.checkout()
         with patch.object(run_archive, "idle", return_value=True):
             row = finding(self.scan(), kind="worktree")
             self.assertTrue(row["owner_eligible"])
@@ -374,9 +461,7 @@ class GitQueue(unittest.TestCase):
             queue_git.apply(row, self.profile)
 
     def test_unavailable_owner_or_unregistered_git_pointer_never_proves_completion(self):
-        linked = self.root / "checkout"
-        git(self.repo, "worktree", "add", "-q", str(linked), "done")
-        self.profile["roots"].append(str(linked))
+        linked = self.checkout()
         with patch.object(run_archive, "idle", return_value=True):
             approved = finding(self.scan(), kind="worktree")
             queue_core._write(

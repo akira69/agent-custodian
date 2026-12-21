@@ -17,8 +17,8 @@ import reporting
 import run_archive
 
 ACTIONS = {
-    "git": {"remove-local", "remove-remote", "remove-worktree", "restore-local", "restore-remote"},
     "disk": {"quarantine", "update-agents", "restore-worktree", "restore-output"},
+    "git": {"remove-local", "remove-remote", "remove-worktree", "restore-local", "restore-remote"},
     "archive": {"archive", "restore-archive", "retire"},
 }
 REMOTE = {"remove-remote", "restore-remote"}
@@ -207,6 +207,8 @@ def _expire_reviews(root, items, partial):
 
 
 def _collect(profile):
+    # Reuse disk discovery only within this refresh, never across previews or into apply.
+    profile = dict(profile, _scan_cache={})
     items, sources = [], {}
     for source in ACTIONS:
         error = ""

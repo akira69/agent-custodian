@@ -42,6 +42,10 @@ def sensitive(name):
     return name in SECRETS or bool(recovery._sensitive(name)) or name.endswith((".pfx", ".p12", ".kdbx"))
 
 
+def marked(path):
+    return any(os.path.lexists(path / name) for name in HOLDS | {".archive-ready"})
+
+
 def row(path, kind, status, reason, **extra):
     return dict(
         path=str(path),
@@ -102,6 +106,7 @@ class Policy:
             self.pins.update(map(Path, config.get("independent_roots", ())))
             self.pins.update(self.excluded)
         self.dependency_gap = False
+        self.git_markers = set()
         self.missing = False
         self.pin_parents = None
         try:
@@ -116,6 +121,12 @@ class Policy:
             self.cwds = agent_cleanup.process_cwds()
         except ERRORS:
             self.cwds = None
+
+    def checkout_scope(self, path):
+        # Removing any configured root would make the next scan incomplete and block restore.
+        return any(p in self.roots for p in path.parents) and not any(
+            root.is_relative_to(path) for root in self.roots | self.outputs | self.tasks | self.projects
+        )
 
     def hold(self, path):
         if self.cwds is not None and agent_cleanup.in_use(str(path), self.cwds):
@@ -160,7 +171,7 @@ class Policy:
                 info.st_uid not in {0, os.getuid()}
                 or info.st_mode & 0o022
                 and not info.st_mode & stat.S_ISVTX
-                or any(os.path.lexists(parent / name) for name in HOLDS | {".archive-ready"})
+                or marked(parent)
             ):
                 raise ValueError("Untrusted or held parent")
         if path.parent.stat().st_uid != os.getuid():

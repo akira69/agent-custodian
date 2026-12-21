@@ -9,7 +9,7 @@ import queue_core
 import queue_git
 import recovery
 import run_archive
-from queue_disk_policy import ERRORS, HOLDS, Policy, check_entry, row
+from queue_disk_policy import ERRORS, Policy, check_entry, marked, row
 
 START = "<!-- agent-custodian:review:begin -->"
 END = "<!-- agent-custodian:review:end -->"
@@ -81,7 +81,7 @@ def _restore(policy, summary):
     path = Path(summary["path"])
     worktree = summary["kind"] == "worktree"
     if worktree:
-        if not any(path.is_relative_to(p) for p in policy.roots):
+        if not policy.checkout_scope(path):
             return None
     elif path.parent not in policy.outputs or summary["kind"] not in recovery.FILE_KINDS:
         return None
@@ -106,7 +106,7 @@ def _restore(policy, summary):
                 repo not in policy.projects
                 or repo.resolve() != repo
                 or policy.hold(repo)
-                or any(os.path.lexists(repo / marker) for marker in HOLDS)
+                or marked(repo)
                 or recovery._repository(repo) != git["repo_id"]
                 or queue_git._busy(repo)
                 or any(key.startswith("filter.") for key in queue_git._config(repo))

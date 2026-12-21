@@ -91,3 +91,15 @@ test('overall savings also reflect credits with no identified volume, separately
   const {totals} = api()
   assert.equal(totals([{...held,volume:'',savings:4096}]).savings,4096)
 })
+
+test('owner guidance uses a checked ID and never selects an action',()=>{
+  const {guidance,selection} = api()
+  const row = {...held,kind:'worktree',status:'investigate',owner_eligible:true}
+  assert.match(guidance(report,row), /queue complete --profile "\$PROFILE" --github --remote --id c{20}/)
+  assert.match(guidance(report,{...row,kind:'cache'}), /queue complete/)
+  assert.equal(guidance(report,{...row,id:'x; echo'}),'')
+  assert.equal(guidance({...report,partial:true},row),'')
+  assert.equal(guidance(report,{...row,status:'ready',action:'remove-worktree'}),'')
+  assert.match(guidance(report,{...held,kind:'worktree',reason:'Dirty, untracked or ignored files present'}),/rescan/i)
+  assert.deepEqual(selection({...report,items:[row]}).commands(),[])
+})

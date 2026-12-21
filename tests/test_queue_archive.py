@@ -157,10 +157,33 @@ class Archive(unittest.TestCase):
             nas.apply(row, self.profile)
         self.assertTrue(self.source.exists())
         (copy / "result.log").write_bytes(b"private content")
-        nas.apply(self.select("retire"), self.profile)
+        result = nas.apply(self.select("retire"), self.profile)
+        self.assertIsNone(result["confirmed_freed_bytes"])
         self.assertFalse(self.source.exists())
         self.assertTrue(copy.exists())
         self.assertTrue(self.select("restore-archive"))
+
+    def test_coordinator_credits_verified_retirement_once_on_source_volume(self):
+        shutil.copytree(self.source, self.other / self.source.name)
+        self.profile.update(_github=False, _remote=False, bases={})
+        volume = str(self.source.stat().st_dev)
+        # Storage counts payload allocations, excluding the empty .archive-ready marker.
+        allocation = sum((self.source / name).stat().st_blocks * 512 for name in ("result.log", "nested/build.zip"))
+        self.assertGreater(allocation, 0)
+        before = queue_core._scan(self.queue, self.profile, {})
+        self.assertFalse(before["partial"], before["sources"])
+        self.assertEqual(before["totals"]["savings"], 0)
+        self.archive()
+        report = queue_core._scan(self.queue, self.profile, {})
+        self.assertFalse(report["partial"], report["sources"])
+        (row,) = [r for r in report["items"] if r["action"] == "retire"]
+        self.assertEqual((row["bytes"], row["volume"], row["savings"]), (0, volume, allocation))
+        self.assertIn("snapshots", row["uncertainty"])
+        self.assertEqual(report["totals"]["savings"], allocation)
+        self.assertEqual(
+            report["totals"]["volumes"][volume],
+            dict(bytes=before["totals"]["volumes"][volume]["bytes"], savings=allocation),
+        )
 
     def test_package_or_key_substitution_blocks_retirement(self):
         shutil.copytree(self.source, self.other / self.source.name)

@@ -249,14 +249,15 @@ def _retention(groups):
 
 
 class _Storage:
-    def __init__(self, policy):
+    def __init__(self, policy, *, dependencies_only=False):
         self.policy = policy
+        self.dependencies_only = dependencies_only
         self.rows = []
         self.dirs = set()
         self.files = set()
         self.mounts = mount_points()
         self.branches = {}
-        for repo in policy.projects:
+        for repo in (() if dependencies_only else policy.projects):
             if repo.resolve() != repo or any(sensitive(part) for part in repo.parts):
                 continue
             try:
@@ -377,7 +378,7 @@ class _Storage:
             self._children(path, info, parent, entries, handle if isinstance(handle, int) else None)
 
     def _children(self, path, info, parent, entries, directory):
-        owner = self._directory(path, {e.name for e in entries}, parent)
+        owner = {} if self.dependencies_only else self._directory(path, {e.name for e in entries}, parent)
         owner["volume"] = str(info.st_dev)
         for entry in entries:
             child = path / entry.name
@@ -389,6 +390,8 @@ class _Storage:
                 # A sensitive name can still reference a disposable output. Inspect
                 # the link itself, never its target or the contents of a secret.
                 st = entry.stat(follow_symlinks=False)
+                if entry.name == ".git" and (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                    self.policy.git_markers.add(child)
                 if stat.S_ISLNK(st.st_mode):
                     target = (
                         os.readlink(entry.name, dir_fd=directory)
@@ -410,7 +413,7 @@ class _Storage:
                     self.rows.append(row(child, "boundary", "keep", "Separate filesystem or redirected path"))
                 elif stat.S_ISDIR(st.st_mode) and not recovery.database_kind(entry.name):
                     self._walk(child, st, owner)
-                elif stat.S_ISREG(st.st_mode):
+                elif not self.dependencies_only and stat.S_ISREG(st.st_mode):
                     self._file(child, st, owner)
             except ERRORS:
                 self.policy.dependency_gap = True
@@ -450,6 +453,8 @@ class _Storage:
                         incomplete=True,
                     )
                 )
+        if self.dependencies_only:
+            return
         groups = defaultdict(list)
         for item in self.rows:
             path = Path(item["path"])
@@ -468,7 +473,20 @@ class _Storage:
 
 def generated(profile):
     """Marked and legacy outputs with current holds and per-effort retention."""
+    cache = profile.get("_scan_cache", {})
+    if "generated" in cache:
+        return cache["generated"]
     return _Storage(Policy(profile)).collect(outputs_only=True) if profile.get("generated_roots") else []
+
+
+def dependencies(profile):
+    """Direct Git rechecks need fresh links and boundaries, without hashing output or duplicates."""
+    cache = profile.get("_scan_cache", {})
+    if "policy" in cache:
+        return cache["policy"]
+    policy = Policy(profile)
+    _Storage(policy, dependencies_only=True).collect()
+    return policy
 
 
 def scan(profile):
@@ -476,6 +494,8 @@ def scan(profile):
 
     policy = Policy(profile)
     rows = _Storage(policy).collect()
+    if "_scan_cache" in profile:
+        profile["_scan_cache"].update(policy=policy, generated=[r for r in rows if r["kind"] == "generated"])
     rows.extend(queue_disk_actions.offers(policy))
     return rows
 

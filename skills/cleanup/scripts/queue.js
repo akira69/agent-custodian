@@ -77,23 +77,33 @@ function groups(items,{query,view,volume,status,change}) {
   return [...grouped.values()].sort((a,b)=>order(a,b,a.rows[0],b.rows[0]))
 }
 
+const validId = id => typeof id === 'string' && /^[a-f0-9]{20}$/.test(id)
+const flags = report => (report.github === true ? ' --github' : '') + (report.remote === true ? ' --remote' : '')
+
+function guidance(report,row) {
+  if (row.kind==='worktree' && row.reason==='Dirty, untracked or ignored files present')
+    return 'Review git status --ignored in this checkout. Save changes and move any files you need to keep, then rescan.'
+  if (report.partial!==false || row.status!=='investigate' || row.owner_eligible!==true || !validId(row.id)) return ''
+  return 'Only the owner should record completion after delivery. Rescan afterward. This grants no cleanup approval.\n'+
+    'python3 -B "$CLI" queue complete --profile "$PROFILE"'+flags(report)+' --id '+row.id
+}
+
 function selection(report) {
   // Construct preview arguments from literals and opaque IDs only. The operator
   // supplies the local installation and profile, even when the report names them.
   const selected = new Set()
   const eligible = row => report.partial === false && row.status === 'ready' &&
-    actions.has(row.action) && typeof row.id === 'string' && /^[a-f0-9]{20}$/.test(row.id) &&
+    actions.has(row.action) && validId(row.id) &&
     (!row.action.endsWith('-remote') || (report.github === true && report.remote === true))
   function toggle(row,checked) {
     if (checked && eligible(row)) selected.add(row)
     else selected.delete(row)
   }
   function commands() {
-    const flags = (report.github === true ? ' --github' : '') + (report.remote === true ? ' --remote' : '')
     const result = []
     for (const action of actions.keys()) {
       const rows = [...selected].filter(row=>row.action===action)
-      if (rows.length) result.push('python3 -B "$CLI" queue preview --profile "$PROFILE"'+flags+
+      if (rows.length) result.push('python3 -B "$CLI" queue preview --profile "$PROFILE"'+flags(report)+
         ' --action '+action+rows.map(row=>' --id '+row.id).join(''))
     }
     return result
@@ -101,7 +111,7 @@ function selection(report) {
   return {eligible,toggle,selected,commands}
 }
 
-if (typeof module !== 'undefined') module.exports = {groups,totals,selection}
+if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance}
 else dashboard(JSON.parse(document.getElementById('report').textContent))
 
 function dashboard(report) {
@@ -231,6 +241,8 @@ function dashboard(report) {
     header.append(badge(row),el('strong',row.kind+' · '+row.name),el('span',row.change))
     if (row.deferred_until) header.append(el('span','Deferred until '+when(row.deferred_until)))
     article.append(header,el('code',row.path),el('p',row.reason,'reason'))
+    const next = guidance(report,row)
+    if (next) article.append(el('pre',next))
     if (row.history) article.append(el('p',row.history))
     if (row.pair) article.append(el('p',[row.project,row.pair,row.policy_available===false?'Rules unknown':'']
       .filter(Boolean).join(' · ')))
