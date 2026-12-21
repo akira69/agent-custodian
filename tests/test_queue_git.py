@@ -88,7 +88,13 @@ class GitQueue(unittest.TestCase):
     def github(self):
         git(self.repo, "remote", "add", "origin", "https://github.com/ORG/project.git")
         self.profile.update(_github=True, _remote=True, github_repositories=["org/Project"])
-        self.info = {"id": 7, "full_name": "Org/Project", "default_branch": "main", "permissions": {"push": True}}
+        self.info = {
+            "fork": False,
+            "id": 7,
+            "full_name": "Org/Project",
+            "default_branch": "main",
+            "permissions": {"push": True},
+        }
         self.branches = [branch("main", self.base, True), branch("done", self.tip)]
         self.rules = []
         self.prs = []
@@ -232,8 +238,9 @@ class GitQueue(unittest.TestCase):
         self.profile["_github"] = True
         self.prs = [self.pull(owner="fork/project", state="open", merged=False)]
         rows = self.scan()
-        self.assertEqual(finding(rows)["action"], "remove-local")
-        self.assertEqual(finding(rows, kind="remote-branch")["action"], "remove-remote")
+        self.assertFalse(finding(rows)["action"])
+        self.assertFalse(finding(rows, kind="remote-branch")["action"])
+        self.prs = []
         self.branches[1] = branch("done", self.base)
         self.assertFalse(any(r["action"] for r in self.scan()))
         self.info["full_name"] = "fork/project"
@@ -454,3 +461,86 @@ class GitQueue(unittest.TestCase):
         self.assertFalse(finding(self.scan())["action"])
         self.branches.append(branch("DONE", self.tip))
         self.assertFalse(finding(self.scan(), "DONE", "remote-branch")["action"])
+
+    def test_fork_checks_upstream_open_heads_across_authorized_repositories(self):
+        self.github()
+        parent = {"id": 9, "full_name": "parent/project"}
+        self.info.update(fork=True, parent=parent, source=parent)
+        self.assertFalse(finding(self.scan())["action"])
+        self.profile["github_repositories"].append("parent/project")
+        pr = self.pull(state="open", merged=False)
+        pr["base"]["repo"] = parent
+        source = queue_git.queue_github._get
+
+        def api(project, path=""):
+            if project == "parent/project":
+                if not path:
+                    return dict(self.info, **parent, fork=False)
+                if path.startswith("/pulls"):
+                    return [pr]
+            return source("org/project", path)
+
+        with patch.object(queue_git.queue_github, "_get", side_effect=api):
+            rows = self.scan()
+        local = finding(rows)
+        self.assertFalse(local["action"])
+        self.assertIn("parent/project/pull/5", local["pulls"][0]["url"])
+        self.assertFalse(any(r.get("incomplete") for r in rows))
+
+    def test_held_remote_history_uses_live_compare_and_explains_failure(self):
+        self.github()
+        self.profile.update(repositories=[], roots=[])
+        self.branches[1]["protected"] = True
+        row = finding(self.scan(), kind="remote-branch")
+        self.assertIn("unavailable", row.get("history", "").lower())
+        self.extra[f"compare/{self.base}...{self.tip}", 1] = {
+            "status": "behind",
+            "ahead_by": 0,
+            "behind_by": 1,
+            "base_commit": {"sha": self.base},
+        }
+        row = finding(self.scan(), kind="remote-branch")
+        self.assertFalse(row["action"])
+        self.assertEqual((row["ahead"], row["behind"]), (0, 1))
+
+    def test_late_transport_change_blocks_remote_after_last_api_call(self):
+        self.github()
+        git(self.root, "clone", "--bare", "-q", str(self.repo), str(self.bare))
+        row = finding(self.scan(), kind="remote-branch")
+        source = queue_git.queue_github._pulls
+
+        def change_on_rescan(project):
+            result = source(project)
+            if list(self.queue.glob("branch-*.json")):
+                git(self.repo, "config", "credential.helper", "!exit 1")
+            return result
+
+        with (
+            patch.object(queue_git.queue_github, "_pulls", side_effect=change_on_rescan),
+            self.assertRaises(ValueError),
+        ):
+            queue_git.apply(row, self.profile)
+        self.assertEqual(git(self.bare, "rev-parse", "done"), self.tip)
+
+    def test_restore_rechecks_counterpart_target_policy_and_ownership(self):
+        self.github()
+        queue_git.apply(finding(self.scan()), self.profile)
+        restore = finding(self.scan(), kind="restore-local")
+        self.branches[1]["protected"] = True
+        self.assertFalse(any(r["action"] == "restore-local" for r in self.scan()))
+        self.branches[1]["protected"] = False
+        self.branches[1] = branch("done", self.base)
+        with self.assertRaises(ValueError):
+            queue_git.apply(restore, self.profile)
+        self.branches[1] = branch("done", self.tip)
+        self.branches[0] = branch("main", self.tip, True)
+        with self.assertRaises(ValueError):
+            queue_git.apply(restore, self.profile)
+        self.branches[0] = branch("main", self.base, True)
+        self.commit()
+        with self.assertRaises(ValueError):
+            queue_git.apply(restore, self.profile)
+        with patch.object(os, "getuid", return_value=os.getuid() + 1):
+            with self.assertRaises(ValueError):
+                queue_git.apply(restore, self.profile)
+        self.assertNotIn("refs/heads/done", git(self.repo, "show-ref"))

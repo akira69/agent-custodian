@@ -28,31 +28,24 @@ def restores(profile, locals_by_id, live, pins, clones):
         info = live.get(project)
         if (
             repo not in map(Path.resolve, map(Path, profile["repositories"]))
-            or clones[project] > 1
-            or local["busy"]
-            or queue_git._pinned(repo, pins)
-            or any(tree["branch"] == name for tree in local["worktrees"])
-            or (
-                project is not None
-                and (not info or not info["policy_available"] or info["repository_id"] != receipt["repository_id"])
-            )
-            or queue_git._hold(name, profile, profile["bases"].get(str(repo)), info and info["default"])
-            or queue_git._tracking(local, name) != receipt["tracking"]
+            or any(tree["branch"].casefold() == name.casefold() for tree in local["worktrees"])
+            or (project is not None and (not info or info["repository_id"] != receipt["repository_id"]))
         ):
             continue
-        if side == "remote":
-            if (
-                not (info and local["safe_transport"] and profile["_remote"] and info["push"])
-                or name in info["branches"]
-            ):
-                continue
-        elif name in local["branches"]:
-            continue
-        if info and (
-            any(p["state"] == "open" for p in info["pulls"].get(name, []))
-            or queue_git.queue_github.restrictions(info, name)
+        evidence = queue_git._evidence(local, info, profile, name, [])
+        remote = info["branches"] if info else {}
+        if (
+            evidence["tracking"] != receipt["tracking"]
+            or any(b != name and b.casefold() == name.casefold() for b in local["branches"].keys() | remote.keys())
+            or evidence[f"{side}_tip"] is not None
+            or (evidence["local_tip"] or evidence["remote_tip"]) not in (None, receipt["tip"])
+            or (side == "remote" and not (info and profile["_remote"] and info["push"]))
         ):
             continue
+        evidence["name"] = name
+        if queue_git._blocker(evidence, local, info, profile, pins, clones[project] > 1):
+            continue
+        del evidence["name"]
         if queue_git._git(repo, "for-each-ref", "--format=%(objectname)%(symref)", ref) != receipt["tip"]:
             continue
         action = "restore-" + side
@@ -65,14 +58,29 @@ def restores(profile, locals_by_id, live, pins, clones):
             "Branch absent. Rescue ref verified.",
             identity=key,
             rescue=ref,
-            tracking=receipt["tracking"],
             tip=receipt["tip"],
-            project=project,
-            repository_id=receipt["repository_id"],
-            repo_id=receipt["repo_id"],
+            **evidence,
         )
         row.update(action=action, recovery="Keep rescue ref. Create only the missing branch at the rescued tip.")
         yield row
+
+
+def _check_local(row, profile):
+    # Re-read after all API calls, including branch rules and commit comparisons.
+    repo = Path(row.get("repo", row["path"]))
+    name = row.get("branch", row["name"])
+    local = queue_git._local(repo)
+    evidence = queue_git._local_evidence(local, name, row["target"])
+    checkouts = [tree for tree in local["worktrees"] if tree["branch"] == name]
+    if (
+        any(row.get(k) != value for k, value in evidence.items())
+        or checkouts != row["checkouts"]
+        or local["busy"]
+        or any(b != name and b.casefold() == name.casefold() for b in local["branches"])
+        or local["owners"] != [os.getuid(), os.getuid()]
+        or queue_git._pinned(repo, queue_git._pins(profile))
+    ):
+        raise ValueError("Local branch, owner, target, reservation or transport changed")
 
 
 def _fresh(row, profile):
@@ -82,6 +90,7 @@ def _fresh(row, profile):
     rows = queue_git.scan(profile, github=profile["_github"])
     if any(r.get("incomplete") for r in rows) or provider not in rows or not provider["action"]:
         raise ValueError("Git evidence or authorization changed. Review again.")
+    _check_local(provider, profile)
     return provider
 
 
@@ -142,6 +151,7 @@ def _rescue(row, profile, side):
         )
         if result.returncode:
             raise ValueError("Cannot fetch exact recovery commit") from None
+    _check_local(row, profile)
     queue_git._git(repo, "update-ref", "--no-deref", rescue, tip, "0" * len(tip))
     if (
         queue_git._git(repo, "for-each-ref", "--format=%(objectname)%(symref)", rescue) != tip
@@ -170,15 +180,12 @@ def execute(row, profile):
         restoring = verb == "restore"
         rescue = row["rescue"] if restoring else _rescue(row, profile, side)
         _fresh(row, profile)
-        # The API refresh may have taken time. Recheck local reservations and rescue immediately.
         if (
-            recovery._repository(repo) != row["repo_id"]
-            or queue_git._busy(repo)
-            or any(tree["branch"] == row["name"] for tree in queue_git._worktrees(repo))
-            or queue_git._git(repo, "for-each-ref", "--format=%(objectname)%(symref)", rescue) != row["tip"]
+            queue_git._git(repo, "for-each-ref", "--format=%(objectname)%(symref)", rescue) != row["tip"]
             or queue_git._git(repo, "cat-file", "-t", row["tip"]) != "commit"
         ):
             raise ValueError("Git reservation, repository or rescue changed")
+        _check_local(row, profile)
         if side == "remote":
             _push(row, restoring)
         else:

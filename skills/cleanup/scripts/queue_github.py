@@ -77,9 +77,9 @@ def _pulls(project):
             "merge": _sha(pr["merge_commit_sha"]) if merged else "",
             "url": f"https://github.com/{project}/pull/{number}",
         }
-        if owner in ("", project.casefold()):
+        if state == "open" or owner in ("", project.casefold()):
             entries.setdefault(source, []).append(summary)
-        if state == "open" and (source != target or owner not in ("", project.casefold())):
+        if state == "open" and source != target:
             entries.setdefault(target, []).append(summary)
     return entries
 
@@ -88,6 +88,11 @@ def inventory(project):
     info = _get(project)
     _require(_name(info["full_name"]).casefold() == project.casefold() and type(info["id"]) is int)
     default = _name(info["default_branch"])
+    upstream = {}
+    if info.get("fork") is not False:
+        for key in ("parent", "source"):
+            parent = info.get(key) or {}
+            upstream[str(parent.get("full_name", "")).casefold()] = parent.get("id")
     branches = {}
     for row in _pages(project, "branches"):
         name = _name(row["name"])
@@ -107,6 +112,8 @@ def inventory(project):
             active.append(rule["id"])
     return {
         "project": project,
+        "upstream": upstream,
+        "comparisons": {},
         "repository_id": info["id"],
         "default": default,
         "branches": branches,
@@ -115,6 +122,26 @@ def inventory(project):
         "policy_available": policy_available,
         "pulls": _pulls(project),
     }
+
+
+def correlate(repositories):
+    """An open PR in a base repository also reserves its head in the source repository."""
+    for project, live in repositories.items():
+        live["upstream_verified"] = all(
+            name in repositories and name != project and repositories[name]["repository_id"] == identity
+            for name, identity in live["upstream"].items()
+        )
+        for branch, pulls in live["pulls"].items():
+            for pr in pulls:
+                source = pr["owner"]
+                if (
+                    pr["state"] == "open"
+                    and branch == pr["head"]
+                    and source in repositories
+                    and source != project
+                    and pr["url"].startswith(f"https://github.com/{project}/")
+                ):
+                    repositories[source]["pulls"].setdefault(branch, []).append(pr)
 
 
 def restrictions(live, branch):

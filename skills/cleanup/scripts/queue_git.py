@@ -183,14 +183,14 @@ def _local(repo):
         for value in values
         if (match := GH_URL.fullmatch(value))
     }
-    remote_settings = {k: v for k, v in config.items() if k.startswith("remote.")}
     return {
         "repo": repo,
         "project": project,
         "repo_id": identity,
         "branches": branches,
         "identities": identities,
-        "remote_config": queue_core._digest(remote_settings),
+        "remote_config": queue_core._digest(config),
+        "owners": [repo.stat().st_uid, (repo / ".git").stat().st_uid],
         "safe_transport": _transport_policy(repo, config, project),
         "tracking": tracking,
         "config": config,
@@ -235,7 +235,12 @@ def _compare(local, live, base, tip):
             if not live:
                 raise
     if live:
-        return queue_github.compare(live["project"], base, tip)
+        cache = live["comparisons"]
+        if (base, tip) not in cache:
+            cache[base, tip] = None
+            cache[base, tip] = queue_github.compare(live["project"], base, tip)
+        if cache[base, tip] is not None:
+            return cache[base, tip]
     raise ValueError("History is unavailable")
 
 
@@ -290,6 +295,8 @@ def _blocker(row, local, live, profile, pins, duplicate):
         return "keep", "Default, protected, pinned or long-lived branch"
     if live and not live["policy_available"]:
         return "unknown", "GitHub plan does not expose ruleset policy. Keep until policy can be verified"
+    if live and not live["upstream_verified"]:
+        return "unknown", "Fork upstream PR dependencies have not been verified"
     if row["pair"] == "diverged":
         return "keep", "Local and remote tips differ. Review unpushed commits"
     if any(pr["state"] == "open" for pr in row["pulls"]):
@@ -303,7 +310,7 @@ def _blocker(row, local, live, profile, pins, duplicate):
         return "keep", "Multiple local clones have this GitHub identity"
     if _pinned(repo, pins) or local["busy"]:
         return "keep", "Managed or pinned repository, lock or interrupted Git operation"
-    if os.name != "posix" or any(p.stat().st_uid != os.getuid() for p in (repo, repo / ".git")):
+    if os.name != "posix" or local["owners"] != [os.getuid(), os.getuid()]:
         return "unknown", "Local repository ownership unavailable"
     ref = "refs/heads/" + name
     if any(
@@ -409,7 +416,25 @@ def _checkout(tree, local, profile, group, pins, roots, blocker):
     return row
 
 
-def _review(local, live, profile, pins, roots, authorized, duplicate):
+def _local_evidence(local, name, target):
+    return {
+        "repo_id": local["repo_id"],
+        "owners": local["owners"],
+        "project": local["project"],
+        "local_tip": local["branches"].get(name),
+        "local_base": local["branches"].get(target),
+        "remote_config": local["remote_config"],
+        "safe_transport": local["safe_transport"],
+        "tracking": _tracking(local, name),
+        "cached_tips": {
+            ref: tip for ref, tip in local["tracking"].items() if ref.split("/", 3)[-1] in {name, target}
+        },
+        "shallow": local["shallow"],
+        "aliases": sorted(local["aliases"]),
+    }
+
+
+def _evidence(local, live, profile, name, checkouts):
     project = local["project"] if local else live["project"].casefold()
     repo = local["repo"] if local else ""
     default = live["default"] if live else ""
@@ -417,6 +442,41 @@ def _review(local, live, profile, pins, roots, authorized, duplicate):
     branches = local["branches"] if local else {}
     remote = live["branches"] if live else {}
     base = remote.get(target, {}).get("tip") if live else branches.get(target)
+    here, there = branches.get(name), remote.get(name, {}).get("tip")
+    pair = (
+        ("matching" if here == there else "diverged")
+        if here and there
+        else ("remote-only" if there else "local-only" if live or project is None else "remote unknown")
+    )
+    evidence = {
+        "project": project,
+        "repo_id": local["repo_id"] if local else None,
+        "repository_id": live["repository_id"] if live else None,
+        "default": default,
+        "target": target,
+        "base": base,
+        "local_tip": here,
+        "remote_tip": there,
+        "pair": pair,
+        "pulls": live["pulls"].get(name, []) if live else [],
+        "protected": remote.get(name, {}).get("protected", False),
+        "rulesets": live["rules"] if live else [],
+        "checkouts": checkouts,
+    }
+    if local:
+        evidence.update(_local_evidence(local, name, target))
+    if live:
+        evidence["upstream"] = live["upstream"]
+        evidence["can_push"] = live["push"]
+        evidence["policy_available"] = live["policy_available"]
+    return evidence
+
+
+def _review(local, live, profile, pins, roots, authorized, duplicate):
+    project = local["project"] if local else live["project"].casefold()
+    repo = local["repo"] if local else ""
+    branches = local["branches"] if local else {}
+    remote = live["branches"] if live else {}
     checkouts = defaultdict(list)
     if local:
         for tree in local["worktrees"]:
@@ -425,30 +485,8 @@ def _review(local, live, profile, pins, roots, authorized, duplicate):
     spellings = Counter(name.casefold() for name in names)
     for name in sorted(names):
         group = f"{repo or project}#{name}"
-        here, there = branches.get(name), remote.get(name, {}).get("tip")
-        pair = (
-            ("matching" if here == there else "diverged")
-            if here and there
-            else ("remote-only" if there else "local-only" if live or project is None else "remote unknown")
-        )
-        evidence = {
-            "project": project,
-            "repo_id": local["repo_id"] if local else None,
-            "repository_id": live["repository_id"] if live else None,
-            "default": default,
-            "target": target,
-            "base": base,
-            "local_tip": here,
-            "remote_tip": there,
-            "pair": pair,
-            "pulls": live["pulls"].get(name, []) if live else [],
-            "protected": remote.get(name, {}).get("protected", False),
-            "rulesets": live["rules"] if live else [],
-            "checkouts": checkouts[name],
-        }
-        if local:
-            evidence["tracking"] = _tracking(local, name)
-            evidence["remote_config"] = local["remote_config"]
+        evidence = _evidence(local, live, profile, name, checkouts[name])
+        base, here, there = evidence["base"], evidence["local_tip"], evidence["remote_tip"]
         common = dict(evidence, name=name)
         try:
             blocker = _blocker(common, local, live, profile, pins, duplicate)
@@ -461,7 +499,7 @@ def _review(local, live, profile, pins, roots, authorized, duplicate):
             common["incomplete"] = True
         for tree in checkouts[name]:
             worktree = _checkout(tree, local, profile, group, pins, roots, blocker)
-            worktree.update({k: common[k] for k in ("project", "base", "target", "pulls", "remote_tip")})
+            worktree.update(evidence)
             yield worktree
         history = {}
         for side, tip in (("local", here), ("remote", there)):
@@ -489,18 +527,19 @@ def _review(local, live, profile, pins, roots, authorized, duplicate):
                 try:
                     if tip not in history:
                         proof = dict(row)
-                        # Keep established holds local. A missing object need not cost a network request.
-                        source = live if not hold or (live and not live["policy_available"]) else None
-                        result = _history(proof, local, source)
+                        result = _history(proof, local, live)
                         history[tip] = result, proof["ahead"], proof["behind"]
                     result, row["ahead"], row["behind"] = history[tip]
                     row["history"] = result[1]
                     hold = hold or result
                 except ERRORS:
+                    row["history"] = "History comparison unavailable. Check access and target commits."
                     if not hold:
                         hold = ("unknown", "Cannot verify complete history against the current target")
                         if live:
                             row["incomplete"] = True
+            else:
+                row["history"] = "History comparison unavailable. Check integration target."
             row["status"], row["reason"] = hold
             if row["status"] == "ready":
                 if side == "remote" and not (profile["_remote"] and live["push"]):
@@ -513,19 +552,15 @@ def _review(local, live, profile, pins, roots, authorized, duplicate):
             yield row
 
 
-def scan(profile, github=False):
-    rows = []
-    explicit, roots, candidates = _discover(profile)
+def _pins(profile):
     pins = agent_cleanup.protected_paths(None, metadata_only=True)
     for key in ("managed_roots", "protected_paths", "task_roots"):
         pins.update(Path(p).resolve() for p in profile[key])
-    locals_by_id = {}
-    for repo in sorted(candidates, key=lambda p: (p not in explicit, str(p))):
-        try:
-            local = _local(repo)
-            locals_by_id.setdefault(tuple(local["repo_id"]), local)
-        except ERRORS:
-            rows.append(_unknown(repo, "Cannot verify Git repository or worktree registration"))
+    return pins
+
+
+def scan(profile, github=False):
+    rows = []
     live = {}
     names = {p.casefold() for p in profile["github_repositories"]}
     if github:
@@ -536,6 +571,16 @@ def scan(profile, github=False):
                 rows.append(
                     _unknown(name, "Cannot verify GitHub repository, branches, PRs or policy. Check access.")
                 )
+    queue_github.correlate(live)
+    explicit, roots, candidates = _discover(profile)
+    pins = _pins(profile)
+    locals_by_id = {}
+    for repo in sorted(candidates, key=lambda p: (p not in explicit, str(p))):
+        try:
+            local = _local(repo)
+            locals_by_id.setdefault(tuple(local["repo_id"]), local)
+        except ERRORS:
+            rows.append(_unknown(repo, "Cannot verify Git repository or worktree registration"))
     clones = Counter(name for local in locals_by_id.values() for name in local["identities"])
     represented = {local["project"] for local in locals_by_id.values()}
     for local in locals_by_id.values():
