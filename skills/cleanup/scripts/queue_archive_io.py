@@ -1,5 +1,6 @@
 """Linux-only archive transport. Only ciphertext crosses the pinned share descriptor."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -149,10 +150,24 @@ def _safe(name):
     return path
 
 
-def pack(source, output, files):
+class _DigestReader:
+    """Hash the exact bytes consumed by TarFile.addfile."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def read(self, size):
+        block = self.stream.read(size)
+        self.digest.update(block)
+        return block
+
+
+def pack(source, output, files, stamps):
     """Only encode the reviewed inventory. No implicit recursion or link handling."""
     with tarfile.open(output, "x:", format=tarfile.PAX_FORMAT) as tar:
-        for name, entry in sorted(files.items()):
+        for name in sorted(files, key=lambda name: (name != ".", name)):
+            entry = files[name]
             path = source / _safe(name)
             item = tarfile.TarInfo(name)
             item.mode = stat.S_IMODE(entry["mode"])
@@ -164,9 +179,17 @@ def pack(source, output, files):
                 item.size = entry["size"]
                 fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, "rb") as handle:
-                    if not stat.S_ISREG(os.fstat(fd).st_mode):
-                        raise ValueError("Archive source changed")
-                    tar.addfile(item, handle)
+                    before = os.fstat(fd)
+                    if not stat.S_ISREG(before.st_mode) or run_archive.stamp(before) != stamps[path]:
+                        raise ValueError("Archive source changed before packing")
+                    reader = _DigestReader(handle)
+                    tar.addfile(item, reader)
+                    if (
+                        run_archive.stamp(os.fstat(fd)) != stamps[path]
+                        or run_archive.stamp(path.lstat()) != stamps[path]
+                        or reader.digest.hexdigest() != entry["sha256"]
+                    ):
+                        raise ValueError("Archive source changed during packing")
 
 
 def extract(payload, destination, files):

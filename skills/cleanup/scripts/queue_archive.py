@@ -337,15 +337,16 @@ def _archive(profile, item, fd, key, work):
     )
     _save(receipt, record, "incomplete", key)
     source = Path(item["path"])
-    record["files"], _ = _fresh(profile, item)
+    record["files"], stamps = _fresh(profile, item)
     payload = work / "output.tar"
     encrypted = work / "encrypted.gpg"
-    transport.pack(source, payload, record["files"])
+    transport.pack(source, payload, record["files"], stamps)
     record["plaintext_sha256"] = run_archive.digest(payload)
     transport.crypt(key, payload, encrypted)
     payload.unlink()
     record["ciphertext_sha256"] = run_archive.digest(encrypted)
     _save(receipt, record, "incomplete", key)
+    _eligible(profile, item)
     with _access(profile) as (current_fd, _, access):
         if access != item["access"]:
             raise ValueError("Archive destination changed before publication")
@@ -379,15 +380,16 @@ def _recover(profile, item, fd, key, work):
     if _independent(profile["archive"], Path(item["path"]), item["files"]) != item["independent"]:
         raise ValueError("Independent copy or rebuild changed")
     _, stamps = _fresh(profile, item, record["files"])
-    _recheck(profile, item, receipt, record)
     # Both trees can change while a large readback and comparison are running.
     _eligible(profile, item)
     retained = Path(item["independent"]["path"])
     transport.local(retained)
     if queue_disk._inventory(retained)[0] != item["independent"]["inventory"]:
         raise ValueError("Independent proof changed after comparison")
+    _recheck(profile, item, receipt, record)
     record["independent"] = item["independent"]
     _save(receipt, record, "retiring", key)
+    _recheck(profile, item, receipt, record)
     run_archive.remove_verified(stamps, state=work.parent.parents[1])
     _save(receipt, record, "retired", key)
     return {"receipt": str(receipt), "retired": item["path"]}

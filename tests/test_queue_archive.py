@@ -224,9 +224,9 @@ class Archive(unittest.TestCase):
         with transport.directory(self.target) as fd, self.assertRaises(FileExistsError):
             transport.publish(fd, original.name, self.source / "result.log")
         self.assertEqual(original.read_bytes(), b"keep this")
-        files, _ = recovery.inventory(self.source, run=True)
+        files, stamps = recovery.inventory(self.source, run=True)
         package = self.root / "package"
-        transport.pack(self.source, package, files)
+        transport.pack(self.source, package, files, stamps)
         with self.assertRaises(FileExistsError):
             transport.extract(package, self.other, files)
         self.assertFalse(list(self.other.iterdir()))
@@ -312,3 +312,72 @@ class Archive(unittest.TestCase):
         self.queue.mkdir(mode=0o700)
         self.profile["_state"] = str(self.queue)
         self.assertTrue(Path(self.archive()["receipt"]).exists())
+
+    def test_key_loss_during_final_independent_scan_blocks_retirement(self):
+        retained = shutil.copytree(self.source, self.other / self.source.name)
+        self.archive()
+        item = self.select("retire")
+        inventory = nas.queue_disk._inventory
+        fresh = nas._fresh
+        validated = False
+
+        def finish_source(*args):
+            nonlocal validated
+            result = fresh(*args)
+            validated = True
+            return result
+
+        def lose_key(path):
+            result = inventory(path)
+            if validated and path == retained:
+                self.key.unlink()
+            return result
+
+        with (
+            patch.object(nas, "_fresh", side_effect=finish_source),
+            patch.object(nas.queue_disk, "_inventory", side_effect=lose_key),
+            self.assertRaises((OSError, ValueError)),
+        ):
+            nas.apply(item, self.profile)
+        self.assertFalse(self.key.exists())
+        self.assertTrue((self.source / "result.log").exists())
+
+    def test_same_size_replacement_before_pack_never_published(self):
+        pack = transport.pack
+
+        def replace(*args):
+            replacement = self.root / "replacement"
+            replacement.write_bytes(b"changed content")
+            replacement.replace(self.source / "result.log")
+            return pack(*args)
+
+        with patch.object(transport, "pack", side_effect=replace), self.assertRaises(ValueError):
+            self.archive()
+        self.assertFalse(list(self.target.iterdir()))
+
+    def test_manifest_digest_mismatch_never_published(self):
+        with patch.object(nas.queue_disk, "_digest", return_value="0" * 64), self.assertRaises(ValueError):
+            self.archive()
+        self.assertFalse(list(self.target.iterdir()))
+
+    def test_hold_after_pack_blocks_publication(self):
+        pack = transport.pack
+
+        def pin(*args):
+            pack(*args)
+            (self.source / ".keep").touch()
+
+        with patch.object(transport, "pack", side_effect=pin), self.assertRaises(ValueError):
+            self.archive()
+        self.assertFalse(list(self.target.iterdir()))
+
+    def test_dash_prefixed_filename_restores_below_root(self):
+        (self.source / "result.log").rename(self.source / "-result.log")
+        files, stamps = recovery.inventory(self.source, run=True)
+        package = self.root / "package"
+        target = self.root / "restored"
+        transport.pack(self.source, package, files, stamps)
+        with tarfile.open(package) as tar:
+            self.assertEqual(tar.next().name, ".")
+        transport.extract(package, target, files)
+        self.assertEqual((target / "-result.log").read_bytes(), b"private content")
