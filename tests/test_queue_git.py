@@ -1,7 +1,8 @@
-"""Private Git fixtures. Only the GitHub API and its network transport are simulated."""
+"""Private Git fixtures with simulated GitHub transport and ownership changes."""
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -522,7 +523,7 @@ class GitQueue(unittest.TestCase):
             queue_git.apply(row, self.profile)
         self.assertEqual(git(self.bare, "rev-parse", "done"), self.tip)
 
-    def test_restore_rechecks_counterpart_target_policy_and_ownership(self):
+    def test_restore_rechecks_counterpart_target_and_policy(self):
         self.github()
         queue_git.apply(finding(self.scan()), self.profile)
         restore = finding(self.scan(), kind="restore-local")
@@ -540,7 +541,65 @@ class GitQueue(unittest.TestCase):
         self.commit()
         with self.assertRaises(ValueError):
             queue_git.apply(restore, self.profile)
-        with patch.object(os, "getuid", return_value=os.getuid() + 1):
+        self.assertNotIn("refs/heads/done", git(self.repo, "show-ref"))
+
+    @unittest.skipUnless(os.name == "posix", "Branch restoration requires POSIX ownership")
+    def test_restore_rechecks_git_directory_owner(self):
+        queue_git.apply(finding(self.scan()), self.profile)
+        restore = finding(self.scan(), kind="restore-local")
+        original_stat = Path.stat
+
+        def other_owner(path, *args, **kwargs):
+            info = original_stat(path, *args, **kwargs)
+            if path != self.repo / ".git":
+                return info
+            fields = list(info)
+            fields[stat.ST_UID] += 1
+            return os.stat_result(fields)
+
+        # Keep the caller and the private rescue receipt owner unchanged.
+        with patch.object(Path, "stat", other_owner):
+            self.assertFalse(any(r["action"] == "restore-local" for r in self.scan()))
             with self.assertRaises(ValueError):
                 queue_git.apply(restore, self.profile)
         self.assertNotIn("refs/heads/done", git(self.repo, "show-ref"))
+        queue_git.apply(restore, self.profile)
+        self.assertEqual(git(self.repo, "rev-parse", "done"), self.tip)
+
+    @unittest.skipUnless(os.name == "posix", "Branch removal preview requires POSIX ownership")
+    def test_installed_queue_matches_source_scan_and_preview_without_changing_repo(self):
+        project = Path(__file__).resolve().parents[1]
+        env = dict(
+            HOME=str(self.root), USERPROFILE=str(self.root), PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1"
+        )
+        profile = self.root / "profile.json"
+        repo = str(self.repo)
+        profile.write_text(json.dumps({"version": 1, "repositories": [repo], "bases": {repo: "main"}}))
+        profile.chmod(0o600)
+
+        def run(script, *args):
+            return subprocess.check_output(
+                [sys.executable, "-s", "-B", script, *args], env=env, cwd=self.root, text=True
+            )
+
+        run(project / "scripts/install_shared.py", "--agent", "agents")
+        cli = Path("skills/cleanup/scripts/agent_cleanup.py")
+        refs = git(self.repo, "show-ref")
+
+        def review(script, name):
+            env["XDG_STATE_HOME"] = str(self.root / name)
+            args = ["--profile", profile, "--json"]
+            scan = json.loads(run(script, "queue", "scan", *args))
+            self.assertFalse(scan["partial"])
+            row = finding(scan["items"])
+            self.assertEqual((row["action"], row["tip"]), ("remove-local", self.tip))
+            preview = json.loads(
+                run(script, "queue", "preview", *args, "--action", "remove-local", "--id", row["id"])
+            )
+            self.assertRegex(preview["digest"], r"^[a-f0-9]{64}$")
+            self.assertEqual([item["fingerprint"] for item in preview["items"]], [row["fingerprint"]])
+            self.assertEqual(git(self.repo, "show-ref"), refs)
+            self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+            return scan["items"], scan["totals"], preview["items"]
+
+        self.assertEqual(review(project / cli, "source"), review(self.root / ".agents" / cli, "installed"))
