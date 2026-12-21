@@ -231,3 +231,46 @@ class QueueTests(unittest.TestCase):
         with patch.dict(self.row, status="keep", action="", reason="active"):
             self.assertFalse(self.command("scan")["items"][0].get("deferred_until"))
         self.assertFalse(self.command("scan")["items"][0].get("deferred_until"))
+
+    @unittest.skipUnless(os.name == "posix", "local UID required")
+    def test_completion_cannot_revive_when_observed_checkout_evidence_reverts(self):
+        import queue_core
+
+        self.row.update(owner_uid=os.getuid(), owner_eligible=True, checkout=str(self.root),
+                        status="investigate", action="", inventory="A")
+
+        def inspect_owner(profile, github=False):
+            completed = queue_core.owner_complete(profile, self.row)
+            return [dict(self.row, completed=completed, reason="done" if completed else "waiting")]
+
+        with patch.object(self.git, "scan", inspect_owner):
+            for change in (dict(inventory="B"), dict(tip="def")):
+                with self.subTest(change=change):
+                    item = self.selection()[-1]
+                    self.command("complete", "--id", item)
+                    for _ in range(2):
+                        self.assertTrue(self.command("scan")["items"][0]["completed"])
+                    with patch.dict(self.row, change):
+                        self.assertFalse(self.command("scan")["items"][0]["completed"])
+                    self.assertFalse(self.command("scan")["items"][0]["completed"])
+
+    def test_partial_scan_invalidates_changed_deferrals_only(self):
+        self.rows.append(dict(self.row, name="second"))
+        ids = {row["name"]: row["id"] for row in self.command("scan")["items"]}
+        self.command("defer", "--id", ids["topic"], "--id", ids["second"], "--days", "1")
+        with patch.object(sys.modules["queue_disk"], "scan", lambda p: None), patch.dict(self.row, tip="changed"):
+            self.assertTrue(self.command("scan")["partial"])
+        findings = {row["name"]: row for row in self.command("scan")["items"]}
+        self.assertTrue(findings["second"]["deferred_until"])
+        self.assertFalse(findings["topic"].get("deferred_until"))
+
+    def test_actionable_finding_requires_nonblank_recovery(self):
+        selection = self.selection()
+        del self.row["recovery"]
+        for value in (None, "", " \t", 123):
+            with self.subTest(value=value):
+                if value is not None:
+                    self.row["recovery"] = value
+                self.assertTrue(self.command("scan")["partial"])
+                self.command("preview", *selection, fails=True)
+        self.assertFalse(self.output.exists())

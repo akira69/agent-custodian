@@ -136,7 +136,12 @@ def _owner(row):
             or Path(checkout).stat().st_uid != os.getuid()
             or not row.get("tip") or not row.get("inventory")):
         raise ValueError("Completion requires a personal checkout and current owner evidence")
-    return _digest([checkout, row["owner_uid"], row["tip"], row["inventory"]])
+    return _owner_evidence(row)
+
+
+def _owner_evidence(row):
+    # Completion can change the provider's assessment. Bind only to the underlying work.
+    return _digest([row["checkout"], row["owner_uid"], row["tip"], row["inventory"]])
 
 
 def owner_complete(profile, row):
@@ -145,7 +150,8 @@ def owner_complete(profile, row):
         key = _owner(row)
     except (ValueError, OSError):
         return False
-    return key in _read(Path(profile["_state"]) / "completed.json", {})
+    completed = _read(Path(profile["_state"]) / "completed.json", {})
+    return completed.get(row["checkout"], {}).get("evidence") == key
 
 
 def _finding(source, raw, profile):
@@ -153,7 +159,8 @@ def _finding(source, raw, profile):
     if (not isinstance(raw, dict) or not all(isinstance(raw.get(k), str) for k in fields)
             or raw.get("status") not in {"ready", "investigate", "keep", "unknown"}
             or not all(type(raw.get(k)) is int and raw[k] >= 0 for k in ("bytes", "savings"))
-            or (raw["action"] and (raw["action"] not in ACTIONS[source] or raw["status"] != "ready"))
+            or (raw["action"] and (raw["action"] not in ACTIONS[source] or raw["status"] != "ready"
+                                   or not isinstance(raw.get("recovery"), str) or not raw["recovery"].strip()))
             or raw.keys() & {"id", "fingerprint", "provider", "deferred_until", "change"}):
         raise ValueError("Invalid provider finding")
     row = dict(raw, provider=source)
@@ -176,6 +183,29 @@ def _finding(source, raw, profile):
     return row
 
 
+def _expire_reviews(root, items, partial):
+    """Invalidate observed changes even when an unrelated source failed."""
+    completed = _read(root / "completed.json", {})
+    deferred = _read(root / "deferred.json", {})
+    previous = len(completed)
+    fingerprints = {}
+    for row in items:
+        fingerprints[row["id"]] = row["fingerprint"]
+        checkout = row.get("checkout")
+        if (isinstance(checkout, str) and checkout in completed
+                and {"tip", "inventory", "owner_uid"} <= row.keys()
+                and completed[checkout]["evidence"] != _owner_evidence(row)):
+            del completed[checkout]
+    if len(completed) != previous:
+        _write(root / "completed.json", completed)
+    now = time.time()
+    keep = {key: hold for key, hold in deferred.items()
+            if hold["until"] > now and (fingerprints.get(key) == hold["fingerprint"]
+                                        or (partial and key not in fingerprints))}
+    if keep != deferred:
+        _write(root / "deferred.json", keep)
+
+
 def _collect(profile):
     items, sources = [], {}
     for source in ACTIONS:
@@ -194,6 +224,7 @@ def _collect(profile):
         except Exception as exc:  # noqa: BLE001 - isolate provider failures and retain last good inventory.
             error = f"{type(exc).__name__}: {exc}"
         sources[source] = {"at": time.time(), "error": error}
+    _expire_reviews(Path(profile["_state"]), items, any(s["error"] for s in sources.values()))
     return items, sources
 
 
@@ -211,8 +242,8 @@ def _totals(rows):
 def _scan(root, profile, scope):
     last = _read(root / "last-good.json", {})
     previous = {r["id"]: r["fingerprint"] for r in last.get("items", [])}
-    deferred = _read(root / "deferred.json", {})
     items, sources = _collect(profile)
+    deferred = _read(root / "deferred.json", {})
     now = time.time()
     partial = any(s["error"] for s in sources.values())
     for row in items:
@@ -233,8 +264,6 @@ def _scan(root, profile, scope):
     _write(root / "current.json", report)
     if not partial:
         _write(root / "last-good.json", report)
-        if deferred:
-            _write(root / "deferred.json", {row["id"]: deferred[row["id"]] for row in items if "deferred_until" in row})
     return report
 
 
@@ -307,7 +336,7 @@ def _review(root, profile, scope, opts):
         target = root / "completed.json"
         entries = _read(target, {})
         for row in items:
-            entries[_owner(row)] = time.time()
+            entries[row["checkout"]] = {"evidence": _owner(row), "at": time.time()}
     else:
         if not 1 <= opts.days <= 365:
             raise ValueError("Defer for 1 to 365 days")
