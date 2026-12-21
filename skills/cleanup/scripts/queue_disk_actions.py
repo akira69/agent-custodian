@@ -62,7 +62,17 @@ def _instructions(policy, repo):
         original_bytes=len(old),
         recovery="Remove only the appended review block and separator, or truncate to the recorded original size after verifying it.",
     )
-    item.update(action="update-agents", group=str(repo))
+    item["group"] = str(repo)
+    reason = policy.hold(repo)
+    if not reason:
+        try:
+            recovery._idle(repo)
+        except ERRORS:
+            reason = "Project is busy or process visibility is incomplete. Recheck before editing."
+    if reason:
+        item.update(status="keep", reason=reason)
+    else:
+        item["action"] = "update-agents"
     return item, addition
 
 

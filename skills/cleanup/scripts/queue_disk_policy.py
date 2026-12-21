@@ -101,6 +101,7 @@ class Policy:
             self.excluded.update(map(Path, (config["mount"], config["key_file"])))
             self.pins.update(map(Path, config.get("independent_roots", ())))
             self.pins.update(self.excluded)
+        self.dependency_gap = False
         self.missing = False
         self.pin_parents = None
         try:
@@ -119,6 +120,8 @@ class Policy:
     def hold(self, path):
         if self.cwds is not None and agent_cleanup.in_use(str(path), self.cwds):
             return "Active process in this path"
+        if self.dependency_gap:
+            return "Incomplete dependency coverage. Check inaccessible paths and rescan."
         if self.missing or self.cwds is None:
             return "Session or process visibility unavailable"
         # Construct once, after traversal adds all observed link dependencies.

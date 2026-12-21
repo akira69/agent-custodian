@@ -425,3 +425,138 @@ class DiskQueue(unittest.TestCase):
         self.builds()
         self.profile.update(generated_roots=[str(self.runs)])
         self.assertFalse(any(r["archive_eligible"] for r in disk.generated(self.profile)))
+
+    def test_sensitive_link_pins_target_and_never_hashes_secrets(self):
+        first, *_ = self.builds(4)
+        outside = self.root / "other"
+        file(outside / ".aws" / "private.zip")
+        (outside / ".env").symlink_to(first / "result.log")
+        self.profile["roots"] = [str(outside)]
+        rows = self.scan()
+        self.assertFalse(one(rows, "generated", first)["archive_eligible"])
+        self.assertFalse(one(disk.generated(self.profile), "generated", first)["archive_eligible"])
+        self.assertNotIn("private.zip", json.dumps(rows))
+
+    def test_unreadable_subtree_holds_disk_actions_and_archive_without_global_failure(self):
+        self.repository()
+        self.builds()
+        self.cache()
+        self.complete(one(self.scan(), "cache"))
+        hidden = self.repo / "cannot-inspect"
+        hidden.mkdir()
+        original = disk._Storage._walk
+
+        def unavailable(scanner, path, info, parent=None):
+            if path == hidden:
+                raise PermissionError
+            return original(scanner, path, info, parent)
+
+        with patch.object(disk._Storage, "_walk", unavailable):
+            rows = self.scan()
+            runs = disk.generated(self.profile)
+        self.assertFalse(any(r["action"] or r.get("owner_eligible") for r in rows))
+        self.assertFalse(any(r.get("incomplete") for r in rows))
+        self.assertFalse(any(r["archive_eligible"] for r in runs))
+        self.assertIn("dependenc", one(rows, "cache")["reason"].lower())
+
+    def test_missing_root_holds_archive_eligibility_even_for_direct_provider_use(self):
+        self.builds()
+        self.profile["roots"] = [str(self.root / "missing")]
+        self.assertFalse(any(r["archive_eligible"] for r in disk.generated(self.profile)))
+
+    def test_cache_file_replaced_after_metadata_check_cannot_support_completion(self):
+        output = self.cache()
+        check = disk.check_entry
+
+        def replace(path, info):
+            check(path, info)
+            if path == output:
+                path.rename(path.with_suffix(".old"))
+                file(path, importlib.util.MAGIC_NUMBER + b"changed")
+
+        with patch.object(disk, "check_entry", replace):
+            item = one(self.scan(), "cache")
+        self.assertFalse(item.get("owner_eligible"))
+
+    def test_cache_replaced_by_fifo_after_check_does_not_read_writer(self):
+        output = self.cache()
+        check = disk.check_entry
+        writer = []
+
+        def replace(path, info):
+            check(path, info)
+            if path == output:
+                path.unlink()
+                os.mkfifo(path)
+                writer.append(os.open(path, os.O_RDWR | os.O_NONBLOCK))
+                self.addCleanup(os.close, writer[0])
+                os.write(writer[0], b"data")
+
+        with patch.object(disk, "check_entry", replace):
+            item = one(self.scan(), "cache")
+        self.assertFalse(item.get("owner_eligible"))
+        try:
+            remaining = os.read(writer[0], 4)
+        except BlockingIOError:
+            remaining = b""
+        self.assertEqual(remaining, b"data")
+
+    def test_cache_replaced_by_symlink_cannot_read_private_file(self):
+        output = self.cache()
+        secret = file(self.root / "secret", b"secret")
+        os.utime(secret, (100000, 100000))
+        check = disk.check_entry
+
+        def replace(path, info):
+            check(path, info)
+            if path == output:
+                path.unlink()
+                path.symlink_to(secret)
+
+        with patch.object(disk, "check_entry", replace):
+            item = one(self.scan(), "cache")
+        self.assertFalse(item.get("owner_eligible"))
+        self.assertEqual(secret.stat().st_atime, 100000)
+
+    def test_new_activity_under_repository_prevents_instruction_update(self):
+        self.repository()
+        proposal = one(self.scan(), "agents")
+        with patch.object(agent_cleanup, "process_cwds", return_value=[str(self.repo / "source-tree")]):
+            self.assertFalse(any(r["action"] == "update-agents" for r in self.scan()))
+            with self.assertRaises(ValueError):
+                disk.apply(proposal, self.profile)
+        self.assertFalse((self.repo / "AGENTS.md").exists())
+
+    def test_instruction_update_rechecks_repository_writers_and_protected_descendants(self):
+        self.repository()
+        proposal = one(self.scan(), "agents")
+        with (
+            patch.object(run_archive, "idle", side_effect=lambda p: p != self.repo),
+            self.assertRaises(ValueError),
+        ):
+            disk.apply(proposal, self.profile)
+        self.profile["protected_paths"] = [str(self.repo / "source")]
+        self.assertFalse(any(r["action"] == "update-agents" for r in self.scan()))
+        self.assertFalse((self.repo / "AGENTS.md").exists())
+
+    def test_busy_project_shows_advisory_guidance_without_action_or_existing_text(self):
+        self.repository()
+        file(self.repo / "AGENTS.md", b"Prior private instructions")
+        with patch.object(run_archive, "idle", return_value=False):
+            proposal = one(self.scan(), "agents")
+        self.assertFalse(proposal["action"])
+        self.assertEqual(proposal["status"], "keep")
+        self.assertIn(".archive-ready", proposal["diff"])
+        self.assertNotIn("Prior private instructions", json.dumps(proposal))
+
+    def test_cache_skips_sensitive_file_name_even_if_it_looks_like_bytecode(self):
+        output = self.cache()
+        output.rename(output.parent / ".env.pyc")
+        self.assertFalse(one(self.scan(), "cache").get("owner_eligible"))
+
+    def test_sensitive_named_root_link_to_run_holds_archive(self):
+        first, *_ = self.builds()
+        link = self.root / ".env"
+        link.symlink_to(first)
+        self.profile["roots"] = [str(link)]
+        self.assertFalse(one(disk.generated(self.profile), "generated", first)["archive_eligible"])

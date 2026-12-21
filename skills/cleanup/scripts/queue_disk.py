@@ -104,16 +104,71 @@ def _duplicates(policy, sizes):
         queue_core._write(cache, verified)
 
 
-def _inventory(path, cache):
-    """Check every entry before reading data, including same-device bind boundaries."""
+def _cache_inventory(path):
+    """Pin this flat cache and hash only previously inspected regular files."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    directory = os.open(path, flags | os.O_DIRECTORY)
+    try:
+        root = os.fstat(directory)
+        check_entry(path, root)
+        initial = run_archive.stamp(root)
+        newest = root.st_mtime_ns
+        total = 0
+        entries = {}
+        for name in os.listdir(directory):
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            total += info.st_size
+            if (
+                sensitive(name)
+                or not name.casefold().endswith(".pyc")
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or total > CACHE_LIMIT
+                or len(entries) >= 199_999
+            ):
+                raise ValueError("Unsafe, mixed or oversized Python cache")
+            check_entry(path / name, info)
+            stamp = run_archive.stamp(info)
+            fd = os.open(name, flags, dir_fd=directory)
+            with os.fdopen(fd, "rb") as stream:
+                if run_archive.stamp(os.fstat(fd)) != stamp:
+                    raise ValueError("Cache entry changed during inspection")
+                magic = stream.read(4)
+                if magic != importlib.util.MAGIC_NUMBER:
+                    raise ValueError("Unrecognized Python cache")
+                digest = hashlib.sha256(magic)
+                left = info.st_size - len(magic)
+                while left > 0:
+                    block = stream.read(min(left, 4 << 20))
+                    if not block:
+                        raise ValueError("Incomplete cache file")
+                    digest.update(block)
+                    left -= len(block)
+                if run_archive.stamp(os.fstat(fd)) != stamp:
+                    raise ValueError("Cache entry changed during inspection")
+            newest = max(newest, info.st_mtime_ns)
+            entries[name] = [stamp, digest.hexdigest()]
+        if (
+            not entries
+            or run_archive.stamp(os.fstat(directory)) != initial
+            or run_archive.stamp(path.lstat()) != initial
+        ):
+            raise ValueError("Empty or changed Python cache")
+        return queue_core._digest([initial, entries]), newest
+    finally:
+        os.close(directory)
+
+
+def _inventory(path):
+    """Check every entry, including same-device bind boundaries."""
     stack = [path]
     stamps = {}
-    newest = total = count = 0
+    newest = count = 0
     while stack:
         item = stack.pop()
         info = item.lstat()
         name = item.name.casefold()
-        marker = not cache and item == path / ".archive-ready"
+        marker = item == path / ".archive-ready"
         if name in HOLDS or name.endswith(".lock"):
             raise ValueError("Active, shared or held output")
         if (not marker and sensitive(name)) or len(stamps) >= 200_000:
@@ -122,9 +177,7 @@ def _inventory(path, cache):
         stamps[str(item)] = run_archive.stamp(info)
         newest = max(newest, info.st_mtime_ns)
         if stat.S_ISDIR(info.st_mode):
-            if marker or (
-                item != path and (cache or name in CACHES or name in {"models", "runtime", "services"})
-            ):
+            if marker or (item != path and (name in CACHES or name in {"models", "runtime", "services"})):
                 raise ValueError("Mixed or ambiguous directory")
             stack.extend(item.iterdir())
         elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -133,22 +186,11 @@ def _inventory(path, cache):
             if info.st_size:
                 raise ValueError("Completion marker must be empty")
         else:
-            if (cache and not name.endswith(".pyc")) or (not cache and item.suffix.lower() not in OUTPUT):
+            if item.suffix.lower() not in OUTPUT:
                 raise ValueError("Unsupported file. Check for source, VM, models or unique deliverables.")
             count += 1
-            total += info.st_size
-    if (
-        not count
-        or (cache and total > CACHE_LIMIT)
-        or (not cache and str(path / ".archive-ready") not in stamps)
-    ):
-        raise ValueError("Missing completed output or cache too large for quarantine")
-    if cache:
-        for child in path.iterdir():
-            with child.open("rb") as stream:
-                if stream.read(4) != importlib.util.MAGIC_NUMBER:
-                    raise ValueError("Unrecognized Python cache")
-        return queue_core._digest([stamps, recovery.inventory(path)[0]]), newest
+    if not count or str(path / ".archive-ready") not in stamps:
+        raise ValueError("Missing completed output")
     return queue_core._digest(stamps), newest
 
 
@@ -164,7 +206,7 @@ def _assess(policy, path, item):
         if not cache and (path.name.startswith(".") or not os.path.lexists(path / ".archive-ready")):
             return
         policy.check(path, idle=True)
-        item["inventory"], item["newest_ns"] = _inventory(path, cache)
+        item["inventory"], item["newest_ns"] = _cache_inventory(path) if cache else _inventory(path)
         if cache:
             item.update(
                 owner_eligible=True,
@@ -332,9 +374,9 @@ class _Storage:
                 raise ValueError("Directory changed during scan")
             with os.scandir(handle) as listing:
                 entries = sorted(listing, key=lambda e: e.name)
-            self._children(path, info, parent, entries)
+            self._children(path, info, parent, entries, handle if isinstance(handle, int) else None)
 
-    def _children(self, path, info, parent, entries):
+    def _children(self, path, info, parent, entries, directory):
         owner = self._directory(path, {e.name for e in entries}, parent)
         owner["volume"] = str(info.st_dev)
         for entry in entries:
@@ -343,18 +385,27 @@ class _Storage:
                 self.policy.pins.add(child)
                 self.rows.append(row(child, "boundary", "keep", "Separate mount or filesystem alias"))
                 continue
-            if entry.name in HOLDS:
-                owner.update(status="keep", reason="Active, held or shared output")
-                continue
-            if child in self.policy.excluded or (
-                sensitive(entry.name) and not recovery.database_kind(entry.name)
-            ):
-                continue
             try:
+                # A sensitive name can still reference a disposable output. Inspect
+                # the link itself, never its target or the contents of a secret.
                 st = entry.stat(follow_symlinks=False)
                 if stat.S_ISLNK(st.st_mode):
-                    self.policy.pins.add(Path(os.path.abspath(path / os.readlink(child))))
-                elif st.st_dev != info.st_dev or getattr(st, "st_file_attributes", 0) & 0x400:
+                    target = (
+                        os.readlink(entry.name, dir_fd=directory)
+                        if directory is not None
+                        else os.readlink(child)
+                    )
+                    self.policy.pins.add(Path(os.path.abspath(path / target)))
+                if entry.name in HOLDS:
+                    owner.update(status="keep", reason="Active, held or shared output")
+                    continue
+                if (
+                    stat.S_ISLNK(st.st_mode)
+                    or child in self.policy.excluded
+                    or (sensitive(entry.name) and not recovery.database_kind(entry.name))
+                ):
+                    continue
+                if st.st_dev != info.st_dev or getattr(st, "st_file_attributes", 0) & 0x400:
                     self.policy.pins.add(child)
                     self.rows.append(row(child, "boundary", "keep", "Separate filesystem or redirected path"))
                 elif stat.S_ISDIR(st.st_mode) and not recovery.database_kind(entry.name):
@@ -362,6 +413,7 @@ class _Storage:
                 elif stat.S_ISREG(st.st_mode):
                     self._file(child, st, owner)
             except ERRORS:
+                self.policy.dependency_gap = True
                 self.policy.pins.add(child)
                 self.rows.append(row(child, "unavailable", "unknown", "Cannot inspect entry. Check access."))
 
@@ -370,7 +422,7 @@ class _Storage:
         # An external configured root may contain a link to a generated run.
         roots = policy.outputs | policy.projects | policy.roots | policy.tasks
         for root in sorted(roots, key=lambda p: (len(p.parts), p)):
-            if any(sensitive(part) for part in root.parts) or any(
+            if any(sensitive(part) for part in root.parent.parts) or any(
                 root.is_relative_to(p) for p in policy.excluded
             ):
                 self.rows.append(row(root, "excluded", "keep", "Sensitive or private root excluded"))
@@ -378,11 +430,16 @@ class _Storage:
             try:
                 info = root.lstat()
                 if stat.S_ISLNK(info.st_mode):
+                    policy.pins.add(Path(os.path.abspath(root.parent / os.readlink(root))))
                     self.rows.append(row(root, "alias", "keep", "Linked scan root skipped"))
+                    continue
+                if sensitive(root.name):
+                    self.rows.append(row(root, "excluded", "keep", "Sensitive root excluded"))
                     continue
                 if (info.st_dev, info.st_ino) not in self.dirs:
                     self._walk(root, info)
             except ERRORS:
+                policy.dependency_gap = True
                 policy.pins.add(root)
                 self.rows.append(
                     row(
