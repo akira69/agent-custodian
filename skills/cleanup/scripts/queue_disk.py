@@ -56,9 +56,10 @@ def _digest(path, expected):
 
 def _duplicates(policy, sizes):
     cache = Path(policy.profile["_state"]) / "disk-digests.json"
-    hints = queue_core._read(cache, {})
+    fresh = "_hash_budget" in policy.profile
+    hints = {} if fresh else queue_core._read(cache, {})
     verified = {}
-    remaining = HASH_BUDGET
+    remaining = policy.profile.get("_hash_budget", HASH_BUDGET)
     for size, files in sorted(sizes.items(), reverse=True):
         if len(files) < 2:
             continue
@@ -100,7 +101,7 @@ def _duplicates(policy, sizes):
                     duplicate_bytes=sum(allocations) - max(allocations),
                     uncertainty=UNCERTAIN,
                 )
-    if hints != verified:
+    if not fresh and hints != verified:
         queue_core._write(cache, verified)
 
 
@@ -352,6 +353,7 @@ class _Storage:
         if (
             info.st_size >= self.threshold
             and not recovery.database_kind(path.name)
+            and not path.name.endswith((".journal", ".journal~"))
             and path.suffix.casefold() not in MODELS
         ):
             self.sizes[info.st_size].append((path, run_archive.stamp(info), allocated))

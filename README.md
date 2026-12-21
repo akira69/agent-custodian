@@ -32,7 +32,7 @@ This independent project builds on [luchasarie/agent-cleanup](https://github.com
 
 **Upgrading from the fork?** Use this repository for future updates. The skill remains `/cleanup` and the CLI remains `agent_cleanup.py`. Use the same installer destination, review any local changes and run a fresh scan. The two installations share the same skill name and state directory.
 
-**Agent Custodian 1.1.0** brings local Git, GitHub, worktree and storage findings together in a [combined review](#combined-review). Explore the same charts in the offline CLI report or the [VS Code extension](vscode/README.md#open-a-cleanup-review). Cleanup and recovery stay local to the originating installation. [Inventory reports](#opt-in-inventory-reports) are advisory only. They can be stale or incomplete and never authorize changes. Direct report publication, moving shared runs and restoring another installation’s archives are disabled. The earlier 2.x numbers belong to the original project.
+**Agent Custodian 1.2.0** brings local Git, GitHub, worktree and storage findings together in a [combined review](#combined-review). Explore the same charts in the offline CLI report or the [VS Code extension](vscode/README.md#open-a-cleanup-review). Cleanup and recovery stay local to the originating installation. [Inventory reports](#opt-in-inventory-reports) are advisory only. They can be stale or incomplete and never authorize changes. Direct report publication, moving shared runs and restoring another installation’s archives are disabled. The earlier 2.x numbers belong to the original project.
 
 **Ordinary apply can permanently delete files.** Use [quarantine and restore](#quarantine-and-restore) for supported local files and clean linked Git worktrees. [Interactive review](#review-in-a-terminal) previews specific IDs before confirmation.
 
@@ -199,6 +199,30 @@ To remove only the items you reviewed, replace `--recommended --dry-run` with th
 | `--agent-root DIR` | | Another folder where an agent keeps worktrees (also `AGENT_CLEANUP_WORKTREE_ROOTS`) |
 | `--agent NAME` | unrestricted | Repeat for codex, copilot, claude, cursor, conductor, vibe-kanban, gemini or opencode. Use `all` for all eight. |
 | `--json` | | Print the plan as JSON |
+
+### Find disk space on macOS and Linux
+
+From the repository or an extracted CLI bundle, run this read-only review. It requires no profile, network connection or GitHub login.
+
+```sh
+umask 077
+S=skills/cleanup/scripts/agent_cleanup.py
+python3 -B "$S" queue space
+python3 -B "$S" queue space --html "$HOME/custodian-space.html"
+```
+
+Use a new private HTML filename outside repositories. For VS Code, save the output of `queue space --json` locally and open it with **Agent Custodian · Show Cleanup Review**. Reports include absolute paths.
+
+The default scan checks common developer caches, older Copilot packages and code-server installers, VS Code downloads, Codex visualizations and Linux journals where present. On macOS it also checks Library caches, Xcode build data, archives and simulator storage. Archives, simulator data, logs and deliverables are for inspection. A newer cached package does not establish which version is installed. Confirm versions, active processes, offline needs and a recovery source before any cleanup.
+
+To investigate other folders, supply one or more `--root DIR` arguments. These replace the defaults unless you add `--include-defaults`. A large tree can take several minutes. Only scan directories you are authorized to inspect.
+
+```sh
+python3 -B "$S" queue space --include-defaults --root "$HOME/projects" --root "$HOME/work"
+python3 -B "$S" queue space --root "$HOME/Downloads" --min-size 50M --hash-budget 16G
+```
+
+The scan compares same-size files of at least 100 MiB by fresh SHA-256, with a 32 GiB read budget by default. Unverified candidates are reported separately. The walker skips sensitive names, symlinks and nested filesystem boundaries. A root must be a real directory. Each inode counts once. Cache estimates and extra copies can overlap, and shared blocks or snapshots can reduce the physical space recovered. Keep virtual disks and Git packs intact. Equal contents alone cannot establish whether a file is needed. Space reports never generate removal commands.
 
 ### Combined review
 

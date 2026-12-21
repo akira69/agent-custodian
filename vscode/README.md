@@ -1,4 +1,4 @@
-# Agent Custodian 1.1.0
+# Agent Custodian 1.2.0
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
@@ -6,7 +6,7 @@ Find what takes up space in local projects and agent folders. Compare scans, pre
 
 ## Open a cleanup review
 
-1. Save the JSON output of the CLI's `queue scan --json` in a private location. Keep the report local because it can include file paths and branch names.
+1. Save the JSON output of the CLI’s `queue space --json` or `queue scan --json --profile PRIVATE_JSON` in a private location. Keep the report local because it can include file paths and branch names.
 2. Open the JSON file in a trusted local desktop window. Use **Agent Custodian · Show Cleanup Review** from the Command Palette.
 3. Select a chart segment or its label to filter findings. Editing or closing the source document closes the snapshot. The view keeps your existing folder scan intact.
 

@@ -3,7 +3,7 @@ name: cleanup
 description: Organize generated development runs, archive completed runs to a NAS, reclaim disk space and prune branches left behind by AI coding agents - merged or abandoned git worktrees, merged branches, stale build artifacts (node_modules, .venv, target), old archives and backups, package caches, and agent logs and review-only session history. Use when the user runs /cleanup, says the disk is full, or asks to clean up worktrees, branches, or storage.
 license: MIT
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   repository: https://github.com/akira69/agent-custodian
 ---
 
@@ -28,6 +28,8 @@ For previous actions, use `history --json` with optional `--query`, `--kind`, `-
 Generate a fresh plan after upgrades and when switching computers. A plan belongs to its local state directory, product, version and platform. Keep state local. Never copy an installation ID to share plans across machines.
 
 ## Combined review
+
+When asked to recover disk space, start with `python3 -B scripts/agent_cleanup.py queue space` on each requested machine. Resolve the script relative to this skill. Add `--include-defaults --root DIR` for other authorized folders. Use `--html NEW_FILE` for a private report or `--json` for VS Code. Report free space, cache candidates and duplicate estimates separately. Explain any incomplete scans. Keep VM images, Git packs, archives and managed workspaces protected. Verify ownership, active use, installed versions and recovery before offering any cleanup. A space report grants no approval.
 
 Use `python3 -B scripts/agent_cleanup.py queue scan --profile PRIVATE_JSON --html NEW_FILE` for a combined offline review. Resolve the script relative to this skill and run outside inspected folders. Use `--json` for machine-readable evidence. The installer includes the dashboard assets. Keep profiles, reports and state private, local and outside repositories. A minimal profile is `{"version":1,"roots":["/absolute/projects"]}`. Confirm scope before adding roots, explicit `repositories`, `bases`, `github_repositories`, `generated_roots`, `protected_paths`, `protected_branches`, `task_roots`, `managed_roots` or NAS configuration. See the README combined review for profile and optional daily scan examples. Never install schedules yourself.
 

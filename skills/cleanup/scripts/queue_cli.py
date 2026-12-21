@@ -10,8 +10,18 @@ import review
 
 
 def register(sub):
+    from agent_cleanup import parse_size
+
     parser = sub.add_parser("queue", help="review Git and disk findings from a private profile", allow_abbrev=False)
     operations = parser.add_subparsers(dest="operation", required=True)
+    space = operations.add_parser("space", help="measure caches, older packages and duplicate files", allow_abbrev=False)
+    space.add_argument("--root", type=Path, action="append", default=[],
+                       help="inspect only these directories instead of standard locations (repeatable)")
+    space.add_argument("--include-defaults", action="store_true", help="also inspect standard locations with --root")
+    space.add_argument("--min-size", type=parse_size, default=100 << 20, help="minimum duplicate size (default 100M)")
+    space.add_argument("--hash-budget", type=parse_size, default=32 << 30, help="limit fresh duplicate reads (default 32G)")
+    space.add_argument("--html", type=Path, help="create a new private offline report")
+    space.add_argument("--json", action="store_true", help="emit a read-only VS Code queue snapshot")
     for name, description in (
         ("scan", "save a read-only inventory and changes since the last complete scan"),
         ("preview", "refresh selected items and issue a 15-minute approval digest"),
@@ -51,8 +61,12 @@ def _summary(report):
 
 
 def command(opts, state):
-    report = queue_core.run(opts, state)
-    if opts.operation == "scan" and opts.html:
+    if opts.operation == "space":
+        import queue_space
+        report = queue_space.scan(opts, state)
+    else:
+        report = queue_core.run(opts, state)
+    if opts.operation in {"scan", "space"} and opts.html:
         try:
             import queue_html
         except ImportError as exc:
@@ -61,7 +75,9 @@ def command(opts, state):
         inventory.guard_multica(state, target)
         queue_core._outside_repo(target)
         reporting._publish(target, queue_html.render(report))
-    if opts.operation == "scan" and not opts.json:
+    if opts.operation == "space" and not opts.json:
+        queue_space.summary(report)
+    elif opts.operation == "scan" and not opts.json:
         _summary(report)
     else:
         print(json.dumps(report, indent=2, allow_nan=False))

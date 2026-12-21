@@ -18,6 +18,7 @@ function comparison(row) {
 }
 
 const diskLabels = new Map([['task','Managed workspaces'],['workspace','Task folders'],
+  ['cache-review','Package and build caches'],['older-package','Older packages'],
   ['legacy','Legacy staging'],['storage','Other files'],['cache','Caches'],['generated','Generated runs']])
 
 function allocationKey(row) {
@@ -25,12 +26,16 @@ function allocationKey(row) {
   return diskLabels.has(row.kind) ? row.kind : 'other'
 }
 
+function cacheCandidate(row) {
+  return row.status==='investigate' && ['cache-review','older-package'].includes(row.kind)
+}
+
 function totals(items) {
   const volumes = new Map(), unknownRules = new Set()
   const allocation = new Map()
   const remote = {contained:0,unique:0,unverified:0}
   const autoDelete = {enabled:0,disabled:0,unknown:0}
-  let bytes = 0, savings = 0, branches = 0, local = 0
+  let bytes = 0, savings = 0, branches = 0, local = 0, cacheReview = 0, duplicateBytes = 0
   for (const row of items) {
     if (['local-branch','remote-branch'].includes(row.kind)) branches++
     if (row.kind === 'local-branch') local++
@@ -43,6 +48,8 @@ function totals(items) {
     if (result) remote[result]++
     if (row.policy_available === false && row.project) unknownRules.add(row.project)
     savings += row.savings
+    if (cacheCandidate(row)) cacheReview += row.bytes
+    duplicateBytes += row.duplicate_bytes || 0
     if (!row.volume) continue
     const key = allocationKey(row)
     if (key) allocation.set(key,(allocation.get(key) || 0)+row.bytes)
@@ -52,7 +59,7 @@ function totals(items) {
     volumes.set(row.volume,volume)
     bytes += row.bytes
   }
-  return {volumes,bytes,savings,branches,local,remote,unknownRules,autoDelete,allocation}
+  return {volumes,bytes,savings,branches,local,remote,unknownRules,autoDelete,allocation,cacheReview,duplicateBytes}
 }
 
 function matches(row,view) {
@@ -61,6 +68,7 @@ function matches(row,view) {
     case 'git': return row.provider === 'git'
     case 'branches': return row.kind === 'remote-branch' || row.kind === 'local-branch'
     case 'storage': return row.provider === 'disk'
+    case 'cache-review': return cacheCandidate(row)
     case 'archive': return row.provider === 'archive'
     case 'rules': return row.policy_available === false
     case 'contained': case 'unique': case 'unverified': return comparison(row) === view
@@ -191,7 +199,7 @@ function dashboard(report) {
     ['remote-branch','GitHub branches'],['contained','GitHub · contained'],['unique','GitHub · unique'],
     ['unverified','GitHub · unverified'],['rules','Unknown rules'],['worktree','Worktrees'],
     ['github-auto-delete','GitHub · auto-delete after merge'],
-    ['storage','Storage and projects'],['duplicate','Duplicate files'],['agents','AGENTS.md suggestions'],
+    ['storage','Storage and projects'],['cache-review','Caches to review'],['duplicate','Duplicate files'],['agents','AGENTS.md suggestions'],
     ['archive','NAS and recovery']]
   for (const [key,name] of views) get('view').add(new Option(name,key))
   // Each visual has a text equivalent that doubles as a keyboard-accessible filter.
@@ -240,7 +248,11 @@ function dashboard(report) {
     return mark
   }
   const scope = get('scope')
-  scope.append(shortcut('branches',n(stats.branches)+' branch tips'),shortcut('local-branch',n(stats.local)+' local'),
+  const space = report.space===true && report.advisory===true
+  if (space) {
+    scope.textContent = 'Read-only space review'
+    if (Array.isArray(report.roots)) for (const path of report.roots) coverage.append(el('code',path))
+  } else scope.append(shortcut('branches',n(stats.branches)+' branch tips'),shortcut('local-branch',n(stats.local)+' local'),
     shortcut('remote-branch',n(stats.branches-stats.local)+' GitHub'))
   const disk = get('disk-plot')
   const ring = svg(disk,'svg',{viewBox:'0 0 120 120','aria-hidden':true})
@@ -274,13 +286,33 @@ function dashboard(report) {
     get('disk-key').append(el('p','No allocated files measured. Check scan coverage.'))
   }
   const duplicates = items.filter(row=>row.kind==='duplicate')
-  get('savings').append(el('strong',size(stats.savings)+' possible savings'))
-  if (duplicates.length) get('savings').append(shortcut('duplicate',n(duplicates.length)+' duplicate sets'))
+  if (space) {
+    for (const name of stats.volumes.keys()) {
+      const v = report.totals?.volumes?.[name]
+      if (Number.isSafeInteger(v?.free) && Number.isSafeInteger(v.capacity))
+        get('savings').append(el('strong','Volume '+name+' · '+size(v.free)+' free of '+size(v.capacity)))
+    }
+  } else get('savings').append(el('strong',size(stats.savings)+' possible savings'))
+  if (!space && duplicates.length) get('savings').append(shortcut('duplicate',size(stats.duplicateBytes)+' across '+n(duplicates.length)+' duplicate sets'))
   if (stats.volumes.size===1) get('disk-title').append(el('span','Volume '+[...stats.volumes.keys()][0]))
 
   const {contained,unique,unverified} = stats.remote
   const remoteCount = contained+unique+unverified
-  if (report.github) {
+  if (space) {
+    get('branch-title').textContent = 'Space to review'
+    const panel = get('branch-key')
+    panel.classList.add('estimates')
+    for (const [key,label,value] of [
+      ['cache-review','Caches and older packages',stats.cacheReview],
+      ['duplicate','Extra copies · '+n(duplicates.length)+' sets',stats.duplicateBytes]
+    ]) {
+      const filter = shortcut(key,label)
+      filter.append(el('strong',size(value)))
+      panel.append(filter)
+    }
+    get('branch-plot').hidden = true
+    get('policies').append(el('p','Estimates may overlap and include protected files. Check each path and its recovery options before cleanup.'))
+  } else if (report.github) {
     get('branch-title').append(el('span',n(remoteCount)+' non-default'))
     if (remoteCount) {
       const branchFilters = new Map()
@@ -373,8 +405,8 @@ function dashboard(report) {
       article.append(el('code','Tip · '+row.tip+counts),el('code','Target · '+(row.target || '?')+' · '+(row.base || '?')))
     }
     for (const pr of row.pulls || []) article.append(el('code',pr.state+' · '+pr.url))
-    if (row.volume) article.append(el('p','Volume '+row.volume+' · '+size(row.bytes)+' allocated · '+
-      size(row.savings)+' possible savings'))
+    if (row.volume) article.append(el('p','Volume '+row.volume+' · '+size(row.bytes)+' allocated'+
+      (space?'':' · '+size(row.savings)+' possible savings')))
     if (row.paths) {
       article.append(el('p',size(row.duplicate_bytes)+' duplicate estimate · excluded from savings'))
       for (const path of row.paths) article.append(el('code',path))

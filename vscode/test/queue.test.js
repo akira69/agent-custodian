@@ -136,3 +136,15 @@ test('owner guidance uses a checked ID and never selects an action',()=>{
   assert.match(guidance(report,{...held,kind:'worktree',reason:'Dirty, untracked or ignored files present'}),/rescan/i)
   assert.deepEqual(selection({...report,items:[row]}).commands(),[])
 })
+
+test('cache review and overlapping duplicate estimates stay separate from savings',()=>{
+  const {totals,groups} = api()
+  const rows = [{...held,status:'investigate',kind:'older-package'},
+    {...held,kind:'duplicate',bytes:0,volume:'',duplicate_bytes:2048},
+    {...held,kind:'cache-review'}]
+  const stats = totals(rows)
+  assert.equal(stats.cacheReview,8192)
+  assert.equal(stats.duplicateBytes,2048)
+  assert.equal(stats.savings,0)
+  assert.equal(groups(rows,{view:'cache-review'})[0].rows.length,1)
+})

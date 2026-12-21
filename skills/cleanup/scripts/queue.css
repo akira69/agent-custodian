@@ -50,7 +50,8 @@ circle.highlight {stroke-width:19}
 .ink-task,.ink-contained {--ink:#09756c}
 .ink-storage {--ink:#466a9d}
 .ink-legacy {--ink:#9472af}
-.ink-cache {--ink:#d29940}
+.ink-cache,.ink-cache-review {--ink:#d29940}
+.ink-older-package {--ink:#09756c}
 .ink-workspace {--ink:#58adbc}
 .ink-generated {--ink:#8b9744}
 .ink-other,.ink-keep {--ink:#91a8af}
@@ -68,6 +69,8 @@ rect {fill:var(--ink)}
 #branch-key {display:flex;flex-wrap:wrap;gap:0 .5rem;margin-bottom:1rem}
 #branch-key button {padding:.3rem .4rem;gap:.4rem;font-weight:500;color:var(--vscode-foreground)}
 #branch-key strong {font-size:1.25rem}
+#branch-key.estimates {margin-top:1rem}
+#branch-key.estimates button {width:100%;justify-content:space-between;flex-wrap:wrap;padding:.65rem .4rem}
 .explanation {font-size:.86rem;color:var(--muted);margin:-.4rem 0 1rem}
 #policies {margin-top:auto;border-top:1px solid var(--vscode-panel-border);padding-top:.4rem}
 #policies button {width:100%;display:flex;align-items:center;justify-content:space-between;
