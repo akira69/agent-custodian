@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     sys.path.insert(0, str(scripts))
     import agent_cleanup as cli
 
-    assert cli.VERSION == "1.0.0"
+    assert cli.VERSION == json.loads((Path.cwd() / "vscode/package.json").read_bytes())["version"]
     # The producer resolves a fixed system location even with an empty environment.
     cli.AGENT_WORKTREE_ROOTS["vibe-kanban"] = str(base / "vibe")
     for args in [

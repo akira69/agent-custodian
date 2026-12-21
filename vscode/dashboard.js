@@ -49,8 +49,47 @@ function changes(samples) {
   ]
 }
 
+function asset(name) {
+  const {readFileSync,existsSync} = require('node:fs')
+  const {join} = require('node:path')
+  const packaged = join(__dirname,name)
+  return readFileSync(existsSync(packaged) ? packaged :
+    join(__dirname,'../skills/cleanup/scripts',name),name==='icon.png'?'base64':'utf8')
+}
+
+function render(fields) {
+  fields.nonce = randomBytes(16).toString('hex')
+  fields.logo = asset('icon.png')
+  return asset('dashboard.html').replace(/\{\{(\w+)\}\}/g, (_,name)=>fields[name])
+}
+
+// Load only packaged markup and scripts. The active buffer contributes inert JSON.
+function queueDashboard(text) {
+  const data = JSON.parse(text)
+  const strings = values => Array.isArray(values) && values.every(v=>typeof v==='string')
+  const bytes = value => Number.isSafeInteger(value) && value>=0
+  const validRow = row => row && strings([row.kind,row.name,row.path,row.group,row.volume,row.reason,row.action]) &&
+    ['keep','investigate','unknown','ready'].includes(row.status) && bytes(row.bytes) && bytes(row.savings) &&
+    (row.duplicate_bytes===undefined || bytes(row.duplicate_bytes)) &&
+    (row.paths===undefined || strings(row.paths)) &&
+    (row.pulls===undefined || (Array.isArray(row.pulls) && row.pulls.every(pr=>pr && typeof pr==='object')))
+  if (data?.version!==1 || typeof data.partial!=='boolean' || !Number.isFinite(data.scanned_at) ||
+      typeof data.github!=='boolean' || typeof data.remote!=='boolean' ||
+      !Array.isArray(data.items) || !data.items.every(validRow) ||
+      !strings(data.protected_paths) || !strings(data.protected_branches) ||
+      !data.sources || typeof data.sources!=='object' || Array.isArray(data.sources) ||
+      !Object.values(data.sources).every(source=>source && typeof source.error==='string')) {
+    throw new Error('Invalid queue snapshot')
+  }
+  data.advisory = true
+  const json = JSON.stringify(data).replaceAll('<','\\u003c')
+  const timestamp = new Date(data.scanned_at*1000).toISOString().slice(0,16).replace('T',' ')+' UTC'
+  return render({title:'Cleanup review',timestamp,styles:asset('queue.css'),script:asset('queue.js'),
+    body:'<p>Saved snapshot. Use a fresh CLI scan to preview actions.</p>'+asset('queue.html')+
+      '<script type="application/json" id="report">'+json+'</script>'})
+}
+
 function dashboard(index,values,samples) {
-  const nonce = randomBytes(16).toString('hex')
   const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
   const {kinds,ages,olderGenerated}=require('./artifacts').artifactTables(index)
   const total = Number(index.root.bytes)
@@ -71,13 +110,7 @@ function dashboard(index,values,samples) {
   const [a,b] = samples
   const summary = !b ? 'Scan the same folder again to compare.' :
     delta(a.bytes-b.bytes)+' since '+date(b.at)+(a.skipped||b.skipped?' · Skipped entries may affect this comparison.':'')
-  const {readFileSync,existsSync} = require('node:fs')
-  const {join} = require('node:path')
-  const packaged = join(__dirname,'dashboard.html')
-  const template = readFileSync(existsSync(packaged) ? packaged :
-    join(__dirname,'../skills/cleanup/scripts/dashboard.html'),'utf8')
-  const fields = {nonce,timestamp:date(a.at),title:'Storage dashboard',styles:'',
-    logo:readFileSync(join(__dirname,'icon.png'),'base64'),
+  const fields = {timestamp:date(a.at),title:'Storage dashboard',styles:'',
     body:`<h1>${size(total)} measured</h1>
   <p>${Number(values[0]).toLocaleString()} files · ${Number(values[1]).toLocaleString()} folders · ${Number(values[2]).toLocaleString()} skipped</p>
   <p>Logical sizes overlap across tables. They do not predict cleanup savings.</p>
@@ -111,6 +144,6 @@ function dashboard(index,values,samples) {
         a.cells[0].textContent.localeCompare(b.cells[0].textContent):a.cells[2].dataset.n-b.cells[2].dataset.n)))
     }
 `}
-  return template.replace(/\{\{(\w+)\}\}/g, (_,name)=>fields[name])
+  return render(fields)
 }
-module.exports={history,changes,dashboard,size,delta,date}
+module.exports={history,changes,dashboard,queueDashboard,size,delta,date}

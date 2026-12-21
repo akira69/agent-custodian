@@ -32,7 +32,7 @@ This independent project builds on [luchasarie/agent-cleanup](https://github.com
 
 **Upgrading from the fork?** Use this repository for future updates. The skill remains `/cleanup` and the CLI remains `agent_cleanup.py`. Use the same installer destination, review any local changes and run a fresh scan. The two installations share the same skill name and state directory.
 
-**Agent Custodian 1.0.0** keeps cleanup and recovery local to the originating installation. [Inventory reports](#opt-in-inventory-reports) are advisory only. They can be stale or incomplete and never authorize changes. Direct report publication, moving shared runs and restoring another installation’s archives are disabled. The earlier 2.x numbers belong to the original project.
+**Agent Custodian 1.1.0** brings local Git, GitHub, worktree and storage findings together in a [combined review](#combined-review). Explore the same charts in the offline CLI report or the [VS Code extension](vscode/README.md#open-a-cleanup-review). Cleanup and recovery stay local to the originating installation. [Inventory reports](#opt-in-inventory-reports) are advisory only. They can be stale or incomplete and never authorize changes. Direct report publication, moving shared runs and restoring another installation’s archives are disabled. The earlier 2.x numbers belong to the original project.
 
 **Ordinary apply can permanently delete files.** Use [quarantine and restore](#quarantine-and-restore) for supported local files and clean linked Git worktrees. [Interactive review](#review-in-a-terminal) previews specific IDs before confirmation.
 

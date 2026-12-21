@@ -1,8 +1,16 @@
-# Agent Custodian 1.0.1
+# Agent Custodian 1.1.0
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
 **Preview before you act.** Scans are read-only. Windows has separate confirmation steps for Git worktree removal and Recycle Bin moves. Git worktree removal is permanent. macOS and Linux remain read-only.
+
+## Open a cleanup review
+
+1. Save the JSON output of the CLI's `queue scan --json` in a private location. Keep the report local because it can include file paths and branch names.
+2. Open the JSON file in a trusted local desktop window. Use **Agent Custodian · Show Cleanup Review** from the Command Palette.
+3. Select a chart segment or its label to filter findings. Editing or closing the source document closes the snapshot. The view keeps your existing folder scan intact.
+
+The viewer accepts queue snapshots up to 8 MiB. For larger scans, open the CLI's `--html` output in a browser. The extension uses the bundled dashboard assets and never runs commands from a report. Use the CLI for fresh previews and approvals. **Show Report** remains available for the smaller summary format.
 
 ## Start on Windows
 

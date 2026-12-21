@@ -101,6 +101,7 @@ const validId = id => typeof id === 'string' && /^[a-f0-9]{20}$/.test(id)
 const flags = report => (report.github === true ? ' --github' : '') + (report.remote === true ? ' --remote' : '')
 
 function guidance(report,row) {
+  if (report.advisory) return ''
   if (row.kind==='worktree' && row.reason==='Dirty, untracked or ignored files present')
     return 'Review git status --ignored in this checkout. Save changes and move any files you need to keep, then rescan.'
   if (report.partial!==false || row.status!=='investigate' || row.owner_eligible!==true || !validId(row.id)) return ''
@@ -112,7 +113,7 @@ function selection(report) {
   // Construct preview arguments from literals and opaque IDs only. The operator
   // supplies the local installation and profile, even when the report names them.
   const selected = new Set()
-  const eligible = row => report.partial === false && row.status === 'ready' &&
+  const eligible = row => !report.advisory && report.partial === false && row.status === 'ready' &&
     actions.has(row.action) && validId(row.id) &&
     (!row.action.endsWith('-remote') || (report.github === true && report.remote === true))
   function toggle(row,checked) {

@@ -34,13 +34,15 @@ types = """<?xml version="1.0" encoding="utf-8"?>
   <Default Extension="json" ContentType="application/json"/>
   <Default Extension="png" ContentType="image/png"/>
   <Default Extension="html" ContentType="text/html"/>
+  <Default Extension="css" ContentType="text/css"/>
   <Default Extension="js" ContentType="application/javascript"/>
   <Default Extension="md" ContentType="text/markdown"/>
   <Default Extension="txt" ContentType="text/plain"/>
 </Types>"""
 files = {"extension.vsixmanifest": manifest.encode(), "[Content_Types].xml": types.encode(),
-         "extension/dashboard.html": (folder.parent / "skills/cleanup/scripts/dashboard.html").read_bytes(),
          "extension/LICENSE.txt": (folder.parent / "LICENSE").read_bytes()}
+for name in ("dashboard.html", "queue.html", "queue.css", "queue.js"):
+    files["extension/" + name] = (folder.parent / "skills/cleanup/scripts" / name).read_bytes()
 for name in ("package.json", "icon.png", "extension.js", "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "folder.js", "diagnostics.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js", "README.md"):
     files["extension/" + name] = (folder / name).read_bytes()
 

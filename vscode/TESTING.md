@@ -1,4 +1,4 @@
-# Building and checking the 1.0.0 release candidate
+# Building and checking Agent Custodian 1.1.0
 
 Set the test temp directory to a disposable local folder outside protected paths, agent roots and Git trees. A protected ancestor will correctly block even the mock provider positive controls.
 
@@ -12,7 +12,7 @@ python3 -I -B vscode/test/packaged.py
 python3 -I -B vscode/package_vsix.py
 ```
 
-The Python script writes an exclusive, deterministic agent-custodian-1.0.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising the report viewer. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
+The Python script writes an exclusive, deterministic agent-custodian-1.1.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising both report viewers. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
 
 ## Desktop acceptance
 

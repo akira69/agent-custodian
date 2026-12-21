@@ -3,7 +3,7 @@
   "displayName": "Agent Custodian",
   "icon": "icon.png",
   "description": "Explore storage, inspect agent folders and preview cleanup candidates locally.",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "private": true,
   "publisher": "agent-custodian-local",
   "engines": { "vscode": "^1.85.0" },
@@ -44,7 +44,8 @@
       { "command": "agentCustodian.showDiagnostics", "title": "Agent Custodian · Show Diagnostics" },
       { "command": "agentCustodian.copyDiagnostics", "title": "Agent Custodian · Copy Diagnostics" },
       { "command": "agentCustodian.refreshFolder", "title": "Agent Custodian · Scan Folder", "icon": "$(refresh)" },
-      { "command": "agentCustodian.showReport", "title": "Agent Custodian · Show Report" }
+      { "command": "agentCustodian.showReport", "title": "Agent Custodian · Show Report" },
+      { "command": "agentCustodian.showQueue", "title": "Agent Custodian · Show Cleanup Review" }
     ],
     "menus": {
       "commandPalette": [

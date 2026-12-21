@@ -11,6 +11,13 @@ const held = {name:'large',path:'/art/large',provider:'disk',kind:'cache',group:
   bytes:8192,savings:0,volume:'A',action:'',reason:'Busy',id:'c'.repeat(20)}
 const report = {partial:false,github:true,remote:true,profile:'/tmp/$evil; true',items:[local,branch,held]}
 
+test('imported queue snapshots cannot offer preview or completion commands',()=>{
+  const {selection,guidance}=api()
+  const imported={...report,advisory:true}
+  assert.equal(selection(imported).eligible(branch),false)
+  assert.equal(guidance(imported,{...held,owner_eligible:true,status:'investigate'}),'')
+})
+
 test('allocation slices match their filters, excluding duplicate and retirement estimates',()=>{
   const {groups,totals} = api()
   const items = [held,{...held,volume:'B',bytes:2048},{...held,kind:'task',bytes:10},

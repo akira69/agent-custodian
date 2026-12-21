@@ -8,6 +8,7 @@ function register(api, context, refresh) {
   const changes = new api.EventEmitter()
   let pending
   let source
+  let queueView
   let importGeneration = 0
   const panel = createPanel(api, context, () => changes.fire(undefined))
 
@@ -21,7 +22,34 @@ function register(api, context, refresh) {
   }
 
   function invalidate(document) {
+    if (queueView?.doc===document) queueView.view.dispose()
     if (source?.has(document)) clear()
+  }
+
+  function showQueue() {
+    const doc = window.activeTextEditor?.document
+    const {trustedDesktop,local} = require('./dist/recoverySelection')
+    if (!trustedDesktop(api) || !doc || doc.isClosed || !local(doc.uri)) {
+      return window.showWarningMessage('Open a local queue JSON file in a trusted desktop window.')
+    }
+    const max = 8*1024*1024
+    const tooLarge = () => window.showWarningMessage('Queue exceeds 8 MiB. Open the CLI-generated HTML locally instead.')
+    if (doc.offsetAt(new api.Position(doc.lineCount,0))>max) return tooLarge()
+    const text = doc.getText()
+    if (Buffer.byteLength(text)>max) return tooLarge()
+    let html
+    try {
+      html = require('./dashboard').queueDashboard(text)
+    } catch {
+      return window.showWarningMessage('Expected the JSON output of Agent Custodian queue scan --json.')
+    }
+    queueView?.view.dispose()
+    const view = window.createWebviewPanel('custodianQueue','Agent Custodian · Cleanup Review',api.ViewColumn.Beside,
+      {enableScripts:true,enableCommandUris:false,localResourceRoots:[]})
+    queueView = {doc,view}
+    view.onDidDispose(()=>{ if (queueView?.view===view) queueView=undefined })
+    view.iconPath = api.Uri.joinPath(context.extensionUri,'icon.png')
+    view.webview.html = html
   }
 
   // Keep imported records separate from scan history. Only read a local buffer
@@ -135,8 +163,11 @@ function register(api, context, refresh) {
   }
 
   context.subscriptions.push(
-    { dispose: clear },
-    workspace.onDidChangeWorkspaceFolders(() => { if (pending || source) clear(); else importGeneration++ }),
+    { dispose() { queueView?.view.dispose(); clear() } },
+    workspace.onDidChangeWorkspaceFolders(() => {
+      queueView?.view.dispose()
+      if (pending || source) clear(); else importGeneration++
+    }),
     commands.registerCommand('agentCustodian.verifyRecovery', verifyRecovery),
     changes,
     window.registerTreeDataProvider('agentCustodian.report', {
@@ -145,6 +176,7 @@ function register(api, context, refresh) {
       getTreeItem: panel.item
     }),
     commands.registerCommand('agentCustodian.showReport', showReport),
+    commands.registerCommand('agentCustodian.showQueue', showQueue),
     commands.registerCommand('agentCustodian.importReceipt', () => importRecords('receipt')),
     commands.registerCommand('agentCustodian.importHistory', () => importRecords('history')),
     commands.registerCommand('agentCustodian.importInventory', () => importRecords('inventory')),
