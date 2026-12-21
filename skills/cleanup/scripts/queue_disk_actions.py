@@ -1,0 +1,179 @@
+"""Explicit, separately approved project guidance and local recovery actions."""
+
+import os
+import stat
+from pathlib import Path
+
+import inventory
+import queue_core
+import queue_git
+import recovery
+import run_archive
+from queue_disk_policy import ERRORS, HOLDS, Policy, check_entry, row
+
+START = "<!-- agent-custodian:review:begin -->"
+END = "<!-- agent-custodian:review:end -->"
+BLOCK = f"""{START}
+## Cleanup review
+
+Follow stricter project retention rules. Record the task ID, repository, branch,
+base, worktree and generated-output folder when starting. Keep generated files
+separate from source and unique deliverables. Create `.active` before writing.
+After writers stop and delivery is confirmed, record what was delivered, what
+remains unfinished, and how to rebuild or restore it. Only mark completed
+disposable output with `.archive-ready`. Use `.keep` to protect retained output.
+Refresh the Custodian review at handoff. Report unmerged work and separately
+offer local, GitHub, checkout and archive actions. Get explicit approval before removal.
+{END}
+"""
+
+
+def _instructions(policy, repo):
+    path = repo / "AGENTS.md"
+    policy.check(path)
+    identity = recovery._repository(repo)
+    if repo not in policy.projects or queue_git._busy(repo):
+        raise ValueError("Not an idle authorized project")
+    old = b""
+    stamp = None
+    if os.path.lexists(path):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 1 << 20:
+            raise ValueError("Unsafe project instructions")
+        check_entry(path, info)
+        stamp = run_archive.stamp(info)
+        old = path.read_bytes()
+        text = old.decode("utf-8")
+        if START in text or END in text or "\x00" in text:
+            raise ValueError("Instruction block already present or ambiguous content")
+    # Zero context keeps existing private instructions out of reports.
+    lines = len(old.splitlines())
+    addition = (b"\n" if old and not old.endswith(b"\n") else b"") + (b"\n" if old else b"") + BLOCK.encode()
+    changes = ([""] if old else []) + BLOCK.splitlines()
+    diff = f"--- {'a/AGENTS.md' if old else '/dev/null'}\n+++ b/AGENTS.md\n@@ -{lines},0 +{lines + 1},{len(changes)} @@\n"
+    item = row(
+        path,
+        "agents",
+        "ready",
+        "Append project cleanup guidance, preserving existing instructions.",
+        diff=diff + "".join("+" + line + "\n" for line in changes),
+        inventory=queue_core._digest([identity, old.hex(), stamp]),
+        stamp=list(stamp) if stamp else None,
+        original_bytes=len(old),
+        recovery="Remove only the appended review block and separator, or truncate to the recorded original size after verifying it.",
+    )
+    item.update(action="update-agents", group=str(repo))
+    return item, addition
+
+
+def _restore(policy, summary):
+    root = policy.state / "recovery"
+    path = Path(summary["path"])
+    worktree = summary["kind"] == "worktree"
+    if worktree:
+        if not any(path.is_relative_to(p) for p in policy.roots):
+            return None
+    elif path.parent not in policy.outputs or summary["kind"] not in recovery.FILE_KINDS:
+        return None
+    kind = "restore-worktree" if worktree else "restore-output"
+    item = row(
+        path,
+        kind,
+        "unknown",
+        "Check original location, scope, branch and recovery evidence.",
+        identity=summary["id"],
+        receipt=summary["id"],
+    )
+    try:
+        policy.check(path)
+        record = recovery.load_record(root, summary["id"])
+        if record.get("hold") or record["state"] != "quarantined":
+            return item
+        if worktree:
+            git = record["git"]
+            repo = Path(git["repo"])
+            if (
+                repo not in policy.projects
+                or repo.resolve() != repo
+                or policy.hold(repo)
+                or any(os.path.lexists(repo / marker) for marker in HOLDS)
+                or recovery._repository(repo) != git["repo_id"]
+                or queue_git._busy(repo)
+                or any(key.startswith("filter.") for key in queue_git._config(repo))
+            ):
+                return item
+            recovery.restore_worktree(record, path, root=root, apply=False)
+            item.update(repo=str(repo), tip=git["head"], group=f"{repo}#{git['branch']}")
+        else:
+            recovery.restore(record, path, root=root, apply=False)
+        item.update(
+            status="ready",
+            action=kind,
+            reason="Verified local quarantine. Original location absent.",
+            recovery="Restore exclusively to the original path. Keep the verified quarantine copy.",
+        )
+    except (*ERRORS, KeyError, TypeError):
+        pass
+    return item
+
+
+def offers(policy):
+    for repo in sorted(policy.projects):
+        try:
+            yield _instructions(policy, repo)[0]
+        except ERRORS:
+            continue
+    for summary in recovery.iter_records(policy.state / "recovery"):
+        if summary.get("state") == "quarantined" and summary.get("path"):
+            item = _restore(policy, summary)
+            if item:
+                yield item
+        elif summary.get("state") in ("unavailable", "needs-review"):
+            yield row(
+                policy.state / "recovery" / summary["id"],
+                "receipt",
+                "unknown",
+                "Interrupted or unreadable local recovery. Inspect history.",
+            )
+
+
+def execute(item, policy, recheck):
+    path = Path(item["path"])
+    action = item["action"]
+    root = policy.state / "recovery"
+    targets = [path]
+    if "receipt" in item:
+        targets.append(root / item["receipt"])
+    if "repo" in item:
+        targets.append(item["repo"])
+    inventory.guard_multica(policy.state, *targets)
+    with recovery.claim(policy.state, targets):
+        recheck()
+        if action == "update-agents":
+            fresh, addition = _instructions(Policy(policy.profile), path.parent)
+            if fresh != item:
+                raise ValueError("Changed instructions")
+            flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW
+            if item["stamp"] is None:
+                flags |= os.O_CREAT | os.O_EXCL
+            with os.fdopen(os.open(path, flags, 0o600), "ab") as stream:
+                if item["stamp"] and list(run_archive.stamp(os.fstat(stream.fileno()))) != item["stamp"]:
+                    raise ValueError("Changed instruction file")
+                stream.write(addition)
+                stream.flush()
+                os.fsync(stream.fileno())
+            recovery._sync(path.parent)
+            return {"appended": str(path), "original_bytes": item["original_bytes"]}
+        if action == "quarantine":
+            recovery.host_id(policy.state, create=True)
+            entry = {"kind": "artifacts", "path": str(path)}
+            result = recovery.quarantine(entry, root, queue_core._digest(item)[:24], recheck=recheck)
+            return {"quarantine": result, "freed": 0}
+        record = recovery.load_record(root, item["receipt"])
+        if action == "restore-worktree":
+            recovery.restore_worktree(record, path, apply=True, root=root, recheck=recheck)
+        elif action == "restore-output":
+            recovery.restore(record, path, apply=True, root=root)
+        else:
+            raise ValueError("Unsupported disk action")
+        return {"restored": str(path), "receipt": item["receipt"]}

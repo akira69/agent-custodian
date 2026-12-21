@@ -1,0 +1,179 @@
+"""Shared safety checks for queue storage, recovery and project instructions."""
+
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import agent_cleanup
+import inventory
+import multica_inventory
+import recovery
+import run_archive
+
+ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+HOLDS = {".active", ".shared", ".keep", ".lock", ".pending", ".pin", ".hold", ".in-progress"}
+SECRETS = {
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "secrets",
+    ".secrets",
+    ".password-store",
+    ".azure",
+    ".config",
+    "keychains",
+    ".git-credentials",
+    "id_rsa",
+    "id_ed25519",
+}
+VM = {".qcow", ".qcow2", ".vdi", ".vmdk", ".vhd", ".vhdx", ".img", ".raw"}
+MODELS = {".gguf", ".safetensors", ".pt", ".pth", ".onnx", ".ckpt"}
+OUTPUT = {".bin", ".log", ".txt", ".json", ".zip", ".tar", ".gz", ".zst", ".tgz", ".out", ".trace", ".whl"}
+
+
+def sensitive(name):
+    name = name.casefold()
+    return name in SECRETS or bool(recovery._sensitive(name)) or name.endswith((".pfx", ".p12", ".kdbx"))
+
+
+def row(path, kind, status, reason, **extra):
+    return dict(
+        path=str(path),
+        kind=kind,
+        name=path.name,
+        status=status,
+        reason=reason,
+        group=str(path),
+        volume="",
+        action="",
+        bytes=0,
+        savings=0,
+        **extra,
+    )
+
+
+def mount_points():
+    """Avoid traversing even same-device Linux bind mounts in the advisory walk."""
+    if not sys.platform.startswith("linux"):
+        return set()
+    paths = set()
+    for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
+        entry = line.split(b" ")[4]
+        unescaped = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), entry)
+        paths.add(Path(os.fsdecode(unescaped)))
+    return paths
+
+
+def in_repository(path):
+    for parent in path.parents:
+        marker = parent / ".git"
+        try:
+            info = marker.lstat()
+        except FileNotFoundError:
+            if (parent / "HEAD").is_file() and (parent / "objects").is_dir():
+                return True
+            continue
+        if not stat.S_ISDIR(info.st_mode) or any(marker.iterdir()):
+            return True
+    return False
+
+
+class Policy:
+    def __init__(self, profile):
+        self.profile = profile
+        self.state = Path(profile["_state"]).parents[1]
+        self.tasks = set(map(Path, profile.get("task_roots", ())))
+        self.outputs = set(map(Path, profile.get("generated_roots", ())))
+        self.projects = set(map(Path, profile.get("repositories", ())))
+        self.roots = set(map(Path, profile.get("roots", ())))
+        self.pins = {self.state}
+        for key in ("protected_paths", "managed_roots", "task_roots"):
+            self.pins.update(Path(p).resolve() for p in profile.get(key, ()))
+        self.excluded = {self.state}
+        if "archive" in profile:
+            config = profile["archive"]
+            self.excluded.update(map(Path, (config["mount"], config["key_file"])))
+            self.pins.update(map(Path, config.get("independent_roots", ())))
+            self.pins.update(self.excluded)
+        self.missing = False
+        self.pin_parents = None
+        try:
+            self.pins.update(agent_cleanup.protected_paths(None, metadata_only=True))
+            enrolled = inventory.multica_roots(self.state)
+            self.pins.update(enrolled)
+            if profile.get("multica"):
+                self.tasks.update(enrolled)
+        except ERRORS:
+            self.missing = True
+        try:
+            self.cwds = agent_cleanup.process_cwds()
+        except ERRORS:
+            self.cwds = None
+
+    def hold(self, path):
+        if self.cwds is not None and agent_cleanup.in_use(str(path), self.cwds):
+            return "Active process in this path"
+        if self.missing or self.cwds is None:
+            return "Session or process visibility unavailable"
+        # Construct once, after traversal adds all observed link dependencies.
+        if self.pin_parents is None:
+            self.pin_parents = {ancestor for pin in self.pins for ancestor in pin.parents}
+        if path in self.pins or path in self.pin_parents or any(p in self.pins for p in path.parents):
+            return "Protected path, dependency, managed task or session"
+        if any(
+            sensitive(part)
+            or part.casefold()
+            in {
+                ".codex",
+                ".claude",
+                ".cursor",
+                ".copilot",
+                ".multica",
+                ".worktrees",
+                "models",
+                "runtime",
+                "services",
+            }
+            or part.casefold().startswith("multica-")
+            or part.endswith(".worktrees")
+            for part in path.parts
+        ):
+            return "Protected agent, service or sensitive data"
+        return ""
+
+    def check(self, path, *, idle=False):
+        if self.hold(path) or os.name != "posix" or path.resolve() != path:
+            raise ValueError("Unverified path, ownership, activity or dependencies")
+        inventory.guard_multica(self.state, path)
+        for parent in path.parents:
+            info = parent.lstat()
+            if (
+                info.st_uid not in {0, os.getuid()}
+                or info.st_mode & 0o022
+                and not info.st_mode & stat.S_ISVTX
+                or any(os.path.lexists(parent / name) for name in HOLDS | {".archive-ready"})
+            ):
+                raise ValueError("Untrusted or held parent")
+        if path.parent.stat().st_uid != os.getuid():
+            raise ValueError("Parent ownership uncertain")
+        if idle:
+            inventory.require_local(self.state, path)
+            if in_repository(path):
+                raise ValueError("Repository output requires separate review")
+            recovery._idle(path)
+
+
+def check_entry(path, expected):
+    info = multica_inventory.checked(path)
+    if (
+        run_archive.stamp(info) != run_archive.stamp(expected)
+        or info.st_mode & 0o022
+        or not recovery._plain_metadata(path, info)
+    ):
+        raise ValueError("Changed path, unsupported ownership or metadata")

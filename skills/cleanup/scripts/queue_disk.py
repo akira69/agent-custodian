@@ -1,0 +1,439 @@
+"""Read-only, allocation-based storage review. Only private digest hints persist."""
+
+import hashlib
+import importlib.util
+import os
+import stat
+import time
+from collections import defaultdict
+from contextlib import ExitStack
+from pathlib import Path
+
+import agent_cleanup
+import queue_core
+import queue_git
+import recovery
+import run_archive
+from queue_disk_policy import (
+    ERRORS,
+    HOLDS,
+    MODELS,
+    OUTPUT,
+    VM,
+    Policy,
+    check_entry,
+    mount_points,
+    row,
+    sensitive,
+)
+
+HASH_BUDGET = 8 << 30
+CACHE_LIMIT = 128 << 20
+UNCERTAIN = "Allocated bytes only. Shared extents and snapshots may reduce savings."
+CACHES = agent_cleanup.REGENERABLE | {".cache", "__pycache__", "cache", "_cacache"}
+LEGACY = agent_cleanup.BUILD_OUTPUT | {"staging", "releases", "agent-runs", "artifacts"}
+
+
+def _digest(path, expected):
+    if path.resolve() != path:
+        raise ValueError("Linked path")
+    digest = hashlib.sha256()
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as stream:
+        if run_archive.stamp(os.fstat(fd)) != expected:
+            raise ValueError("Changed file")
+        left = expected[2]
+        while left:
+            block = stream.read(min(left, 4 << 20))
+            if not block:
+                raise ValueError("Short read")
+            digest.update(block)
+            left -= len(block)
+        if run_archive.stamp(os.fstat(fd)) != expected or run_archive.stamp(path.lstat()) != expected:
+            raise ValueError("Changed file")
+    return digest.hexdigest()
+
+
+def _duplicates(policy, sizes):
+    cache = Path(policy.profile["_state"]) / "disk-digests.json"
+    hints = queue_core._read(cache, {})
+    verified = {}
+    remaining = HASH_BUDGET
+    for size, files in sorted(sizes.items(), reverse=True):
+        if len(files) < 2:
+            continue
+        matches = defaultdict(list)
+        for path, stamp, allocated in files:
+            key = queue_core._digest([str(path), stamp])
+            sha = hints.get(key)
+            if not sha:
+                if size > remaining:
+                    yield row(
+                        path, "unverified", "unknown", "Duplicate hash budget exhausted", logical_bytes=size
+                    )
+                    continue
+                remaining -= size
+                try:
+                    sha = _digest(path, stamp)
+                except ERRORS:
+                    yield row(path, "unverified", "unknown", "Changed or unreadable duplicate candidate")
+                    continue
+            verified[key] = sha
+            matches[sha].append((path, allocated))
+        for sha, copies in matches.items():
+            if len(copies) > 1:
+                paths, allocations = zip(*copies)
+                reason = "Equal contents. Verify use and independent recovery before any decision."
+                if any(p.suffix.casefold() in VM for p in paths):
+                    reason = (
+                        "Equal VM images. Check backing chains, snapshots and active guests. Inspect only."
+                    )
+                yield row(
+                    paths[0],
+                    "duplicate",
+                    "investigate",
+                    reason,
+                    identity=sha,
+                    paths=list(map(str, paths)),
+                    logical_bytes=size,
+                    sha256=sha,
+                    duplicate_bytes=sum(allocations) - max(allocations),
+                    uncertainty=UNCERTAIN,
+                )
+    if hints != verified:
+        queue_core._write(cache, verified)
+
+
+def _inventory(path, cache):
+    """Check every entry before reading data, including same-device bind boundaries."""
+    stack = [path]
+    stamps = {}
+    newest = total = count = 0
+    while stack:
+        item = stack.pop()
+        info = item.lstat()
+        name = item.name.casefold()
+        marker = not cache and item == path / ".archive-ready"
+        if name in HOLDS or name.endswith(".lock"):
+            raise ValueError("Active, shared or held output")
+        if (not marker and sensitive(name)) or len(stamps) >= 200_000:
+            raise ValueError("Sensitive data, nested repository or inventory limit")
+        check_entry(item, info)
+        stamps[str(item)] = run_archive.stamp(info)
+        newest = max(newest, info.st_mtime_ns)
+        if stat.S_ISDIR(info.st_mode):
+            if marker or (
+                item != path and (cache or name in CACHES or name in {"models", "runtime", "services"})
+            ):
+                raise ValueError("Mixed or ambiguous directory")
+            stack.extend(item.iterdir())
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Unsafe link or special file")
+        elif marker:
+            if info.st_size:
+                raise ValueError("Completion marker must be empty")
+        else:
+            if (cache and not name.endswith(".pyc")) or (not cache and item.suffix.lower() not in OUTPUT):
+                raise ValueError("Unsupported file. Check for source, VM, models or unique deliverables.")
+            count += 1
+            total += info.st_size
+    if (
+        not count
+        or (cache and total > CACHE_LIMIT)
+        or (not cache and str(path / ".archive-ready") not in stamps)
+    ):
+        raise ValueError("Missing completed output or cache too large for quarantine")
+    if cache:
+        for child in path.iterdir():
+            with child.open("rb") as stream:
+                if stream.read(4) != importlib.util.MAGIC_NUMBER:
+                    raise ValueError("Unrecognized Python cache")
+        return queue_core._digest([stamps, recovery.inventory(path)[0]]), newest
+    return queue_core._digest(stamps), newest
+
+
+def _assess(policy, path, item):
+    hold = policy.hold(path)
+    if hold:
+        item.update(status="keep", reason=hold)
+        return
+    cache = item["kind"] == "cache"
+    try:
+        if cache and (path.name != "__pycache__" or path.parent not in policy.outputs):
+            return
+        if not cache and (path.name.startswith(".") or not os.path.lexists(path / ".archive-ready")):
+            return
+        policy.check(path, idle=True)
+        item["inventory"], item["newest_ns"] = _inventory(path, cache)
+        if cache:
+            item.update(
+                owner_eligible=True,
+                owner_uid=path.stat().st_uid,
+                checkout=str(path),
+                tip=item["inventory"],
+                reason="Personal Python cache. Confirm completion before quarantine.",
+            )
+            if queue_core.owner_complete(policy.profile, item):
+                item.update(
+                    action="quarantine",
+                    status="ready",
+                    reason="Idle Python cache confirmed by its owner",
+                    recovery="Copy and verify in local quarantine. Restore to original path with restore-output.",
+                )
+    except ERRORS as exc:
+        item.update(
+            status="keep" if isinstance(exc, ValueError) else "unknown",
+            reason=f"Cannot verify idle disposable output. {exc}",
+        )
+
+
+def _retention(groups):
+    cutoff = time.time_ns() - 7 * 86400 * 10**9
+    for items in groups.values():
+        order = sorted([r["newest_ns"] for r in items], reverse=True)
+        for item in items:
+            retain = len(order) <= 2 or item["newest_ns"] >= cutoff or item["newest_ns"] >= order[1]
+            if retain:
+                item.update(
+                    retained=True,
+                    status="keep",
+                    reason="Retain the newest two eligible runs and at least seven days for rollback.",
+                )
+            else:
+                item.update(
+                    archive_eligible=True,
+                    reason="Completed, idle run outside retention. Configure a verified archive to copy.",
+                )
+
+
+class _Storage:
+    def __init__(self, policy):
+        self.policy = policy
+        self.rows = []
+        self.dirs = set()
+        self.files = set()
+        self.mounts = mount_points()
+        self.branches = {}
+        for repo in policy.projects:
+            if repo.resolve() != repo or any(sensitive(part) for part in repo.parts):
+                continue
+            try:
+                recovery._repository(repo)
+                for checkout in queue_git._worktrees(repo):
+                    self.branches[Path(checkout["path"])] = f"{repo}#{checkout['branch']}"
+            except (*ERRORS, KeyError):
+                continue
+        self.sizes = defaultdict(list)
+        self.threshold = max(1, policy.profile.get("min_bytes", 100 << 20))
+
+    def _directory(self, path, names, parent):
+        name = path.name
+        policy = self.policy
+        if parent and parent["kind"] == "cache" and path not in policy.outputs | policy.tasks:
+            return parent
+        if name == "workdir" and any(
+            path.is_relative_to(p) and len(path.relative_to(p).parts) in (2, 3) for p in policy.tasks
+        ):
+            result = row(
+                path, "task", "investigate", "Managed workspace. Confirm status and delivery with the owner."
+            )
+            result.update(name=path.parent.name, task=path.parent.name, group=str(path.parent))
+        elif name in CACHES:
+            result = row(
+                path,
+                "cache",
+                "investigate",
+                "Potentially regenerable cache. Check its owner and dependencies.",
+            )
+        elif ".archive-ready" not in names and (name in LEGACY or name.endswith(("-staging", "_staging"))):
+            result = row(
+                path, "legacy", "investigate", "Legacy staging. Check release, delivery and rollback needs."
+            )
+        elif path.parent in policy.outputs or (
+            ".archive-ready" in names and any(p in path.parents for p in policy.outputs)
+        ):
+            result = row(
+                path,
+                "generated",
+                "investigate",
+                "Unmarked output. Confirm completion and retention.",
+                archive_eligible=False,
+                retained=False,
+                inventory="",
+            )
+        elif path.parent in policy.tasks:
+            result = row(
+                path, "workspace", "investigate", "Task folder. Check active work and owner delivery."
+            )
+        elif (
+            not parent
+            or path in self.branches
+            or path in policy.roots | policy.projects | policy.tasks | policy.outputs
+        ):
+            result = row(path, "storage", "investigate", "Inspected files outside recognized output folders")
+        else:
+            return parent
+        if path in self.branches:
+            result["group"] = self.branches[path]
+        elif (
+            parent
+            and result["kind"] not in {"task", "workspace"}
+            and (parent["kind"] in {"task", "generated", "workspace"} or parent["path"] != parent["group"])
+        ):
+            result["group"] = parent["group"]
+        result["uncertainty"] = UNCERTAIN
+        self.rows.append(result)
+        return result
+
+    def _file(self, path, info, owner):
+        key = (info.st_dev, info.st_ino)
+        if info.st_nlink > 1:
+            owner["hardlinks"] = True
+        if not info.st_ino or key in self.files:
+            return
+        self.files.add(key)
+        allocated = getattr(info, "st_blocks", 0) * 512
+        if allocated < info.st_size:
+            owner["sparse_or_unknown"] = True
+        owner["bytes"] += allocated
+        if path.suffix.casefold() in VM | MODELS or recovery.database_kind(path.name):
+            self.rows.append(
+                row(
+                    path,
+                    "protected",
+                    "keep",
+                    "VM, model or runtime data. Inspect only.",
+                    logical_bytes=info.st_size,
+                )
+            )
+        if (
+            info.st_size >= self.threshold
+            and not recovery.database_kind(path.name)
+            and path.suffix.casefold() not in MODELS
+        ):
+            self.sizes[info.st_size].append((path, run_archive.stamp(info), allocated))
+
+    def _walk(self, path, info, parent=None):
+        key = (info.st_dev, info.st_ino)
+        if key in self.dirs:
+            self.policy.pins.add(path)
+            return
+        self.dirs.add(key)
+        if not stat.S_ISDIR(info.st_mode) or (parent is None and path.resolve() != path):
+            raise ValueError("Linked or unavailable directory")
+        with ExitStack() as opened:
+            if os.scandir in os.supports_fd:
+                handle = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                opened.callback(os.close, handle)
+                current = os.fstat(handle)
+            else:
+                handle, current = path, path.lstat()
+            if not os.path.samestat(current, info) or not stat.S_ISDIR(current.st_mode):
+                raise ValueError("Directory changed during scan")
+            with os.scandir(handle) as listing:
+                entries = sorted(listing, key=lambda e: e.name)
+            self._children(path, info, parent, entries)
+
+    def _children(self, path, info, parent, entries):
+        owner = self._directory(path, {e.name for e in entries}, parent)
+        owner["volume"] = str(info.st_dev)
+        for entry in entries:
+            child = path / entry.name
+            if child in self.mounts:
+                self.policy.pins.add(child)
+                self.rows.append(row(child, "boundary", "keep", "Separate mount or filesystem alias"))
+                continue
+            if entry.name in HOLDS:
+                owner.update(status="keep", reason="Active, held or shared output")
+                continue
+            if child in self.policy.excluded or (
+                sensitive(entry.name) and not recovery.database_kind(entry.name)
+            ):
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(st.st_mode):
+                    self.policy.pins.add(Path(os.path.abspath(path / os.readlink(child))))
+                elif st.st_dev != info.st_dev or getattr(st, "st_file_attributes", 0) & 0x400:
+                    self.policy.pins.add(child)
+                    self.rows.append(row(child, "boundary", "keep", "Separate filesystem or redirected path"))
+                elif stat.S_ISDIR(st.st_mode) and not recovery.database_kind(entry.name):
+                    self._walk(child, st, owner)
+                elif stat.S_ISREG(st.st_mode):
+                    self._file(child, st, owner)
+            except ERRORS:
+                self.policy.pins.add(child)
+                self.rows.append(row(child, "unavailable", "unknown", "Cannot inspect entry. Check access."))
+
+    def collect(self, *, outputs_only=False):
+        policy = self.policy
+        # An external configured root may contain a link to a generated run.
+        roots = policy.outputs | policy.projects | policy.roots | policy.tasks
+        for root in sorted(roots, key=lambda p: (len(p.parts), p)):
+            if any(sensitive(part) for part in root.parts) or any(
+                root.is_relative_to(p) for p in policy.excluded
+            ):
+                self.rows.append(row(root, "excluded", "keep", "Sensitive or private root excluded"))
+                continue
+            try:
+                info = root.lstat()
+                if stat.S_ISLNK(info.st_mode):
+                    self.rows.append(row(root, "alias", "keep", "Linked scan root skipped"))
+                    continue
+                if (info.st_dev, info.st_ino) not in self.dirs:
+                    self._walk(root, info)
+            except ERRORS:
+                policy.pins.add(root)
+                self.rows.append(
+                    row(
+                        root,
+                        "unavailable-root",
+                        "unknown",
+                        "Missing, linked or inaccessible root",
+                        incomplete=True,
+                    )
+                )
+        groups = defaultdict(list)
+        for item in self.rows:
+            path = Path(item["path"])
+            if item["kind"] in {"generated", "cache"}:
+                _assess(policy, path, item)
+                if item["kind"] == "generated" and item["inventory"]:
+                    groups[path.parent].append(item)
+            elif item["kind"] in {"task", "workspace", "legacy"} and (hold := policy.hold(path)):
+                item.update(status="keep", reason=hold)
+        _retention(groups)
+        if outputs_only:
+            return [r for r in self.rows if r["kind"] == "generated"]
+        self.rows.extend(_duplicates(policy, self.sizes))
+        return self.rows
+
+
+def generated(profile):
+    """Marked and legacy outputs with current holds and per-effort retention."""
+    return _Storage(Policy(profile)).collect(outputs_only=True) if profile.get("generated_roots") else []
+
+
+def scan(profile):
+    import queue_disk_actions
+
+    policy = Policy(profile)
+    rows = _Storage(policy).collect()
+    rows.extend(queue_disk_actions.offers(policy))
+    return rows
+
+
+def apply(row, profile):
+    import queue_disk_actions
+
+    def recheck(*_):
+        expected = {
+            k: v
+            for k, v in row.items()
+            if k not in {"id", "fingerprint", "provider", "change", "deferred_until"}
+        }
+        if not expected.get("action") or expected not in scan(profile):
+            raise ValueError("Missing or changed disk evidence")
+        return expected
+
+    return queue_disk_actions.execute(recheck(), Policy(profile), recheck)
