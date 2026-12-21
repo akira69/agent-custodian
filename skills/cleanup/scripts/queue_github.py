@@ -115,6 +115,7 @@ def inventory(project):
         "upstream": upstream,
         "comparisons": {},
         "repository_id": info["id"],
+        "delete_branch_on_merge": info.get("delete_branch_on_merge"),
         "default": default,
         "branches": branches,
         "rules": sorted(active),

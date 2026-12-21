@@ -143,6 +143,25 @@ class GitQueue(unittest.TestCase):
             queue_core._finding("git", row, self.profile)
         return rows
 
+    def test_auto_delete_setting_is_advisory_and_per_repository(self):
+        self.github()
+        self.profile["github_repositories"].append("Org/PROJECT")
+        self.assertFalse(any(r["kind"] == "github-auto-delete" for r in queue_git.scan(self.profile)))
+        self.assertFalse(self.network)
+        for value, status in [(False, "investigate"), (True, "keep"), ("false", "unknown"), (None, "unknown")]:
+            with self.subTest(value=value):
+                if value is None:
+                    self.info.pop("delete_branch_on_merge")
+                else:
+                    self.info["delete_branch_on_merge"] = value
+                rows = self.scan()
+                setting, = [r for r in rows if r["kind"] == "github-auto-delete"]
+                self.assertEqual(setting["project"], "org/project")
+                self.assertEqual(setting["status"], status)
+                self.assertIs(setting["delete_branch_on_merge"], value if type(value) is bool else None)
+                self.assertEqual((setting["action"], setting["savings"]), ("", 0))
+                self.assertEqual(finding(rows, kind="remote-branch")["action"], "remove-remote")
+
     def review(self, operation, **options):
         path = self.root / "review.json"
         if not path.exists():

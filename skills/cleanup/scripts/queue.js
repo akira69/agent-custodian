@@ -20,9 +20,15 @@ function comparison(row) {
 function totals(items) {
   const volumes = new Map(), unknownRules = new Set()
   const remote = {contained:0,unique:0,unverified:0}
+  const autoDelete = {enabled:0,disabled:0,unknown:0}
   let bytes = 0, savings = 0, branches = 0
   for (const row of items) {
     if (['local-branch','remote-branch'].includes(row.kind)) branches++
+    if (row.kind === 'github-auto-delete') {
+      if (row.delete_branch_on_merge === true) autoDelete.enabled++
+      else if (row.delete_branch_on_merge === false) autoDelete.disabled++
+      else autoDelete.unknown++
+    }
     const result = comparison(row)
     if (result) remote[result]++
     if (row.policy_available === false && row.project) unknownRules.add(row.project)
@@ -34,7 +40,7 @@ function totals(items) {
     volumes.set(row.volume,volume)
     bytes += row.bytes
   }
-  return {volumes,bytes,savings,branches,remote,unknownRules}
+  return {volumes,bytes,savings,branches,remote,unknownRules,autoDelete}
 }
 
 function matches(row,view) {
@@ -177,6 +183,7 @@ function dashboard(report) {
   const views = [['','All categories'],['git','Git and worktrees'],['local-branch','Local branches'],
     ['remote-branch','GitHub branches'],['contained','GitHub · contained'],['unique','GitHub · unique'],
     ['unverified','GitHub · unverified'],['rules','Unknown rules'],['worktree','Worktrees'],
+    ['github-auto-delete','GitHub · auto-delete after merge'],
     ['storage','Storage and projects'],['duplicate','Duplicate files'],['agents','AGENTS.md suggestions'],
     ['archive','NAS and recovery']]
   for (const [key,name] of views) get('view').add(new Option(name,key))
@@ -190,6 +197,11 @@ function dashboard(report) {
       shortcut('contained',n(contained)+' contained'),shortcut('unique',n(unique)+' with unique commits'))
     if (unverified) summary.append(shortcut('unverified',n(unverified)+' unverified'))
     shortcuts.append(summary)
+    const {enabled,disabled,unknown} = stats.autoDelete
+    if (enabled+disabled+unknown) {
+      shortcuts.append(shortcut('github-auto-delete',
+        'Auto-delete after merge · '+n(enabled)+' on · '+n(disabled)+' off · '+n(unknown)+' unknown'))
+    }
     if (stats.unknownRules.size) {
       const rules = el('div',null,'rules')
       rules.append(shortcut('rules','Unknown rules · '+n(stats.unknownRules.size)+(stats.unknownRules.size===1?' repository':' repositories')),

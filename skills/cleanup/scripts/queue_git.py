@@ -553,6 +553,22 @@ def _review(local, live, profile, policy, authorized, duplicate):
             yield row
 
 
+def _auto_delete(repo):
+    project = repo["project"]
+    enabled = repo.get("delete_branch_on_merge")
+    if enabled is False:
+        status, reason = "investigate", "Automatic branch deletion is off. Review Settings → General → Pull Requests."
+    elif enabled is True:
+        status, reason = "keep", "GitHub automatically deletes eligible head branches after a PR merge."
+    else:
+        enabled = None
+        status, reason = "unknown", "Cannot verify automatic branch deletion. Check repository settings or access."
+    return _row(
+        "github-auto-delete", project, "", project, status, reason,
+        project=project, repository_id=repo["repository_id"], delete_branch_on_merge=enabled,
+    )
+
+
 def scan(profile, github=False):
     import queue_disk
 
@@ -563,6 +579,7 @@ def scan(profile, github=False):
         for name in sorted(names):
             try:
                 live[name] = queue_github.inventory(name)
+                rows.append(_auto_delete(live[name]))
             except ERRORS:
                 rows.append(
                     _unknown(name, "Cannot verify GitHub repository, branches, PRs or policy. Check access.")

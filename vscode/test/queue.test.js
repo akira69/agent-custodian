@@ -38,6 +38,16 @@ test('non-default containment is independent of PR evidence, rules and action el
   assert.deepEqual(totals(items).remote,{contained:1,unique:1,unverified:1})
 })
 
+test('GitHub auto-delete checks are separate from branch counts and filters',()=>{
+  const {groups,totals} = api()
+  const settings = [true,false,null].map((value,i)=>({...held,provider:'git',kind:'github-auto-delete',
+    group:'project'+i,delete_branch_on_merge:value}))
+  const items = [branch,...settings]
+  assert.deepEqual(totals(items).autoDelete,{enabled:1,disabled:1,unknown:1})
+  assert.equal(totals(items).branches,1)
+  assert.equal(groups(items,{view:'github-auto-delete'}).length,3)
+})
+
 test('preview selection is initially empty, independent by action and never interpolates paths',()=>{
   const selection = api().selection(report)
   assert.deepEqual(selection.commands(),[])

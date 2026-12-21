@@ -240,6 +240,8 @@ Local scans leave Git refs alone. Add `--github` only with permission to query a
 
 Check allocated bytes and possible savings per volume under scan coverage. Duplicate sets show overlapping measurements. Matching contents alone say nothing about whether a file is disposable. Same-volume quarantine and branch removal receive zero credit. Eligible retirement credits the output's allocated bytes once on its source volume. Shared extents and snapshots can reduce actual savings, so the retirement result reports `confirmed_freed_bytes` as `null` (unknown). Keep unmarked builds, active or app-managed work, and uncertain dependencies for manual investigation.
 
+With `--github`, **Auto-delete after merge** shows each repository’s setting for future PR merges. Disabled settings appear under **Needs investigation**. Missing or unreadable settings stay unknown. This check is advisory. It never changes settings or authorizes branch removal.
+
 **3. Review one action at a time.** Expand a finding and select it for preview or select eligible matches of one action. Bulk selection includes later pages of the current filter and excludes deferrals. Selections persist across filters until cleared or the page reloads. Verify IDs and flags against your local scan. The dashboard supplies preview text only. Run a chosen preview in a trusted shell with CLI and PROFILE set as above. For example, to inspect a suggested project instruction change, substitute its exact finding ID.
 
 ```sh
