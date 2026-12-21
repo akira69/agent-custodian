@@ -67,13 +67,14 @@ function groups(items,{query,view,volume,status,change}) {
     grouped.set(key,group)
   }
   const priorities = [...labels.keys()]
-  const rank = row => row.deferred_until ? priorities.length : priorities.indexOf(row.status)
+  const tier = row => row.deferred_until ? 2 : row.change === 'unchanged' ? 1 : 0
   const impact = item => Math.max(item.bytes,item.duplicate_bytes || item.duplicate || 0)
-  const order = (a,b) => rank(a)-rank(b) || b.savings-a.savings ||
-    impact(b)-impact(a) || Number(a.change==='unchanged')-Number(b.change==='unchanged')
+  // A mixed group inherits its first visible row's activity tier, with totals
+  // over all matching rows for comparisons within the same tier.
+  const order = (a,b,first=a,second=b) => tier(first)-tier(second) || b.savings-a.savings ||
+    priorities.indexOf(first.status)-priorities.indexOf(second.status) || impact(b)-impact(a)
   for (const group of grouped.values()) group.rows.sort(order)
-  return [...grouped.values()].sort((a,b)=>rank(a.rows[0])-rank(b.rows[0]) ||
-    b.savings-a.savings || impact(b)-impact(a) || order(a.rows[0],b.rows[0]))
+  return [...grouped.values()].sort((a,b)=>order(a,b,a.rows[0],b.rows[0]))
 }
 
 function selection(report) {

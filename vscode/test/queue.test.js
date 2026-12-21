@@ -74,6 +74,19 @@ test('a deferred result stays findable but sorts after current findings',()=>{
   assert.deepEqual(groups(items,{change:'recent'}).map(g=>g.key),['art'])
 })
 
+test('new and changed findings lead across statuses, then savings order groups and their rows',()=>{
+  const {groups} = api()
+  const large = {...held,status:'ready',change:'unchanged',savings:8192}
+  const small = {...held,group:'small',status:'investigate',change:'changed',bytes:8}
+  const previous = {...large,group:'mixed',bytes:128,savings:128}
+  const fresh = {...small,group:'mixed',status:'ready',change:'new'}
+  const changed = {...fresh,status:'keep',change:'changed',savings:4}
+  const deferred = {...large,group:'later',deferred_until:234567}
+  const result = groups([large,small,previous,fresh,changed,deferred],{})
+  assert.deepEqual(result.map(g=>g.key),['mixed','small','art','later'])
+  assert.deepEqual(result[0].rows,[changed,fresh,previous])
+})
+
 test('overall savings also reflect credits with no identified volume, separately from allocations',()=>{
   const {totals} = api()
   assert.equal(totals([{...held,volume:'',savings:4096}]).savings,4096)
