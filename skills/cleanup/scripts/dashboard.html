@@ -1,9 +1,12 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'nonce-{{nonce}}'; script-src 'nonce-{{nonce}}'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; style-src 'nonce-{{nonce}}'; script-src 'nonce-{{nonce}}'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{title}} · Agent Custodian</title>
   <style nonce="{{nonce}}">
     body{max-width:880px;margin:auto;padding:2em;color:var(--vscode-foreground)}
+    header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+    header strong{display:flex;align-items:center;gap:10px;margin-right:auto;color:var(--vscode-foreground);font-size:1.2em}
+    header strong::before{content:"";width:52px;height:52px;flex:none;background:center/contain no-repeat url("data:image/png;base64,{{logo}}")}
     h1,h2{font-weight:500} h2{margin-top:1.6em;font-size:1.25em}
     table{border-collapse:collapse;width:100%;table-layout:fixed}
     td,th{text-align:left;padding:7px 0;border-bottom:1px solid var(--vscode-panel-border);overflow-wrap:anywhere}
@@ -12,6 +15,6 @@
     meter{width:100%}button{cursor:pointer;color:var(--vscode-textLink-foreground);font:inherit;padding:0;border:none;background:none}
     button:focus-visible{outline:1px solid var(--vscode-focusBorder, currentColor)}
     {{styles}}
-  </style></head><body><header>Agent Custodian · Read-only · {{timestamp}}</header>
+  </style></head><body><header><strong>Agent Custodian</strong><span>Read-only · {{timestamp}}</span></header>
   <main>{{body}}</main>
   <script nonce="{{nonce}}">{{script}}</script></body></html>

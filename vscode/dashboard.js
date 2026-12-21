@@ -77,6 +77,7 @@ function dashboard(index,values,samples) {
   const template = readFileSync(existsSync(packaged) ? packaged :
     join(__dirname,'../skills/cleanup/scripts/dashboard.html'),'utf8')
   const fields = {nonce,timestamp:date(a.at),title:'Storage dashboard',styles:'',
+    logo:readFileSync(join(__dirname,'icon.png'),'base64'),
     body:`<h1>${size(total)} measured</h1>
   <p>${Number(values[0]).toLocaleString()} files · ${Number(values[1]).toLocaleString()} folders · ${Number(values[2]).toLocaleString()} skipped</p>
   <p>Logical sizes overlap across tables. They do not predict cleanup savings.</p>

@@ -1,4 +1,5 @@
 """Exercise the CLI report boundary including hostile findings and a standalone install."""
+import base64
 import json
 import os
 import re
@@ -64,6 +65,9 @@ class OfflineReviewTests(unittest.TestCase):
             self.assertFalse(json.loads(result.stdout)["partial"])
             content = target.read_bytes()
             self.assertIn(b"Cleanup review", content)
+            icon = (SCRIPT.parents[3] / "vscode/icon.png").read_bytes()
+            self.assertIn(b"data:image/png;base64," + base64.b64encode(icon), content)
+            self.assertIn(b"img-src data:;", content)
             if os.name == "posix":
                 self.assertEqual(target.stat().st_mode & 0o077, 0)
             self.assertNotEqual(invoke(*cmd).returncode, 0)

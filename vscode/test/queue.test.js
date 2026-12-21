@@ -11,6 +11,22 @@ const held = {name:'large',path:'/art/large',provider:'disk',kind:'cache',group:
   bytes:8192,savings:0,volume:'A',action:'',reason:'Busy',id:'c'.repeat(20)}
 const report = {partial:false,github:true,remote:true,profile:'/tmp/$evil; true',items:[local,branch,held]}
 
+test('allocation slices match their filters, excluding duplicate and retirement estimates',()=>{
+  const {groups,totals} = api()
+  const items = [held,{...held,volume:'B',bytes:2048},{...held,kind:'task',bytes:10},
+    {...held,kind:'duplicate',volume:'',bytes:0,duplicate_bytes:4096},
+    {...held,kind:'retire',bytes:0,savings:4096},local,branch]
+  const stats = totals(items)
+  assert.deepEqual([...stats.allocation],[['cache',10240],['task',10]])
+  assert.equal(stats.local,1)
+  assert.equal(stats.branches,2)
+  assert.equal(groups(items,{view:'branches'}).flatMap(group=>group.rows).length,2)
+  for (const [category,bytes] of stats.allocation) {
+    assert.equal(groups(items,{view:'allocated-'+category}).reduce((sum,g)=>sum+g.bytes,0),bytes)
+  }
+  assert.deepEqual([...totals([]).allocation],[])
+})
+
 test('filter before grouping and keep duplicate estimates out of volume totals',()=>{
   const dup = {...held,kind:'duplicate',bytes:0,paths:['/art/large','/other/match'],duplicate_bytes:8192}
   const ready = {...held,group:'run',status:'ready',volume:'B',bytes:32,savings:32}

@@ -1,13 +1,29 @@
-<h1>Cleanup review</h1>
+<div class="title"><h1>Cleanup review</h1><span id="scope"></span></div>
 <noscript>This offline dashboard needs JavaScript. You can also inspect the local JSON scan.</noscript>
 <p id="warning" hidden></p>
-<section id="overview" aria-label="Inventory"></section>
+<section id="overview" aria-label="Inventory">
+  <section id="allocation" aria-labelledby="disk-title">
+    <h2 id="disk-title">Disk allocation</h2>
+    <div class="breakdown">
+      <div class="donut" id="disk-plot"></div>
+      <div id="disk-key"></div>
+    </div>
+    <div class="line" id="savings"></div>
+  </section>
+  <section id="branches" aria-labelledby="branch-title">
+    <h2 id="branch-title">GitHub branches</h2>
+    <div id="branch-plot"></div>
+    <div id="branch-key"></div>
+    <div id="policies"></div>
+  </section>
+</section>
 <details id="coverage">
   <summary>Scan coverage and protections</summary>
   <div id="sources"></div>
 </details>
-<section id="shortcuts" aria-label="Review by category"></section>
-<section aria-label="Filter findings">
+<section id="filters" aria-labelledby="queue-title" tabindex="-1">
+  <div class="line" id="shortcuts"><h2 id="queue-title">Findings</h2></div>
+  <div id="distribution"></div>
   <div id="statuses" role="group" aria-label="Review status"></div>
   <div class="filters">
     <div><label for="query">Search</label><input id="query" type="search" placeholder="Branch, path, ID or reason"></div>

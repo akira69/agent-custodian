@@ -8,6 +8,12 @@ const hostile = '</td></tr></table><script>alert(1)</script>&'
 const html = dashboard({root:{bytes:1036,children:[]},types:[],
   allLargest:[{name:hostile,bytes:2}]},[1,0,0,10,2,1024,0],[{at:0,bytes:1036,skipped:0}])
 
+test('the read-only header includes the packaged Custodian icon offline',()=>{
+  const icon = require('node:fs').readFileSync(require.resolve('../icon.png'),'base64')
+  assert.ok(html.includes('data:image/png;base64,'+icon))
+  assert.ok(html.includes('img-src data:;'))
+})
+
 test('sortable headers start neutral and synthetic labels stay inert',()=>{
   assert.doesNotMatch(html, /<th\b[^>]*aria-sort/)
   assert.equal(html.match(/<button>/g).length,8)

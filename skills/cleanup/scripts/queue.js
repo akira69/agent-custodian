@@ -17,13 +17,23 @@ function comparison(row) {
   return row.ahead === 0 ? 'contained' : 'unique'
 }
 
+const diskLabels = new Map([['task','Managed workspaces'],['workspace','Task folders'],
+  ['legacy','Legacy staging'],['storage','Other files'],['cache','Caches'],['generated','Generated runs']])
+
+function allocationKey(row) {
+  if (!row.volume || !row.bytes) return ''
+  return diskLabels.has(row.kind) ? row.kind : 'other'
+}
+
 function totals(items) {
   const volumes = new Map(), unknownRules = new Set()
+  const allocation = new Map()
   const remote = {contained:0,unique:0,unverified:0}
   const autoDelete = {enabled:0,disabled:0,unknown:0}
-  let bytes = 0, savings = 0, branches = 0
+  let bytes = 0, savings = 0, branches = 0, local = 0
   for (const row of items) {
     if (['local-branch','remote-branch'].includes(row.kind)) branches++
+    if (row.kind === 'local-branch') local++
     if (row.kind === 'github-auto-delete') {
       if (row.delete_branch_on_merge === true) autoDelete.enabled++
       else if (row.delete_branch_on_merge === false) autoDelete.disabled++
@@ -34,18 +44,22 @@ function totals(items) {
     if (row.policy_available === false && row.project) unknownRules.add(row.project)
     savings += row.savings
     if (!row.volume) continue
+    const key = allocationKey(row)
+    if (key) allocation.set(key,(allocation.get(key) || 0)+row.bytes)
     const volume = volumes.get(row.volume) || {bytes:0,savings:0}
     volume.bytes += row.bytes
     volume.savings += row.savings
     volumes.set(row.volume,volume)
     bytes += row.bytes
   }
-  return {volumes,bytes,savings,branches,remote,unknownRules,autoDelete}
+  return {volumes,bytes,savings,branches,local,remote,unknownRules,autoDelete,allocation}
 }
 
 function matches(row,view) {
+  if (view?.startsWith('allocated-')) return allocationKey(row) === view.slice(10)
   switch (view) {
     case 'git': return row.provider === 'git'
+    case 'branches': return row.kind === 'remote-branch' || row.kind === 'local-branch'
     case 'storage': return row.provider === 'disk'
     case 'archive': return row.provider === 'archive'
     case 'rules': return row.policy_available === false
@@ -146,19 +160,11 @@ function dashboard(report) {
     node.onclick = onclick
     return node
   }
-  function metric(title,value) {
-    const box = el('div')
-    box.append(el('span',title),el('strong',value))
-    return box
-  }
   if (report.partial) {
     get('warning').hidden = false
     get('warning').textContent = 'Partial scan. Check source errors and refresh before previewing.'
     get('coverage').open = true
   }
-  const overview = get('overview')
-  overview.append(metric('Allocated',size(stats.bytes)),metric('Possible savings',size(stats.savings)),
-    metric('Branch tips',n(stats.branches)),metric('Findings',n(items.length)))
   const coverage = get('sources')
   const volumeTable = el('table')
   volumeTable.setAttribute('aria-label','Allocated bytes and possible savings by volume')
@@ -180,55 +186,158 @@ function dashboard(report) {
     el('p','Protected branches · '+(report.protected_branches.join(' · ') || 'None configured')))
   get('coverage').firstElementChild.append(' · Last complete scan '+when(report.last_good))
 
-  const views = [['','All categories'],['git','Git and worktrees'],['local-branch','Local branches'],
+  const views = [['','All categories'],['git','Git and worktrees'],['branches','All branch tips'],['local-branch','Local branches'],
     ['remote-branch','GitHub branches'],['contained','GitHub · contained'],['unique','GitHub · unique'],
     ['unverified','GitHub · unverified'],['rules','Unknown rules'],['worktree','Worktrees'],
     ['github-auto-delete','GitHub · auto-delete after merge'],
     ['storage','Storage and projects'],['duplicate','Duplicate files'],['agents','AGENTS.md suggestions'],
     ['archive','NAS and recovery']]
   for (const [key,name] of views) get('view').add(new Option(name,key))
-  const shortcut = (key,text) => button(text,()=>reset(key))
-  const shortcuts = get('shortcuts')
+  // Each visual has a text equivalent that doubles as a keyboard-accessible filter.
+  function svg(parent,tag,attrs) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg',tag)
+    for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value)
+    parent.append(node)
+    return node
+  }
+  function linkMark(mark,filter) {
+    mark.onclick = ()=>filter.click()
+    mark.onmouseenter = ()=>filter.classList.add('hover')
+    mark.onmouseleave = ()=>filter.classList.remove('hover')
+    const title = svg(mark,'title',{})
+    title.textContent = filter.innerText.replace(/\s+/g,' ')
+  }
+  function strip(parent,parts,filters,units=false) {
+    const total = parts.reduce((sum,[,count])=>sum+count,0)
+    if (!total) return
+    const plot = svg(parent,'svg',{viewBox:'0 0 1000 10',preserveAspectRatio:'none','aria-hidden':true})
+    let x = 0
+    // Only use one mark per branch when each mark has room at phone widths.
+    const discrete = units && total<=48
+    for (const [key,count] of parts) {
+      if (!count) continue
+      const width = (discrete ? 1 : count)*1000/total
+      for (let i=0; i<(discrete ? count : 1); i++) {
+        const mark = svg(plot,'rect',{x,width:discrete ? width-6 : width,height:10,class:'ink-'+key})
+        linkMark(mark,filters.get(key))
+        x+=width
+      }
+    }
+  }
+  function shortcut(key,text,change='') {
+    const control = button(text,()=>{
+      reset(key,change)
+      get('filters').focus({preventScroll:true})
+      get('filters').scrollIntoView({block:'start'})
+    })
+    control.setAttribute('aria-controls','groups')
+    return control
+  }
+  function swatch(key) {
+    const mark = el('span',null,'swatch ink-'+key)
+    mark.setAttribute('aria-hidden','true')
+    return mark
+  }
+  const scope = get('scope')
+  scope.append(shortcut('branches',n(stats.branches)+' branch tips'),shortcut('local-branch',n(stats.local)+' local'),
+    shortcut('remote-branch',n(stats.branches-stats.local)+' GitHub'))
+  const disk = get('disk-plot')
+  const ring = svg(disk,'svg',{viewBox:'0 0 120 120','aria-hidden':true})
+  const center = el('div')
+  center.append(el('strong',size(stats.bytes)),el('span','Allocated'))
+  disk.append(center)
+  const slices = [...stats.allocation].sort((a,b)=>b[1]-a[1])
+  const diskFilters = new Map()
+  let start = 0
+  for (const [key,bytes] of slices) {
+    const share = 100*bytes/stats.bytes
+    const gap = slices.length>1 ? Math.min(share*.15,.55) : 0
+    const arc = svg(ring,'circle',{cx:60,cy:60,r:50,pathLength:100,transform:'rotate(-90 60 60)',
+      'stroke-dasharray':(share-gap)+' 100','stroke-dashoffset':-start,class:'ink-'+key})
+    start+=share
+    const label = diskLabels.get(key) || 'Other allocations'
+    get('view').add(new Option('Disk · '+label,'allocated-'+key))
+    const filter = shortcut('allocated-'+key,'')
+    filter.append(swatch(key),el('span',label),el('strong',size(bytes)))
+    filter.onmouseenter = filter.onfocus = ()=>arc.classList.add('highlight')
+    filter.onmouseleave = filter.onblur = ()=>arc.classList.remove('highlight')
+    get('disk-key').append(filter)
+    diskFilters.set(key,filter)
+    linkMark(arc,filter)
+  }
+  const compact = el('div',null,'compact')
+  disk.append(compact)
+  strip(compact,slices,diskFilters)
+  if (!slices.length) {
+    svg(ring,'circle',{cx:60,cy:60,r:50,class:'empty'})
+    get('disk-key').append(el('p','No allocated files measured. Check scan coverage.'))
+  }
+  const duplicates = items.filter(row=>row.kind==='duplicate')
+  get('savings').append(el('strong',size(stats.savings)+' possible savings'))
+  if (duplicates.length) get('savings').append(shortcut('duplicate',n(duplicates.length)+' duplicate sets'))
+  if (stats.volumes.size===1) get('disk-title').append(el('span','Volume '+[...stats.volumes.keys()][0]))
+
   const {contained,unique,unverified} = stats.remote
   const remoteCount = contained+unique+unverified
   if (report.github) {
-    const summary = el('div',null,'line')
-    summary.append(el('strong',n(remoteCount)+' non-default GitHub branches'),
-      shortcut('contained',n(contained)+' contained'),shortcut('unique',n(unique)+' with unique commits'))
-    if (unverified) summary.append(shortcut('unverified',n(unverified)+' unverified'))
-    shortcuts.append(summary)
+    get('branch-title').append(el('span',n(remoteCount)+' non-default'))
+    if (remoteCount) {
+      const branchFilters = new Map()
+      for (const [key,count,label] of [['contained',contained,'contained'],['unique',unique,'with unique commits'],
+        ['unverified',unverified,'unverified']]) {
+        if (!count && key==='unverified') continue
+        const filter = shortcut(key,'')
+        filter.append(swatch(key),el('strong',n(count)),el('span',label))
+        get('branch-key').append(filter)
+        branchFilters.set(key,filter)
+      }
+      strip(get('branch-plot'),Object.entries(stats.remote),branchFilters,true)
+      if (contained) get('branch-key').after(el('p','Contained tips are already in the target branch’s history.','explanation'))
+    } else get('branch-plot').append(el('p','No non-default branches reported.'))
+    const policies = get('policies')
     const {enabled,disabled,unknown} = stats.autoDelete
     if (enabled+disabled+unknown) {
-      shortcuts.append(shortcut('github-auto-delete',
-        'Auto-delete after merge · '+n(enabled)+' on · '+n(disabled)+' off · '+n(unknown)+' unknown'))
+      const policy = shortcut('github-auto-delete','Auto-delete after merge')
+      policy.append(el('strong',n(enabled)+' on · '+n(disabled)+' off · '+n(unknown)+' unknown'))
+      policies.append(policy)
     }
     if (stats.unknownRules.size) {
-      const rules = el('div',null,'rules')
-      rules.append(shortcut('rules','Unknown rules · '+n(stats.unknownRules.size)+(stats.unknownRules.size===1?' repository':' repositories')),
-        el('span',[...stats.unknownRules].sort().join(' · ')))
-      shortcuts.append(rules)
+      const rules = shortcut('rules','Unknown rules')
+      rules.className = 'rules'
+      rules.append(el('strong',n(stats.unknownRules.size)+(stats.unknownRules.size===1?' repository':' repositories')))
+      policies.append(rules)
+      coverage.append(el('p','Unknown rules · '+[...stats.unknownRules].sort().join(' · ')))
     }
+  } else {
+    get('branch-plot').append(el('p','GitHub checks are off for this scan.'))
+    get('branch-key').append(shortcut('local-branch',n(stats.local)+' local branches'),
+      shortcut('worktree',n(items.filter(row=>row.kind==='worktree').length)+' worktrees'))
   }
-  const quick = el('div',null,'line')
-  const duplicates = items.filter(row=>row.kind==='duplicate')
+  const quick = get('shortcuts')
+  get('queue-title').append(el('span',n(items.length)))
   const suggestions = items.filter(row=>row.action==='update-agents')
   const recent = items.filter(row=>row.change!=='unchanged')
-  if (duplicates.length) quick.append(shortcut('duplicate',n(duplicates.length)+' duplicate sets'))
   if (suggestions.length) quick.append(shortcut('agents',n(suggestions.length)+' AGENTS.md suggestions'))
-  quick.append(button(n(recent.length)+' new or changed',()=>reset('','recent')))
-  if (stats.volumes.size===1) quick.append(el('span','Volume '+[...stats.volumes.keys()][0]))
-  shortcuts.append(quick)
+  quick.append(shortcut('',n(recent.length)+' new or changed','recent'))
 
   let status = ''
   const tabs = new Map()
+  const distribution = []
   for (const [key,label] of [['','All'],...labels]) {
-    const tab = button(label+' · '+n(items.filter(row=>!key || row.status===key).length),()=>{
+    const count = items.filter(row=>!key || row.status===key).length
+    const tab = button('',()=>{
       status = key
       refresh()
     })
+    if (key) {
+      distribution.push([key,count])
+      tab.append(swatch(key))
+    }
+    tab.append(el('span',label),el('strong',n(count)))
     tabs.set(key,tab)
     get('statuses').append(tab)
   }
+  strip(get('distribution'),distribution,tabs)
 
   function showSelection() {
     const count = basket.selected.size
