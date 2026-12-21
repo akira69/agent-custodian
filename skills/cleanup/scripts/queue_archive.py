@@ -1,0 +1,405 @@
+"""Verified NAS copies and independent, separately approved restoration and retirement."""
+
+import hashlib
+import hmac
+import os
+import re
+import shutil
+import stat
+import tempfile
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+import queue_archive_io as transport
+import queue_core
+import queue_disk
+import run_archive
+from queue_archive_io import extract as _extract
+from queue_archive_io import publish as _publish
+from queue_archive_io import share as _share
+from queue_disk_policy import ERRORS, row
+
+LIMIT = run_archive.MAX_BYTES
+RECOVERY = "Use restore-archive with this local receipt and key to create a new private copy."
+
+
+@contextmanager
+def _access(profile):
+    config = profile["archive"]
+    state = Path(profile["_state"])
+    destination = Path(config["destination"])
+    mount = Path(config["mount"])
+    key_path = Path(config["key_file"])
+    if mount not in destination.parents or key_path.is_relative_to(mount) or state.is_relative_to(mount):
+        raise ValueError("Expected a dedicated NAS subdirectory and separate local key and state")
+    for role in ("generated_roots", "managed_roots", "task_roots", "repositories"):
+        if any(state.is_relative_to(p) or key_path.is_relative_to(p) for p in profile.get(role, ())):
+            raise ValueError("Keep archive keys and private staging outside jobs and repositories")
+    transport.check_tool()
+    queue_core._outside_repo(state / "archives")
+    queue_core._private(state, directory=True)
+    transport.local(state)
+    key = transport.private_key(key_path)
+    with transport.directory(destination) as fd:
+        identity = _share(config, fd)
+        queue_core._private(destination, directory=True)
+        info = os.fstat(fd)
+        if (
+            info.st_mode & 0o777 != 0o700
+            or info.st_uid != os.getuid()
+            or not os.access(destination, os.R_OK | os.W_OK | os.X_OK)
+        ):
+            raise ValueError("Expected private, writable NAS destination")
+        yield (
+            fd,
+            key,
+            {
+                "mount": identity,
+                "destination": str(destination),
+                "directory": [info.st_dev, info.st_ino],
+                "export": config["export"],
+                "key_id": hashlib.sha256(key).hexdigest(),
+            },
+        )
+
+
+def _capacity(state, files, fd=None):
+    size = sum(entry["size"] for entry in files.values())
+    if size > LIMIT:
+        raise ValueError("Archive exceeds the 64 GiB limit")
+    estimate = size + len(files) * 8192 + 1024**2
+    if shutil.disk_usage(state).free < estimate * 3:
+        raise ValueError("Insufficient local space to restore and compare")
+    if fd is not None and shutil.disk_usage(fd).free < estimate:
+        raise ValueError("Insufficient NAS capacity")
+
+
+def _source(path, inventory, *, hashes=True):
+    """Bound the whole tree before reading bytes. Match the disk policy's exact identities."""
+    transport.local(path)
+    files, stamps = {}, {}
+    pending = [path]
+    size = 0
+    while pending:
+        current = pending.pop()
+        name = str(transport._safe(current.relative_to(path).as_posix()))
+        info = current.lstat()
+        queue_disk.check_entry(current, info)
+        directory = stat.S_ISDIR(info.st_mode)
+        if not directory:
+            size += info.st_size
+        if (
+            len(stamps) >= run_archive.MAX_MEMBERS
+            or size > LIMIT
+            or not (directory or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1))
+        ):
+            raise ValueError("Unsupported file, link or archive size limit")
+        stamps[current] = run_archive.stamp(info)
+        files[name] = {
+            "mode": info.st_mode,
+            "mtime_ns": info.st_mtime_ns,
+            "size": 0 if directory else info.st_size,
+        }
+        if directory:
+            pending.extend(current.iterdir())
+    if queue_core._digest({str(k): v for k, v in stamps.items()}) != inventory:
+        raise ValueError("Source changed since dependency review")
+    if hashes:
+        for name, entry in files.items():
+            item = path / name
+            entry["sha256"] = None if stat.S_ISDIR(entry["mode"]) else queue_disk._digest(item, stamps[item])
+    return files, stamps
+
+
+def _independent(config, source, files):
+    """Accept an exact copy or an actual retained rebuild, never a claimed recipe."""
+    for root in map(Path, config.get("independent_roots", ())):
+        for path in (root / source.name, root):
+            try:
+                if (
+                    path.is_relative_to(source)
+                    or source.is_relative_to(path)
+                    or path.is_relative_to(config["mount"])
+                    or not (path / ".archive-ready").is_file()
+                ):
+                    continue
+                transport.local(path)
+                digest, _ = queue_disk._inventory(path)
+                other, stamps = _source(path, digest)
+                if (
+                    other.keys() == files.keys()
+                    and not path.samefile(source)
+                    and all(
+                        other[name][field] == entry[field]
+                        for name, entry in files.items()
+                        for field in ("sha256", "mode", "size")
+                    )
+                    and all(not p.samefile(source / p.relative_to(path)) for p in stamps)
+                ):
+                    return {
+                        "path": str(path),
+                        "inventory": digest,
+                        "kind": "exact copy" if other == files else "verified rebuild",
+                    }
+            except ERRORS:
+                continue
+    return None
+
+
+def _sign(record, key):
+    return hmac.digest(key, queue_core._json(record).encode("ascii"), "sha256").hex()
+
+
+def _save(path, record, status, key):
+    record.update(status=status, updated_ns=time.time_ns())
+    queue_core._write(path, dict(record, signature=_sign(record, key)))
+
+
+def _load(path, key, access):
+    record = queue_core._read(path)
+    if (
+        not re.fullmatch("[0-9a-f]{32}", path.stem)
+        or not hmac.compare_digest(record.pop("signature", ""), _sign(record, key))
+        or record["version"] != 1
+        or record["package"] != path.stem + ".tar.gpg"
+        or any(record[field] != access[field] for field in ("destination", "export", "key_id", "directory"))
+    ):
+        raise ValueError("Invalid archive receipt, changed key or changed NAS destination")
+    return record
+
+
+def _records(state):
+    folder = state / "archives"
+    if os.path.lexists(folder):
+        queue_core._private(folder, directory=True)
+        transport.local(folder)
+        yield from sorted(folder.glob("*.json"))
+
+
+def _offer(source, action, reason, access, **extra):
+    item = row(source, action, "ready", reason, access=access, recovery=RECOVERY, **extra)
+    item["action"] = action
+    return item
+
+
+def _review(profile, fd, key, access):
+    state = Path(profile["_state"])
+    eligible = {
+        Path(item["path"]): item
+        for item in queue_disk.generated(profile)
+        if item["archive_eligible"] and not item["retained"]
+    }
+    covered = set()
+    for path in _records(state):
+        try:
+            record = _load(path, key, access)
+            source = Path(record["source"])
+            if record["status"] == "incomplete":
+                raise ValueError("Incomplete archive. Inspect local receipt and any partial upload.")
+            transport.remote(fd, record["package"], record["stamp"])
+            files = record["files"]
+            _capacity(state, files)
+            evidence = {
+                "identity": path.stem,
+                "receipt": str(path),
+                "receipt_digest": queue_core._digest(record),
+                "package": record["package"],
+                "files": files,
+            }
+            yield _offer(
+                source,
+                "restore-archive",
+                f"Restore a fresh copy under {state / 'restores'}",
+                access,
+                **evidence,
+            )
+            if record["status"] == "retiring":
+                yield row(
+                    path, "interrupted", "unknown", "Interrupted retirement. Inspect original and restore."
+                )
+            item = eligible.get(source)
+            if (
+                record["status"] != "verified"
+                or not item
+                or item["inventory"] != record["inventory"]
+                or source in covered
+            ):
+                continue
+            covered.add(source)
+            independent = _independent(profile["archive"], source, files)
+            if independent:
+                yield _offer(
+                    source,
+                    "retire",
+                    f"Reverify and remove this run. Keep {independent['path']}",
+                    access,
+                    independent=independent,
+                    inventory=item["inventory"],
+                    **evidence,
+                )
+            else:
+                yield row(source, "retain", "keep", "Keep this run. No verified independent copy or rebuild.")
+        except (*ERRORS, KeyError, TypeError) as exc:
+            yield row(path, "archive-receipt", "unknown", f"Cannot verify receipt. {exc}")
+    for source, item in eligible.items():
+        if source in covered:
+            continue
+        try:
+            files, _ = _source(source, item["inventory"], hashes=False)
+            _capacity(state, files, fd)
+            yield _offer(
+                source,
+                "archive",
+                "Encrypt, publish and restore to verify. Retain the original.",
+                access,
+                files=files,
+                inventory=item["inventory"],
+            )
+        except ERRORS as exc:
+            yield row(source, "archive", "unknown", f"Cannot archive output. {exc}")
+
+
+def scan(profile):
+    if "archive" not in profile:
+        return []
+    try:
+        with _access(profile) as (fd, key, access):
+            return list(_review(profile, fd, key, access))
+    except ERRORS as exc:
+        return [
+            row(
+                Path(profile["archive"]["destination"]),
+                "archive-access",
+                "unknown",
+                f"Archive unavailable. {exc}",
+            )
+        ]
+
+
+def _eligible(profile, item):
+    source = Path(item["path"])
+    if not any(
+        r["path"] == str(source)
+        and r["archive_eligible"]
+        and not r["retained"]
+        and r["inventory"] == item["inventory"]
+        for r in queue_disk.generated(profile)
+    ):
+        raise ValueError("Output no longer eligible for archive")
+    return source
+
+
+def _fresh(profile, item, expected=None):
+    source = _eligible(profile, item)
+    files, stamps = _source(source, item["inventory"])
+    if expected is not None and files != expected:
+        raise ValueError("Changed source")
+    return files, stamps
+
+
+def _verify(fd, key, record, work, destination):
+    downloaded = work / "received.gpg"
+    transport.remote(fd, record["package"], record["stamp"], downloaded)
+    if run_archive.digest(downloaded) != record["ciphertext_sha256"]:
+        raise ValueError("NAS checksum mismatch")
+    payload = work / "restored.tar"
+    transport.crypt(key, downloaded, payload, decrypt=True)
+    if run_archive.digest(payload) != record["plaintext_sha256"]:
+        raise ValueError("Plaintext checksum mismatch")
+    _extract(payload, destination, record["files"])
+    transport.remote(fd, record["package"], record["stamp"])
+
+
+def _recheck(profile, item, receipt, record):
+    with _access(profile) as (fd, key, access):
+        if item["access"] != access or _load(receipt, key, access) != record:
+            raise ValueError("Changed archive access or receipt")
+        transport.remote(fd, record["package"], record["stamp"])
+
+
+def _archive(profile, item, fd, key, work):
+    folder = work.parent / "archives"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    queue_core._private(folder, directory=True)
+    transport.local(folder)
+    receipt = folder / (uuid.uuid4().hex + ".json")
+    receipt.touch(mode=0o600, exist_ok=False)
+    record = dict(
+        version=1,
+        source=item["path"],
+        files=item["files"],
+        inventory=item["inventory"],
+        package=receipt.stem + ".tar.gpg",
+        recovery=RECOVERY,
+        **item["access"],
+    )
+    _save(receipt, record, "incomplete", key)
+    source = Path(item["path"])
+    record["files"], _ = _fresh(profile, item)
+    payload = work / "output.tar"
+    encrypted = work / "encrypted.gpg"
+    transport.pack(source, payload, record["files"])
+    record["plaintext_sha256"] = run_archive.digest(payload)
+    transport.crypt(key, payload, encrypted)
+    payload.unlink()
+    record["ciphertext_sha256"] = run_archive.digest(encrypted)
+    _save(receipt, record, "incomplete", key)
+    with _access(profile) as (current_fd, _, access):
+        if access != item["access"]:
+            raise ValueError("Archive destination changed before publication")
+        record["stamp"] = _publish(current_fd, record["package"], encrypted)
+    encrypted.unlink()
+    _save(receipt, record, "incomplete", key)
+    _verify(fd, key, record, work, work / "comparison")
+    _fresh(profile, item, record["files"])
+    _recheck(profile, item, receipt, record)
+    _save(receipt, record, "verified", key)
+    return {"receipt": str(receipt), "package": record["package"], "status": "verified"}
+
+
+def _recover(profile, item, fd, key, work):
+    receipt = Path(item["receipt"])
+    record = _load(receipt, key, item["access"])
+    if queue_core._digest(record) != item["receipt_digest"]:
+        raise ValueError("Changed receipt")
+    if item["action"] == "restore-archive":
+        root = work.parent / "restores"
+        root.mkdir(mode=0o700, exist_ok=True)
+        queue_core._private(root, directory=True)
+        transport.local(root)
+        folder = root / uuid.uuid4().hex
+        folder.mkdir(mode=0o700)
+        destination = folder / "payload"
+        _verify(fd, key, record, work, destination)
+        _recheck(profile, item, receipt, record)
+        return {"restored": str(destination), "receipt": str(receipt)}
+    _verify(fd, key, record, work, work / "comparison")
+    if _independent(profile["archive"], Path(item["path"]), item["files"]) != item["independent"]:
+        raise ValueError("Independent copy or rebuild changed")
+    _, stamps = _fresh(profile, item, record["files"])
+    _recheck(profile, item, receipt, record)
+    # Both trees can change while a large readback and comparison are running.
+    _eligible(profile, item)
+    retained = Path(item["independent"]["path"])
+    transport.local(retained)
+    if queue_disk._inventory(retained)[0] != item["independent"]["inventory"]:
+        raise ValueError("Independent proof changed after comparison")
+    record["independent"] = item["independent"]
+    _save(receipt, record, "retiring", key)
+    run_archive.remove_verified(stamps, state=work.parent.parents[1])
+    _save(receipt, record, "retired", key)
+    return {"receipt": str(receipt), "retired": item["path"]}
+
+
+def apply(row, profile):
+    """Coordinator authorizes a single action. Reconstruct its evidence here too."""
+    with _access(profile) as (fd, key, access):
+        for item in _review(profile, fd, key, access):
+            if item["action"] and all(row.get(k) == v for k, v in item.items()):
+                with tempfile.TemporaryDirectory(dir=profile["_state"]) as tmp:
+                    if item["action"] == "archive":
+                        return _archive(profile, item, fd, key, Path(tmp))
+                    return _recover(profile, item, fd, key, Path(tmp))
+    raise ValueError("Archive action unavailable or evidence changed")
