@@ -1,0 +1,80 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const path = '../../skills/cleanup/scripts/queue.js'
+const api = () => require(path)
+const branch = {name:'topic',group:'app#topic',provider:'git',kind:'remote-branch',default:'main',
+  status:'ready',reason:'ok',project:'team/app',path:'/repo',bytes:0,savings:0,volume:'',
+  action:'remove-remote',id:'a'.repeat(20),ahead:0,policy_available:true}
+const local = {...branch,kind:'local-branch',id:'b'.repeat(20),action:'remove-local'}
+const held = {name:'large',path:'/art/large',provider:'disk',kind:'cache',group:'art',status:'keep',
+  bytes:8192,savings:0,volume:'A',action:'',reason:'Busy',id:'c'.repeat(20)}
+const report = {partial:false,github:true,remote:true,profile:'/tmp/$evil; true',items:[local,branch,held]}
+
+test('filter before grouping and keep duplicate estimates out of volume totals',()=>{
+  const dup = {...held,kind:'duplicate',bytes:0,paths:['/art/large','/other/match'],duplicate_bytes:8192}
+  const ready = {...held,group:'run',status:'ready',volume:'B',bytes:32,savings:32}
+  const items = [...report.items,dup,ready]
+  const {groups,totals} = api()
+  const all = groups(items,{})
+  assert.deepEqual(all.map(g=>g.key),['run','app#topic','art'])
+  assert.equal(all[1].rows.length,2)
+  assert.deepEqual(groups(items,{query:'MATCH'})[0].rows,[dup])
+  assert.deepEqual(groups(items,{volume:'A',status:'keep',view:'duplicate'})[0].rows,[dup])
+  assert.equal(groups(items,{volume:'B',status:'keep'}).length,0)
+  assert.deepEqual(totals(items).volumes.get('A'),{bytes:8192,savings:0})
+  assert.deepEqual(totals(items).volumes.get('B'),{bytes:32,savings:32})
+  assert.equal(totals(items).branches,2)
+})
+
+test('non-default containment is independent of PR evidence, rules and action eligibility',()=>{
+  const {groups,totals} = api()
+  const merged = {...branch,status:'unknown',policy_available:false,history:'PR merged (#22)'}
+  const unique = {...merged,name:'work',ahead:1,history:'Unique commits'}
+  const items = [local,{...branch,name:'main'},merged,unique,{...branch,ahead:undefined}]
+  assert.deepEqual(groups(items,{view:'contained'})[0].rows,[merged])
+  assert.deepEqual(groups(items,{view:'unique'})[0].rows,[unique])
+  assert.equal(totals(items).unknownRules.size,1)
+  assert.deepEqual(totals(items).remote,{contained:1,unique:1,unverified:1})
+})
+
+test('preview selection is initially empty, independent by action and never interpolates paths',()=>{
+  const selection = api().selection(report)
+  assert.deepEqual(selection.commands(),[])
+  selection.toggle(branch,true)
+  selection.toggle(local,true)
+  assert.equal(selection.commands().length,2)
+  selection.toggle(branch,false)
+  assert.deepEqual(selection.commands(),[
+    'python3 -B "$CLI" queue preview --profile "$PROFILE" --github --remote --action remove-local --id bbbbbbbbbbbbbbbbbbbb'
+  ])
+})
+
+test('no preview for forged actions, ids, advisory or incomplete results, or missing remote scope',()=>{
+  const {selection} = api()
+  for(const override of [{remote:false},{github:false},{partial:true}]) {
+    const basket = selection({...report,...override})
+    basket.toggle(branch,true)
+    assert.deepEqual(basket.commands(),[])
+  }
+  for(const row of [held,{...branch,status:'unknown'},{...branch,action:'remove-local; whoami'},
+    {...branch,id:'a'.repeat(20)+'\nwhoami'},{...branch,action:'__proto__'}]){
+    const basket = selection({...report,items:[row]})
+    basket.toggle(row,true)
+    assert.deepEqual(basket.commands(),[])
+  }
+})
+
+test('a deferred result stays findable but sorts after current findings',()=>{
+  const {groups} = api()
+  const deferred = {...local,deferred_until:234567,change:'unchanged'}
+  const items = [deferred,{...held,change:'changed'}]
+  assert.deepEqual(groups(items,{}).map(g=>g.key),['art','app#topic'])
+  assert.deepEqual(groups(items,{change:'deferred'})[0].rows,[deferred])
+  assert.deepEqual(groups(items,{change:'recent'}).map(g=>g.key),['art'])
+})
+
+test('overall savings also reflect credits with no identified volume, separately from allocations',()=>{
+  const {totals} = api()
+  assert.equal(totals([{...held,volume:'',savings:4096}]).savings,4096)
+})

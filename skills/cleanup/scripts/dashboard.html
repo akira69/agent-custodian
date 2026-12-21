@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'nonce-{{nonce}}'; script-src 'nonce-{{nonce}}'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}} · Agent Custodian</title>
+  <style nonce="{{nonce}}">
+    body{max-width:880px;margin:auto;padding:2em;color:var(--vscode-foreground)}
+    h1,h2{font-weight:500} h2{margin-top:1.6em;font-size:1.25em}
+    table{border-collapse:collapse;width:100%;table-layout:fixed}
+    td,th{text-align:left;padding:7px 0;border-bottom:1px solid var(--vscode-panel-border);overflow-wrap:anywhere}
+    td:first-child,th:first-child{width:45%;padding-right:8px}
+    td:last-child,th:last-child{text-align:right;font-variant-numeric:tabular-nums}
+    meter{width:100%}button{cursor:pointer;color:var(--vscode-textLink-foreground);font:inherit;padding:0;border:none;background:none}
+    button:focus-visible{outline:1px solid var(--vscode-focusBorder, currentColor)}
+    {{styles}}
+  </style></head><body><header>Agent Custodian · Read-only · {{timestamp}}</header>
+  <main>{{body}}</main>
+  <script nonce="{{nonce}}">{{script}}</script></body></html>

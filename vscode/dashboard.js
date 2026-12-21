@@ -53,11 +53,12 @@ function dashboard(index,values,samples) {
   const nonce = randomBytes(16).toString('hex')
   const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
   const {kinds,ages,olderGenerated}=require('./artifacts').artifactTables(index)
-  const total = index.root.bytes
+  const total = Number(index.root.bytes)
   const rows = (id,data,base) => data.map(([label,n],i)=>{
     const row = id+'-'+i
+    n = Number(n)
     return '<tr><td id="'+row+'">'+esc(label)+'</td>'+
-      '<td><meter aria-labelledby="'+row+' '+id+'-share" value="'+n+'" max="'+(base||1)+'"></meter></td>'+
+      '<td><meter aria-labelledby="'+row+' '+id+'-share" value="'+n+'" max="'+(Number(base)||1)+'"></meter></td>'+
       '<td data-n="'+n+'">'+size(n)+'</td></tr>'
   }).join('')
   const sortable = label=>'<th><button>'+label+' <span aria-hidden="true">↕</span></button></th>'
@@ -70,24 +71,18 @@ function dashboard(index,values,samples) {
   const [a,b] = samples
   const summary = !b ? 'Scan the same folder again to compare.' :
     delta(a.bytes-b.bytes)+' since '+date(b.at)+(a.skipped||b.skipped?' · Skipped entries may affect this comparison.':'')
-  return `<!doctype html><html><head><meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'">
-  <style nonce="${nonce}">
-    body{max-width:880px;margin:auto;padding:2em;color:var(--vscode-foreground)}
-    h1,h2{font-weight:500} h2{margin-top:1.6em;font-size:1.25em}
-    table{border-collapse:collapse;width:100%;table-layout:fixed}
-    td,th{text-align:left;padding:7px 0;border-bottom:1px solid var(--vscode-panel-border);overflow-wrap:anywhere}
-    td:first-child,th:first-child{width:45%;padding-right:8px}
-    td:last-child,th:last-child{text-align:right;font-variant-numeric:tabular-nums}
-    meter{width:100%}button{cursor:pointer;color:var(--vscode-textLink-foreground);font:inherit;padding:0;border:none;background:none}
-    button:focus-visible{outline:1px solid var(--vscode-focusBorder, currentColor)}
-  </style></head><body><header>Agent Custodian · Read-only · ${date(a.at)}</header>
-  <h1>${size(total)} measured</h1>
-  <p>${values[0].toLocaleString()} files · ${values[1].toLocaleString()} folders · ${values[2].toLocaleString()} skipped</p>
+  const {readFileSync,existsSync} = require('node:fs')
+  const {join} = require('node:path')
+  const packaged = join(__dirname,'dashboard.html')
+  const template = readFileSync(existsSync(packaged) ? packaged :
+    join(__dirname,'../skills/cleanup/scripts/dashboard.html'),'utf8')
+  const fields = {nonce,timestamp:date(a.at),title:'Storage dashboard',styles:'',
+    body:`<h1>${size(total)} measured</h1>
+  <p>${Number(values[0]).toLocaleString()} files · ${Number(values[1]).toLocaleString()} folders · ${Number(values[2]).toLocaleString()} skipped</p>
   <p>Logical sizes overlap across tables. They do not predict cleanup savings.</p>
   ${table('Storage by category',categories.map((l,i)=>[l,values[i+3]]))}
   ${kinds.length ? '<h2>What is in Other?</h2><p>Files outside dependencies, build output and caches. Purpose is estimated from names and locations.</p>'+
-    (olderGenerated.count ? '<p><strong>'+size(olderGenerated.bytes)+' worth reviewing</strong> · '+olderGenerated.count.toLocaleString()+' likely generated files last modified at least '+olderGenerated.days+' days ago. Check that you can recreate them.</p>' : '')+
+    (olderGenerated.count ? '<p><strong>'+size(Number(olderGenerated.bytes))+' worth reviewing</strong> · '+Number(olderGenerated.count).toLocaleString()+' likely generated files last modified at least '+Number(olderGenerated.days)+' days ago. Check that you can recreate them.</p>' : '')+
     table('Other by likely purpose',kinds,index.root.other)+table('Other by last modification',ages,index.root.other)+
     '<p>Age does not show last use. Look under Agents &amp; Worktrees for individual worktrees and under Report for local artifact folders.</p>' : ''}
   <h2 id="trends">Storage Trends</h2><p>${summary}</p>
@@ -96,8 +91,8 @@ function dashboard(index,values,samples) {
   <tbody>${rows('trends',samples.map((r,i)=>['Sample '+(i+1)+' · '+date(r.at)+' · '+r.skipped+' skipped',r.bytes]),Math.max(...samples.map(r=>r.bytes)))}</tbody></table>
   ${table('Largest top-level folders',index.root.children.slice().sort((a,b)=>b.bytes-a.bytes).slice(0,20).map(d=>[d.name,d.bytes]))}
   ${table('Largest files',index.allLargest.map(f=>[f.name,f.bytes]))}
-  ${table('Other by file type',[...index.types],index.root.other)}
-  <script nonce="${nonce}">
+  ${table('Other by file type',[...index.types],index.root.other)}`,
+    script:`
     for(const button of document.querySelectorAll('button')) button.onclick=()=>{
       const table=button.closest('table')
       const body=table.tBodies[0]
@@ -114,6 +109,7 @@ function dashboard(index,values,samples) {
       body.append(...Array.from(body.rows).sort((a,b)=>direction*(byName?
         a.cells[0].textContent.localeCompare(b.cells[0].textContent):a.cells[2].dataset.n-b.cells[2].dataset.n)))
     }
-  </script></body></html>`
+`}
+  return template.replace(/\{\{(\w+)\}\}/g, (_,name)=>fields[name])
 }
 module.exports={history,changes,dashboard,size,delta,date}

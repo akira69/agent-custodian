@@ -1,0 +1,347 @@
+'use strict'
+
+const labels = new Map([['ready','Ready for review'],['investigate','Needs investigation'],
+  ['unknown','Unknown'],['keep','Keep active']])
+const actions = new Map([
+  ['remove-local','Remove local branch'],['remove-remote','Delete GitHub branch'],
+  ['remove-worktree','Quarantine checkout'],['restore-local','Restore local branch'],
+  ['restore-remote','Restore GitHub branch'],['restore-worktree','Restore checkout'],
+  ['quarantine','Quarantine output'],['restore-output','Restore output'],
+  ['update-agents','Update AGENTS.md'],['archive','Archive and verify'],
+  ['restore-archive','Restore archive'],['retire','Retire verified local copy']
+])
+
+function comparison(row) {
+  if (row.kind !== 'remote-branch' || !row.default || row.default === row.name) return ''
+  if (!Number.isInteger(row.ahead) || row.ahead < 0) return 'unverified'
+  return row.ahead === 0 ? 'contained' : 'unique'
+}
+
+function totals(items) {
+  const volumes = new Map(), unknownRules = new Set()
+  const remote = {contained:0,unique:0,unverified:0}
+  let bytes = 0, savings = 0, branches = 0
+  for (const row of items) {
+    if (['local-branch','remote-branch'].includes(row.kind)) branches++
+    const result = comparison(row)
+    if (result) remote[result]++
+    if (row.policy_available === false && row.project) unknownRules.add(row.project)
+    savings += row.savings
+    if (!row.volume) continue
+    const volume = volumes.get(row.volume) || {bytes:0,savings:0}
+    volume.bytes += row.bytes
+    volume.savings += row.savings
+    volumes.set(row.volume,volume)
+    bytes += row.bytes
+  }
+  return {volumes,bytes,savings,branches,remote,unknownRules}
+}
+
+function matches(row,view) {
+  switch (view) {
+    case 'git': return row.provider === 'git'
+    case 'storage': return row.provider === 'disk'
+    case 'archive': return row.provider === 'archive'
+    case 'rules': return row.policy_available === false
+    case 'contained': case 'unique': case 'unverified': return comparison(row) === view
+    case 'agents': return row.action === 'update-agents'
+    default: return !view || row.kind === view
+  }
+}
+
+function groups(items,{query,view,volume,status,change}) {
+  const grouped = new Map(), needle = query?.trim().toLowerCase()
+  for (const row of items) {
+    if (!matches(row,view) || (status && row.status !== status) || (volume && row.volume !== volume)) continue
+    if (change === 'recent' && row.change === 'unchanged') continue
+    if (change === 'deferred' && !row.deferred_until) continue
+    if (change && !['recent','deferred'].includes(change) && change !== row.change) continue
+    if (needle && ![row.name,row.path,row.group,row.kind,row.reason,row.history,row.id,row.project,row.task,
+      row.action,row.tip,row.base,row.target,...(row.paths || [])].join(' ').toLowerCase().includes(needle)) continue
+    const key = row.group || row.path || row.name
+    const group = grouped.get(key) || {key,rows:[],bytes:0,savings:0,duplicate:0}
+    group.rows.push(row)
+    group.bytes += row.bytes
+    group.savings += row.savings
+    group.duplicate += row.duplicate_bytes || 0
+    grouped.set(key,group)
+  }
+  const priorities = [...labels.keys()]
+  const rank = row => row.deferred_until ? priorities.length : priorities.indexOf(row.status)
+  const impact = item => Math.max(item.bytes,item.duplicate_bytes || item.duplicate || 0)
+  const order = (a,b) => rank(a)-rank(b) || b.savings-a.savings ||
+    impact(b)-impact(a) || Number(a.change==='unchanged')-Number(b.change==='unchanged')
+  for (const group of grouped.values()) group.rows.sort(order)
+  return [...grouped.values()].sort((a,b)=>rank(a.rows[0])-rank(b.rows[0]) ||
+    b.savings-a.savings || impact(b)-impact(a) || order(a.rows[0],b.rows[0]))
+}
+
+function selection(report) {
+  // Construct preview arguments from literals and opaque IDs only. The operator
+  // supplies the local installation and profile, even when the report names them.
+  const selected = new Set()
+  const eligible = row => report.partial === false && row.status === 'ready' &&
+    actions.has(row.action) && typeof row.id === 'string' && /^[a-f0-9]{20}$/.test(row.id) &&
+    (!row.action.endsWith('-remote') || (report.github === true && report.remote === true))
+  function toggle(row,checked) {
+    if (checked && eligible(row)) selected.add(row)
+    else selected.delete(row)
+  }
+  function commands() {
+    const flags = (report.github === true ? ' --github' : '') + (report.remote === true ? ' --remote' : '')
+    const result = []
+    for (const action of actions.keys()) {
+      const rows = [...selected].filter(row=>row.action===action)
+      if (rows.length) result.push('python3 -B "$CLI" queue preview --profile "$PROFILE"'+flags+
+        ' --action '+action+rows.map(row=>' --id '+row.id).join(''))
+    }
+    return result
+  }
+  return {eligible,toggle,selected,commands}
+}
+
+if (typeof module !== 'undefined') module.exports = {groups,totals,selection}
+else dashboard(JSON.parse(document.getElementById('report').textContent))
+
+function dashboard(report) {
+  const get = id => document.getElementById(id)
+  const {items} = report
+  const stats = totals(items)
+  const basket = selection(report)
+  const n = value => value.toLocaleString()
+  const when = epoch => epoch ? new Date(epoch*1000).toLocaleString() : 'None recorded'
+  function size(bytes) {
+    const units = ['B','KiB','MiB','GiB','TiB','PiB']
+    let i = 0
+    while (bytes >= 1024 && i < units.length-1) { bytes /= 1024; i++ }
+    return bytes.toLocaleString(undefined,{maximumFractionDigits:2})+' '+units[i]
+  }
+  function el(tag,text,style) {
+    const node = document.createElement(tag)
+    if (style) node.className = style
+    // Make control characters and bidi overrides in untrusted names visible.
+    if (text != null) node.textContent = String(text).replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,
+      c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))
+    return node
+  }
+  function button(title,onclick) {
+    const node = el('button',title)
+    node.onclick = onclick
+    return node
+  }
+  function metric(title,value) {
+    const box = el('div')
+    box.append(el('span',title),el('strong',value))
+    return box
+  }
+  if (report.partial) {
+    get('warning').hidden = false
+    get('warning').textContent = 'Partial scan. Check source errors and refresh before previewing.'
+    get('coverage').open = true
+  }
+  const overview = get('overview')
+  overview.append(metric('Allocated',size(stats.bytes)),metric('Possible savings',size(stats.savings)),
+    metric('Branch tips',n(stats.branches)),metric('Findings',n(items.length)))
+  const coverage = get('sources')
+  const volumeTable = el('table')
+  volumeTable.setAttribute('aria-label','Allocated bytes and possible savings by volume')
+  const headings = volumeTable.createTHead().insertRow()
+  for (const name of ['Volume','Allocated','Possible savings']) headings.append(el('th',name))
+  const volumes = volumeTable.createTBody()
+  for (const [name,v] of stats.volumes) {
+    volumes.insertRow().append(el('td',name),el('td',size(v.bytes)),el('td',size(v.savings)))
+    get('volume').add(new Option(name,name))
+  }
+  if (stats.volumes.size) coverage.append(volumeTable)
+  coverage.append(el('p','Duplicate estimates overlap allocations. Shared extents, snapshots and hard links can reduce savings. Branch removal and local quarantine receive no credit.'),
+    el('p','Profile · '+report.profile),el('p','GitHub checks '+(report.github?'on':'off')+
+      ' · Remote actions '+(report.remote?'enabled':'off')))
+  for (const [name,source] of Object.entries(report.sources)) {
+    coverage.append(el('p',name+' · '+when(source.at)+' · '+(source.error || 'Complete'),source.error?'unknown':''))
+  }
+  coverage.append(el('p','Protected paths · '+(report.protected_paths.join(' · ') || 'None configured')),
+    el('p','Protected branches · '+(report.protected_branches.join(' · ') || 'None configured')))
+  get('coverage').firstElementChild.append(' · Last complete scan '+when(report.last_good))
+
+  const views = [['','All categories'],['git','Git and worktrees'],['local-branch','Local branches'],
+    ['remote-branch','GitHub branches'],['contained','GitHub · contained'],['unique','GitHub · unique'],
+    ['unverified','GitHub · unverified'],['rules','Unknown rules'],['worktree','Worktrees'],
+    ['storage','Storage and projects'],['duplicate','Duplicate files'],['agents','AGENTS.md suggestions'],
+    ['archive','NAS and recovery']]
+  for (const [key,name] of views) get('view').add(new Option(name,key))
+  const shortcut = (key,text) => button(text,()=>reset(key))
+  const shortcuts = get('shortcuts')
+  const {contained,unique,unverified} = stats.remote
+  const remoteCount = contained+unique+unverified
+  if (report.github) {
+    const summary = el('div',null,'line')
+    summary.append(el('strong',n(remoteCount)+' non-default GitHub branches'),
+      shortcut('contained',n(contained)+' contained'),shortcut('unique',n(unique)+' with unique commits'))
+    if (unverified) summary.append(shortcut('unverified',n(unverified)+' unverified'))
+    shortcuts.append(summary)
+    if (stats.unknownRules.size) {
+      const rules = el('div',null,'rules')
+      rules.append(shortcut('rules','Unknown rules · '+n(stats.unknownRules.size)+(stats.unknownRules.size===1?' repository':' repositories')),
+        el('span',[...stats.unknownRules].sort().join(' · ')))
+      shortcuts.append(rules)
+    }
+  }
+  const quick = el('div',null,'line')
+  const duplicates = items.filter(row=>row.kind==='duplicate')
+  const suggestions = items.filter(row=>row.action==='update-agents')
+  const recent = items.filter(row=>row.change!=='unchanged')
+  if (duplicates.length) quick.append(shortcut('duplicate',n(duplicates.length)+' duplicate sets'))
+  if (suggestions.length) quick.append(shortcut('agents',n(suggestions.length)+' AGENTS.md suggestions'))
+  quick.append(button(n(recent.length)+' new or changed',()=>reset('','recent')))
+  if (stats.volumes.size===1) quick.append(el('span','Volume '+[...stats.volumes.keys()][0]))
+  shortcuts.append(quick)
+
+  let status = ''
+  const tabs = new Map()
+  for (const [key,label] of [['','All'],...labels]) {
+    const tab = button(label+' · '+n(items.filter(row=>!key || row.status===key).length),()=>{
+      status = key
+      refresh()
+    })
+    tabs.set(key,tab)
+    get('statuses').append(tab)
+  }
+
+  function showSelection() {
+    const count = basket.selected.size
+    get('basket').hidden = count===0
+    get('count').textContent = n(count)+' selected for preview'
+    get('commands').replaceChildren(...basket.commands().map(cmd=>el('pre',cmd)))
+  }
+  function reset(view='',change='') {
+    status = get('query').value = get('volume').value = ''
+    get('view').value = view
+    get('change').value = change
+    refresh()
+  }
+  function badge(row) {
+    const label = el('strong',labels.get(row.status) || 'Unknown','badge')
+    if (labels.has(row.status)) label.classList.add(row.status)
+    return label
+  }
+  function finding(row) {
+    const article = el('article')
+    const header = el('div',null,'line')
+    header.append(badge(row),el('strong',row.kind+' · '+row.name),el('span',row.change))
+    if (row.deferred_until) header.append(el('span','Deferred until '+when(row.deferred_until)))
+    article.append(header,el('code',row.path),el('p',row.reason,'reason'))
+    if (row.history) article.append(el('p',row.history))
+    if (row.pair) article.append(el('p',[row.project,row.pair,row.policy_available===false?'Rules unknown':'']
+      .filter(Boolean).join(' · ')))
+    if (row.tip && row.provider==='git') {
+      const counts = Number.isInteger(row.ahead) ? ' · '+row.ahead+' ahead · '+row.behind+' behind' : ''
+      article.append(el('code','Tip · '+row.tip+counts),el('code','Target · '+(row.target || '?')+' · '+(row.base || '?')))
+    }
+    for (const pr of row.pulls || []) article.append(el('code',pr.state+' · '+pr.url))
+    if (row.volume) article.append(el('p','Volume '+row.volume+' · '+size(row.bytes)+' allocated · '+
+      size(row.savings)+' possible savings'))
+    if (row.paths) {
+      article.append(el('p',size(row.duplicate_bytes)+' duplicate estimate · excluded from savings'))
+      for (const path of row.paths) article.append(el('code',path))
+    }
+    if (row.uncertainty) article.append(el('p',row.uncertainty))
+    if (row.diff) {
+      const diff = el('pre',null,'diff')
+      diff.textContent = row.diff
+      article.append(diff)
+    }
+    if (row.recovery) article.append(el('p','Recovery · '+row.recovery))
+    const evidence = el('details')
+    evidence.append(el('summary','Full evidence · '+row.id))
+    evidence.ontoggle = ()=>{
+      if (evidence.open && !evidence.querySelector('pre')) {
+        const data = el('pre')
+        data.textContent = JSON.stringify(row,null,2)
+        evidence.append(data)
+      }
+    }
+    article.append(evidence)
+    if (basket.eligible(row)) {
+      const label = el('label',null,'pick')
+      const check = el('input')
+      check.type = 'checkbox'
+      check.checked = basket.selected.has(row)
+      check.onchange = ()=>{
+        basket.toggle(row,check.checked)
+        showSelection()
+      }
+      label.append(check,el('span','Preview · '+actions.get(row.action)))
+      article.append(label)
+    }
+    return article
+  }
+
+  function groupCard(group) {
+    const first = group.rows[0]
+    const card = el('details',null,'group')
+    const heading = el('summary')
+    const title = el('span',null,'subject')
+    const types = [...new Set(group.rows.map(row=>row.kind))]
+    const context = [types.join(' / '),first.history,first.reason].filter((v,i,a)=>v && a.indexOf(v)===i)
+    title.append(el('strong',group.key),el('span',context.join(' · ')))
+    const impact = group.savings ? size(group.savings)+' possible' : group.duplicate ?
+      size(group.duplicate)+' overlap' : group.bytes ? size(group.bytes)+' allocated' : ''
+    const counts = el('span',null,'impact')
+    if (impact) counts.append(el('strong',impact))
+    if (group.rows.length>1) counts.append(el('span',n(group.rows.length)+' findings'))
+    heading.append(badge(first),title,counts)
+    card.append(heading)
+    let displayed = 0
+    const more = button('Show more findings',()=>{
+      for (const row of group.rows.slice(displayed,displayed+12)) {
+        card.insertBefore(finding(row),more)
+        displayed++
+      }
+      more.hidden = displayed===group.rows.length
+    })
+    card.append(more)
+    card.ontoggle = ()=>{ if (card.open && !displayed) more.click() }
+    return card
+  }
+
+  function refresh() {
+    for (const [key,tab] of tabs) tab.setAttribute('aria-pressed',String(key===status))
+    const result = groups(items,{status,query:get('query').value,view:get('view').value,
+      change:get('change').value,volume:get('volume').value})
+    const rows = result.flatMap(group=>group.rows)
+    const target = get('groups')
+    target.replaceChildren()
+    get('bulk').replaceChildren()
+    for (const [key,name] of actions) {
+      const eligible = rows.filter(row=>row.action===key && basket.eligible(row) && !row.deferred_until)
+      if (eligible.length<2) continue
+      get('bulk').append(button('Select '+n(eligible.length)+' for preview · '+name,()=>{
+        for (const row of eligible) basket.toggle(row,true)
+        showSelection()
+        refresh()
+      }))
+    }
+    let displayed = 0
+    const more = get('more')
+    more.onclick = ()=>{
+      for (const group of result.slice(displayed,displayed+24)) {
+        target.append(groupCard(group))
+        displayed++
+      }
+      get('results').textContent = rows.length ?
+        n(rows.length)+' findings · Showing '+n(displayed)+' of '+n(result.length)+' groups' :
+        'No matching findings. Try resetting the filters.'
+      more.hidden = displayed===result.length
+    }
+    more.click()
+  }
+  for (const id of ['view','volume','change']) get(id).onchange = refresh
+  get('query').oninput = refresh
+  get('reset').onclick = ()=>reset()
+  get('clear').onclick = ()=>{
+    basket.selected.clear()
+    showSelection()
+    refresh()
+  }
+  refresh()
+}

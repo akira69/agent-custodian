@@ -1,0 +1,31 @@
+<h1>Cleanup review</h1>
+<noscript>This offline dashboard needs JavaScript. You can also inspect the local JSON scan.</noscript>
+<p id="warning" hidden></p>
+<section id="overview" aria-label="Inventory"></section>
+<details id="coverage">
+  <summary>Scan coverage and protections</summary>
+  <div id="sources"></div>
+</details>
+<section id="shortcuts" aria-label="Review by category"></section>
+<section aria-label="Filter findings">
+  <div id="statuses" role="group" aria-label="Review status"></div>
+  <div class="filters">
+    <div><label for="query">Search</label><input id="query" type="search" placeholder="Branch, path, ID or reason"></div>
+    <div><label for="view">Show</label><select id="view"></select></div>
+    <div><label for="volume">Volume</label><select id="volume"><option value="">All volumes</option></select></div>
+    <div><label for="change">Activity</label><select id="change">
+      <option value="">All findings</option><option value="recent">New or changed</option>
+      <option value="new">New</option><option value="changed">Changed</option>
+      <option value="unchanged">Unchanged</option><option value="deferred">Deferred</option>
+    </select></div>
+    <button id="reset">Reset filters</button>
+  </div>
+</section>
+<section id="basket" aria-label="Preview commands" hidden>
+  <div class="line"><strong id="count" role="status"></strong><button id="clear">Clear selections</button></div>
+  <p>Selections include hidden results. In a trusted shell, set CLI to agent_cleanup.py and PROFILE to your private profile path. Review each command separately. Running it refreshes evidence and creates a preview.</p>
+  <div id="commands"></div>
+</section>
+<div class="line"><p id="results" role="status"></p><div id="bulk"></div></div>
+<section id="groups" aria-label="Matching groups"></section>
+<button id="more">Show more groups</button>

@@ -161,7 +161,7 @@ Recent chat files mapped by a local single-folder `workspace.json` protect the c
 
 ## Use
 
-For generated runs, see [NAS archiving](#archive-generated-agent-runs). The steps below cover ordinary cleanup.
+For a single read-only view of branch history, checkouts, output and duplicate files, start with the [combined review](#combined-review). For the separate generated-run workflow, see [NAS archiving](#archive-generated-agent-runs). The steps below cover ordinary cleanup.
 
 In your agent, type `/cleanup`, or ask something like *"my disk is full, clean up"* or *"delete merged worktrees"*. The agent:
 
@@ -199,6 +199,84 @@ To remove only the items you reviewed, replace `--recommended --dry-run` with th
 | `--agent-root DIR` | | Another folder where an agent keeps worktrees (also `AGENT_CLEANUP_WORKTREE_ROOTS`) |
 | `--agent NAME` | unrestricted | Repeat for codex, copilot, claude, cursor, conductor, vibe-kanban, gemini or opencode. Use `all` for all eight. |
 | `--json` | | Print the plan as JSON |
+
+### Combined review
+
+From a trusted checkout use Python 3.9+ and Git. The [skill installer](#choose-a-client) includes all providers and offline dashboard files. An installed skill works from outside this repository. Keep its entire `scripts` directory together.
+
+**1. Choose the scope.** Create a private local folder outside Git and the scan roots, for example `$HOME/.config/agent-custodian` (mode 0700). Save a user-owned `review.json` there (0600). Start small. Substitute absolute, canonical paths you own for the examples below. Omit unused fields.
+
+```json
+{
+  "version": 1,
+  "roots": ["/home/me/projects"],
+  "repositories": ["/home/me/projects/app"],
+  "bases": {"/home/me/projects/app": "main"},
+  "github_repositories": ["example/app"],
+  "generated_roots": ["/home/me/output/app"],
+  "managed_roots": ["/home/me/projects/managed"],
+  "task_roots": ["/home/me/tasks"],
+  "protected_paths": ["/home/me/projects/retained"],
+  "protected_branches": ["release/*", "backup/*"],
+  "min_bytes": 104857600
+}
+```
+
+Roots enable discovery. List each trusted checkout explicitly under `repositories` for actions. The base map selects integration targets. Managed and task roots protect work owned elsewhere. Optional `"multica": true` includes enrolled local task folders. The size threshold controls duplicate candidates. Leave NAS settings out for a local review. Keep settings, state and reports private. They identify paths, branches and recovery copies.
+
+**2. Scan and open the file.** Run from outside the folders under review. With the shared installation, use the following commands. For a checkout, set CLI to its absolute `skills/cleanup/scripts/agent_cleanup.py` path instead.
+
+```sh
+umask 077
+CLI="$HOME/.agents/skills/cleanup/scripts/agent_cleanup.py"
+PROFILE="$HOME/.config/agent-custodian/review.json"
+PAGE="$HOME/.config/agent-custodian/review-$(date -u +%Y%m%dT%H%M%SZ).html"
+python3 -B "$CLI" queue scan --profile "$PROFILE" --html "$PAGE"
+```
+
+The HTML target must be new. Open it locally in a browser with JavaScript enabled. It shares the VS Code dashboard template, works offline and never executes a command. Omit `--html` for terminal output or add `--json` for the full snapshot. The scanner writes private state under `$XDG_STATE_HOME/agent-cleanup/queue` (default `~/.local/state/agent-cleanup/queue`). Keep the current snapshot, last complete scan, receipts and rescue references local. Review source errors first. A partial scan blocks all previews. A complete scan can still contain individual unknowns.
+
+Local scans leave Git refs alone. Add `--github` only with permission to query allowlisted repositories using authenticated `gh`. GitHub-backed repositories need live checks even for local removal. Compare non-default GitHub tips by ancestry. A contained tip has zero commits ahead of the integration target. Unique commits can still have an independently verified squash or rebase merge. Expand a group for exact tips, PR evidence and blockers. Unknown rules keep affected actions unavailable. Remote deletion and remote restore require the additional `--remote` flag. Use the same profile, state and flags throughout a review.
+
+Check allocated bytes and possible savings per volume under scan coverage. Duplicate sets show overlapping measurements. Matching contents alone say nothing about whether a file is disposable. Same-volume quarantine and branch removal receive zero credit. Keep unmarked builds, active or app-managed work, and uncertain dependencies for manual investigation.
+
+**3. Review one action at a time.** Expand a finding and select it for preview or select eligible matches of one action. Bulk selection includes later pages of the current filter and excludes deferrals. Selections persist across filters until cleared or the page reloads. Verify IDs and flags against your local scan. The dashboard supplies preview text only. Run a chosen preview in a trusted shell with CLI and PROFILE set as above. For example, to inspect a suggested project instruction change, substitute its exact finding ID.
+
+```sh
+python3 -B "$CLI" queue preview --profile "$PROFILE" --action update-agents --id FINDING_ID
+```
+
+Inspect the exact items, diff, recovery path and estimated impact. For a personal task eligible for owner completion, `queue complete --profile "$PROFILE" --id FINDING_ID` records confirmed delivery against current evidence. To defer an unchanged finding use `queue defer --profile "$PROFILE" --id FINDING_ID --days 7`. Rescan after either. Neither grants permission to act.
+
+Only after explicit approval of the reviewed action, run `queue apply` with the same profile, flags, action and ordered IDs (repeat `--id`), plus `--approve DIGEST` from that local preview. Approval expires after 15 minutes. Each attempt rechecks evidence. Changed or missing evidence, interrupted attempts and partial failures require inspection and a fresh review. Never automatically retry. Live validation is read-only. Test mutations only on disposable fixtures.
+
+**4. Recover or hand off.** Rescan for independent `restore-local`, `restore-remote`, `restore-worktree`, `restore-output` and `restore-archive` offers. Preview and approve each separately. Branch removals retain a verified local `refs/agent-cleanup/rescue/` ref. Checkout quarantine leaves its branch in place. Preserve receipts and quarantine copies. For an instruction edit, verify the original length and remove only the appended block and its separator. Record unfinished work, owner, branch, base, worktree, output and rebuild steps. Keep `.active` while writing and `.keep` for retained work. Mark only delivered disposable runs `.archive-ready` once writers have stopped.
+
+#### Optional queue archive
+
+For explicitly authorized Linux NAS access, add an `archive` object to the profile. Use the exact mounted NFS or SMB export, an existing private 0700 subdirectory and a private local key file outside repositories and job folders.
+
+```json
+{
+  "mount": "/mnt/archive",
+  "export": "nas.example:/archive",
+  "destination": "/mnt/archive/private-runs",
+  "key_file": "/home/me/.config/agent-custodian/archive.key",
+  "independent_roots": ["/home/me/verified-rebuilds"]
+}
+```
+
+Use a strong random 32–4096 character printable ASCII passphrase, trusted `/usr/bin/gpg` and a working GnuPG agent. Protect the key separately. Allow about three times the logical package size for local staging. The queue retains the two newest eligible runs per effort and at least seven days. `archive` encrypts locally, copies and verifies by restoring. It keeps the original. `restore-archive` writes a fresh payload under the profile's private state. `retire` needs separate approval, fresh verification and a matching independent run or actual rebuild in the configured roots. Keep receipts, keys and independent recovery data. Investigate incomplete uploads or changed mount identity before continuing.
+
+#### Optional daily scan
+
+To opt in manually, add one entry like this to your own crontab after testing the same local profile and paths. Match your usual PATH and state directory. Omit GitHub flags and NAS configuration for a local-only job.
+
+```cron
+15 7 * * * umask 077 && /usr/bin/python3 -B "$HOME/.agents/skills/cleanup/scripts/agent_cleanup.py" queue scan --profile "$HOME/.config/agent-custodian/review.json" >"$HOME/.config/agent-custodian/daily.log" 2>&1
+```
+
+Check the private log and current JSON after the first run. A daily scan updates the comparison baseline. Run an interactive scan with a fresh HTML filename for a new dashboard. Remove just this entry to stop. Never schedule completion, previews or actions.
 
 ### Review in a terminal
 
@@ -620,7 +698,7 @@ Yes. Keep the entire `skills/cleanup/scripts` directory together. The CLI uses P
 
 ### Does it delete branches on GitHub?
 
-Only when you pass `--remote` to both `scan` and `apply`, and only branches whose local copy and remote tip are both merged. The push uses a lease, so it fails if anyone pushed to the branch after the scan.
+The combined queue requires `--github --remote` throughout and separate preview approval, including for remote-only branches. The standalone cleanup command deletes remote branches only when you pass `--remote` to both `scan` and `apply`, and only branches whose local copy and remote tip are both merged. The push uses a lease, so it fails if anyone pushed to the branch after the scan.
 
 ## Development
 

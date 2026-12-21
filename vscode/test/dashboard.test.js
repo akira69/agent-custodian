@@ -118,3 +118,12 @@ test('Trends distinguishes equal timestamps and compares against the largest sam
 test('keyboard focus uses the host border with a visible fallback',()=>{
   assert.ok(full.includes('button:focus-visible{outline:1px solid var(--vscode-focusBorder, currentColor)}'))
 })
+
+test('forged measurements cannot introduce markup or bypass the shared shell',()=>{
+  const value = '"><img src="bad">{{nonce}}'
+  const page = dashboard({root:{bytes:value,children:[]},types:[],
+    allLargest:[{name:'{{script}}',bytes:value}]},[value,0,0,0,0,0,0],[{at:0,bytes:value,skipped:0}])
+  assert.ok(!page.includes('<img'))
+  assert.ok(page.includes('{{script}}'))
+  assert.equal(page.match(/<script\b/g).length,1)
+})

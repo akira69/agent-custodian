@@ -10,7 +10,12 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[1] / "skills/cleanup"
 FILES = ("SKILL.md", "scripts/run_archive.py", "scripts/recovery.py",
          "scripts/diagnostics.py", "scripts/inventory.py", "scripts/multica_inventory.py", "scripts/reporting.py",
-         "scripts/review.py", "scripts/agent_cleanup.py")
+         "scripts/review.py", "scripts/agent_cleanup.py",
+         "scripts/queue_cli.py", "scripts/queue_core.py", "scripts/queue_git.py", "scripts/queue_git_actions.py",
+         "scripts/queue_github.py", "scripts/queue_disk.py", "scripts/queue_disk_actions.py",
+         "scripts/queue_disk_policy.py", "scripts/queue_archive.py", "scripts/queue_archive_io.py",
+         "scripts/queue_html.py", "scripts/dashboard.html", "scripts/queue.html", "scripts/queue.css",
+         "scripts/queue.js")
 HOMES = {
     "codex": Path(os.getenv("CODEX_HOME") or "~/.codex").expanduser().absolute(),
     "copilot": Path(os.getenv("COPILOT_HOME") or "~/.copilot").expanduser().absolute(),
