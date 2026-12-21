@@ -242,7 +242,7 @@ function dashboard(report) {
     if (row.deferred_until) header.append(el('span','Deferred until '+when(row.deferred_until)))
     article.append(header,el('code',row.path),el('p',row.reason,'reason'))
     const next = guidance(report,row)
-    if (next) article.append(el('pre',next))
+    if (next) for (const line of next.split('\n')) article.append(el('pre',line))
     if (row.history) article.append(el('p',row.history))
     if (row.pair) article.append(el('p',[row.project,row.pair,row.policy_available===false?'Rules unknown':'']
       .filter(Boolean).join(' · ')))
