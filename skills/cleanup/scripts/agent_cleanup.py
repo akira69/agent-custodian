@@ -2168,8 +2168,10 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     import multica_inventory
+    import queue_cli
 
     multica_inventory.register(sub)
+    queue_cli.register(sub)
 
     inv = sub.add_parser("inventory", help="advisory reports only", description=inventory.WARNING,
                          allow_abbrev=False)
@@ -2285,6 +2287,11 @@ def main(argv=None):
     if argv[:2] == ["inventory", "export"] and any(arg.partition("=")[0] == "--to" for arg in argv[2:]):
         export.error("--to is disabled. Export writes only to stdout.")
     opts = ap.parse_args(argv)
+    if opts.cmd == "queue":
+        try:
+            return queue_cli.command(opts, STATE_DIR)
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            ap.error(review.safe(str(error)))
     if opts.cmd == "multica":
         return multica_inventory.command(opts)
     if opts.cmd in ("diagnose", "report", "history", "verify"):

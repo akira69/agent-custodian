@@ -1,0 +1,233 @@
+"""Exercise the queue CLI against private state and disposable provider data."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from test_agent_cleanup import cleanup
+
+
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.profile = self.root / "personal.json"
+        self.config = {"version": 1, "roots": [str(self.root / "projects")]}
+        self.save()
+        self.state = self.root / "state"
+        self.output = self.root / "effect"
+        self.row = dict(kind="branch", name="topic", status="ready", reason="contained",
+                        action="remove-local", path=self.config["roots"][0], group="app",
+                        bytes=0, savings=0, volume="", tip="abc", recovery="rescue ref")
+        self.rows = [self.row]
+        self.git = SimpleNamespace(scan=self.scan_git, apply=self.apply_git)
+        empty = SimpleNamespace(scan=lambda profile: [])
+        modules = dict(queue_git=self.git, queue_disk=empty, queue_archive=empty)
+        for p in (patch.dict(sys.modules, modules), patch.object(cleanup, "STATE_DIR", self.state)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def save(self):
+        self.profile.write_text(json.dumps(self.config))
+        self.profile.chmod(0o600)
+
+    def scan_git(self, profile, github=False):
+        return [dict(r, github=github) for r in self.rows]
+
+    def apply_git(self, row, profile):
+        with self.output.open("a") as output:
+            print(row["name"], file=output)
+        return {"result": "ok"}
+
+    def command(self, operation, *args, fails=False):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cleanup.main(["queue", operation, "--profile", str(self.profile), "--json", *args])
+            except SystemExit as exc:
+                code = exc.code
+        if fails:
+            self.assertNotEqual(code, 0)
+            return err.getvalue()
+        self.assertEqual(code, 0, err.getvalue())
+        return json.loads(out.getvalue())
+
+    def selection(self, *flags):
+        item = self.command("scan", *flags)["items"][0]
+        return [*flags, "--action", self.row["action"], "--id", item["id"]]
+
+    def test_private_profile_outside_repositories(self):
+        if os.name == "posix":
+            self.profile.chmod(0o644)
+            self.command("scan", fails=True)
+            self.profile.chmod(0o600)
+            alias = self.root / "alias"
+            alias.symlink_to(self.profile)
+            with patch.object(self, "profile", alias):
+                self.command("scan", fails=True)
+        (self.root / ".git").mkdir()
+        self.assertFalse(self.command("scan")["partial"])
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.command("scan", fails=True)
+
+    def test_profile_rejects_ambiguous_or_authorizing_input(self):
+        for bad in ({"version": True}, {"version": 2}, {"roots": ["."]}, {"roots": "x"},
+                    {"github_repositories": ["--foo"]}, {"archive": {"command": "x"}},
+                    {"approve": True}, {"min_bytes": -1}, {"multica": 1}):
+            with self.subTest(bad=bad):
+                self.profile.write_text(json.dumps({**self.config, **bad}))
+                self.command("scan", fails=True)
+        self.profile.write_text('{"version":1,"roots":[],"roots":["/"]}')
+        self.command("scan", fails=True)
+        self.assertFalse(self.state.exists())
+
+    def test_default_local_private_snapshots_and_deltas(self):
+        first = self.command("scan")
+        self.assertFalse(first["items"][0]["github"])
+        self.assertEqual(first["items"][0]["change"], "new")
+        self.assertEqual(self.command("scan")["items"][0]["change"], "unchanged")
+        self.row.update(tip="def")
+        last = self.command("scan")
+        self.assertEqual(last["items"][0]["change"], "changed")
+        self.assertEqual(first["items"][0]["id"], last["items"][0]["id"])
+        saved = [p for p in self.state.rglob("*.json") if json.loads(p.read_bytes()) == first]
+        self.assertTrue(saved)
+        if os.name == "posix":
+            self.assertEqual(saved[0].stat().st_mode & 0o077, 0)
+
+    def test_partial_scan_keeps_last_good_and_disables_preview(self):
+        first = self.command("scan")
+        for bad in (lambda p: [{"name": "invalid"}], lambda p: 1/0,
+                    lambda p: [dict(self.row, incomplete=True, action="", status="unknown")]):
+            with patch.object(sys.modules["queue_disk"], "scan", bad):
+                report = self.command("scan")
+                self.assertTrue(report["partial"])
+                self.assertEqual(report["last_good"], first["scanned_at"])
+                self.assertTrue(report["sources"]["disk"]["error"])
+                self.command("preview", "--action", "remove-local", "--id", first["items"][0]["id"], fails=True)
+        self.assertEqual(self.command("scan")["items"][0]["change"], "unchanged")
+
+    def test_overlapping_scan_refused(self):
+        def nested(profile):
+            error = self.command("scan", fails=True)
+            self.assertIn("claim", error.lower())
+            return []
+        with patch.object(sys.modules["queue_disk"], "scan", nested):
+            self.assertFalse(self.command("scan")["partial"])
+
+    def test_defer_expires_on_time_and_changed_evidence(self):
+        item = self.selection()[-1]
+        self.command("defer", "--id", item, "--days", "1")
+        self.assertTrue(self.command("scan")["items"][0]["deferred_until"])
+        with patch("time.time", return_value=4102444800):
+            self.assertFalse(self.command("scan")["items"][0].get("deferred_until"))
+        self.row.update(status="keep", reason="active", action="")
+        self.assertFalse(self.command("scan")["items"][0].get("deferred_until"))
+
+    @unittest.skipUnless(os.name == "posix", "local UID required")
+    def test_completion_requires_owner_and_bound_inventory(self):
+        import queue_core
+
+        self.row.update(owner_uid=os.getuid() + 1, owner_eligible=True, checkout=str(self.root),
+                        status="investigate", action="", inventory="A")
+        item = self.selection()[-1]
+        self.command("complete", "--id", item, fails=True)
+        self.row.update(owner_uid=os.getuid())
+        self.command("scan")
+        self.command("complete", "--id", item)
+
+        def inspect_owner(profile, github=False):
+            return [dict(self.row, completed=queue_core.owner_complete(profile, self.row))]
+        with patch.object(self.git, "scan", inspect_owner):
+            self.assertTrue(self.command("scan")["items"][0]["completed"])
+            for change in (dict(inventory="B"), dict(tip="def"), dict(owner_eligible=False),
+                           dict(checkout=self.row["path"])):
+                with patch.dict(self.row, change):
+                    self.assertFalse(self.command("scan")["items"][0]["completed"])
+        self.assertFalse(self.output.exists())
+
+    def test_preview_requires_current_scan_and_same_evidence(self):
+        selection = self.selection()
+        self.row["tip"] = "new"
+        self.command("preview", *selection, fails=True)
+        self.row.update(tip="abc")
+        self.command("preview", *selection, "--id", selection[-1], fails=True)
+        preview = self.command("preview", *selection)
+        self.assertEqual(preview["items"][0]["recovery"], "rescue ref")
+        self.assertFalse(self.output.exists())
+        approval = ["--approve", preview["digest"]]
+        self.command("apply", *selection, "--approve", "0"*64, fails=True)
+        self.command("apply", "--id", selection[-1], "--action", "restore-local", *approval, fails=True)
+        with patch.dict(self.row, tip="another"):
+            self.command("apply", *selection, *approval, fails=True)
+        self.assertFalse(self.output.exists())
+        self.command("apply", *selection, *approval)
+        self.command("apply", *selection, *approval, fails=True)
+        self.assertEqual(self.output.read_text(), "topic\n")
+
+    def test_profile_and_time_bound_approval(self):
+        selection = self.selection()
+        approval = ["--approve", self.command("preview", *selection)["digest"]]
+        with patch("time.time", return_value=4102444800):
+            self.command("apply", *selection, *approval, fails=True)
+        self.config["protected_paths"] = [self.row["path"]]
+        self.save()
+        self.command("apply", *selection, *approval, fails=True)
+        self.assertFalse(self.command("scan")["items"][0]["action"])
+        self.assertFalse(self.output.exists())
+
+    def test_remote_restore_requires_distinct_scan_preview_and_apply_opt_ins(self):
+        self.row.update(action="restore-remote")
+        self.assertFalse(self.command("scan", "--github")["items"][0]["action"])
+        selection = self.selection("--github", "--remote")
+        self.command("preview", *selection[1:], fails=True)
+        approval = ["--approve", self.command("preview", *selection)["digest"]]
+        self.command("apply", *selection[2:], *approval, fails=True)
+        self.assertFalse(self.output.exists())
+        self.command("apply", *selection, *approval)
+        self.assertEqual(self.output.read_text(), "topic\n")
+
+    def test_html_output_never_overwrites_a_profile_or_reviewed_source(self):
+        original = self.profile.read_bytes()
+        path = self.root / "projects"
+        path.mkdir()
+        source = path / "README"
+        source.write_text("existing")
+        renderer = SimpleNamespace(render=lambda report: "<html>review</html>")
+        with patch.dict(sys.modules, queue_html=renderer):
+            for target in (self.profile, source):
+                self.command("scan", "--html", str(target), fails=True)
+            self.command("scan", "--html", str(self.root / "review.html"))
+        self.assertEqual(self.profile.read_bytes(), original)
+        self.assertEqual(source.read_text(), "existing")
+        self.assertEqual((self.root / "review.html").read_text(), "<html>review</html>")
+
+    def test_partial_batch_cannot_replay_previous_success(self):
+        self.rows.append(dict(self.row, name="second"))
+        ids = {row["name"]: row["id"] for row in self.command("scan")["items"]}
+        selection = ["--action", "remove-local", "--id", ids["topic"], "--id", ids["second"]]
+        approval = ["--approve", self.command("preview", *selection)["digest"]]
+
+        def change_second(row, profile):
+            self.rows[1].update(tip="changed")
+            return self.apply_git(row, profile)
+        with patch.object(self.git, "apply", change_second):
+            self.command("apply", *selection, *approval, fails=True)
+        self.rows[1].update(tip="abc")
+        self.command("apply", *selection, *approval, fails=True)
+        self.assertEqual(self.output.read_text(), "topic\n")
+
+    def test_changed_risk_permanently_cancels_a_deferral(self):
+        item = self.selection()[-1]
+        self.command("defer", "--id", item, "--days", "1")
+        with patch.dict(self.row, status="keep", action="", reason="active"):
+            self.assertFalse(self.command("scan")["items"][0].get("deferred_until"))
+        self.assertFalse(self.command("scan")["items"][0].get("deferred_until"))

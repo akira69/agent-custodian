@@ -1,0 +1,337 @@
+"""Private review snapshots and single-use, evidence-bound cleanup approvals."""
+import fnmatch
+import hashlib
+import importlib
+import json
+import os
+import re
+import stat
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+import inventory
+import recovery
+import reporting
+import run_archive
+
+ACTIONS = {
+    "git": {"remove-local", "remove-remote", "remove-worktree", "restore-local", "restore-remote"},
+    "disk": {"quarantine", "update-agents", "restore-worktree", "restore-output"},
+    "archive": {"archive", "restore-archive", "retire"},
+}
+REMOTE = {"remove-remote", "restore-remote"}
+PATH_LISTS = {"roots", "repositories", "generated_roots", "protected_paths", "managed_roots", "task_roots"}
+LISTS = PATH_LISTS | {"github_repositories", "protected_branches"}
+LIFETIME = 900
+
+
+def _json(value):
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def _digest(value):
+    return hashlib.sha256(_json(value).encode()).hexdigest()
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return result
+
+
+def _private(path, directory=False):
+    info = path.lstat()
+    run_archive.check_windows_path(path)
+    if (not (stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode)
+            or (not directory and info.st_nlink != 1)
+            or (os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
+        raise ValueError(f"Expected private, user-owned path: {path}")
+
+
+def _outside_repo(path):
+    if path.absolute() != path.resolve():
+        raise ValueError("Use a canonical path without links")
+    for folder in path.parents:
+        git = folder / ".git"
+        # Some sandboxes supply an empty .git directory on every writable root.
+        if (git.is_file() or git.is_symlink() or (git / "HEAD").exists()
+                or ((folder / "HEAD").is_file() and (folder / "objects").is_dir())):
+            raise ValueError("Keep private queue files outside repositories")
+        if os.name == "posix" and folder.exists():
+            st = folder.stat()
+            if st.st_uid not in {0, os.getuid()} or (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX):
+                raise ValueError("Untrusted parent of private queue file")
+
+
+def _read(path, default=None):
+    try:
+        _private(path)
+    except FileNotFoundError:
+        if default is None:
+            raise
+        return default
+    data = json.loads(path.read_bytes(), object_pairs_hook=_unique)
+    if not isinstance(data, dict):
+        raise TypeError("Expected a JSON object")
+    return data
+
+
+def _write(path, value):
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / "data"
+        with staged.open("x", encoding="ascii") as stream:
+            os.chmod(staged, 0o600)
+            stream.write(_json(value))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staged, path)
+        recovery._sync(path.parent)
+
+
+def _text(value):
+    return isinstance(value, str) and value and value.isprintable()
+
+
+def _path(value):
+    return _text(value) and Path(value).is_absolute() and ".." not in Path(value).parts
+
+
+def load_profile(path):
+    _outside_repo(path)
+    profile = _read(path)
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive"}
+            or type(profile.get("version")) is not int or profile["version"] != 1
+            or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
+            or not isinstance(profile.get("multica", False), bool)):
+        raise ValueError("Invalid queue profile, expected version 1 and known fields")
+    for key in LISTS:
+        values = profile.setdefault(key, [])
+        check = _path if key in PATH_LISTS else _text
+        if not isinstance(values, list) or not all(check(x) for x in values):
+            raise ValueError(f"Invalid profile list: {key}")
+    for name in profile["github_repositories"]:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", name) or name.split("/")[1] in {".", ".."}:
+            raise ValueError("Expected GitHub owner/repository")
+    bases = profile.setdefault("bases", {})
+    if not isinstance(bases, dict) or not all(_path(k) and _text(v) and not v.startswith("-") for k, v in bases.items()):
+        raise ValueError("Invalid repository base branch map")
+    if "archive" in profile:
+        config = profile["archive"]
+        if (not isinstance(config, dict) or config.keys() - {"mount", "export", "destination", "key_file", "independent_roots"}
+                or not all(_path(config.get(k)) for k in ("mount", "destination", "key_file"))
+                or not _text(config.get("export")) or not isinstance(config.get("independent_roots", []), list)
+                or not all(_path(x) for x in config.get("independent_roots", []))):
+            raise ValueError("Invalid archive configuration")
+    return profile
+
+
+def _owner(row):
+    checkout = row.get("checkout")
+    if (os.name != "posix" or row.get("owner_eligible") is not True
+            or type(row.get("owner_uid")) is not int or row["owner_uid"] != os.getuid()
+            or not _path(checkout) or Path(checkout).resolve() != Path(checkout)
+            or Path(checkout).stat().st_uid != os.getuid()
+            or not row.get("tip") or not row.get("inventory")):
+        raise ValueError("Completion requires a personal checkout and current owner evidence")
+    return _digest([checkout, row["owner_uid"], row["tip"], row["inventory"]])
+
+
+def owner_complete(profile, row):
+    """Providers must still check active work, pins, dependencies and managed ownership."""
+    try:
+        key = _owner(row)
+    except (ValueError, OSError):
+        return False
+    return key in _read(Path(profile["_state"]) / "completed.json", {})
+
+
+def _finding(source, raw, profile):
+    fields = ("kind", "name", "reason", "path", "group", "volume", "action")
+    if (not isinstance(raw, dict) or not all(isinstance(raw.get(k), str) for k in fields)
+            or raw.get("status") not in {"ready", "investigate", "keep", "unknown"}
+            or not all(type(raw.get(k)) is int and raw[k] >= 0 for k in ("bytes", "savings"))
+            or (raw["action"] and (raw["action"] not in ACTIONS[source] or raw["status"] != "ready"))
+            or raw.keys() & {"id", "fingerprint", "provider", "deferred_until", "change"}):
+        raise ValueError("Invalid provider finding")
+    row = dict(raw, provider=source)
+    identity = row.get("identity", [row["name"], row["path"]])
+    row["id"] = _digest([source, row["kind"], identity])[:20]
+    if row.get("owner_eligible") or row["action"]:
+        reason = ""
+        if row["action"] in REMOTE and not (profile["_github"] and profile["_remote"]):
+            reason = "Remote changes require --github and --remote"
+        if source == "git" and any(fnmatch.fnmatchcase(row["name"], p) for p in profile["protected_branches"]):
+            reason = "Protected branch"
+        if row["path"]:
+            path = Path(row["path"]).resolve()
+            holds = profile["protected_paths"] + profile["managed_roots"] + [profile["_state"]]
+            if any(path.is_relative_to(p) or p.is_relative_to(path) for p in map(Path.resolve, map(Path, holds))):
+                reason = "Protected or managed path"
+        if reason:
+            row.update(status="keep", reason=reason, action="", savings=0, owner_eligible=False)
+    row["fingerprint"] = _digest(row)
+    return row
+
+
+def _collect(profile):
+    items, sources = [], {}
+    for source in ACTIONS:
+        error = ""
+        try:
+            provider = importlib.import_module("queue_" + source)
+            result = provider.scan(profile, github=profile["_github"]) if source == "git" else provider.scan(profile)
+            if not isinstance(result, list):
+                raise TypeError("Expected a list of findings")
+            rows = [_finding(source, row, profile) for row in result]
+            if len({r["id"] for r in rows}) != len(rows):
+                raise ValueError("Duplicate finding identity")
+            if any(row.get("incomplete") for row in rows):
+                error = "Incomplete evidence"
+            items.extend(rows)
+        except Exception as exc:  # noqa: BLE001 - isolate provider failures and retain last good inventory.
+            error = f"{type(exc).__name__}: {exc}"
+        sources[source] = {"at": time.time(), "error": error}
+    return items, sources
+
+
+def _totals(rows):
+    volumes = {}
+    for row in rows:
+        if row["volume"]:
+            volume = volumes.setdefault(row["volume"], {"bytes": 0, "savings": 0})
+            for field in volume:
+                volume[field] += row[field]
+    return {"branches": sum("branch" in r["kind"] for r in rows),
+            "savings": sum(r["savings"] for r in rows), "volumes": volumes}
+
+
+def _scan(root, profile, scope):
+    last = _read(root / "last-good.json", {})
+    previous = {r["id"]: r["fingerprint"] for r in last.get("items", [])}
+    deferred = _read(root / "deferred.json", {})
+    items, sources = _collect(profile)
+    now = time.time()
+    partial = any(s["error"] for s in sources.values())
+    for row in items:
+        if partial:
+            row.update(action="", savings=0)
+            if row["status"] == "ready":
+                row.update(status="unknown", reason="Incomplete scan. Refresh failed sources before preview.")
+        old = previous.get(row["id"])
+        row["change"] = "new" if old is None else "unchanged" if old == row["fingerprint"] else "changed"
+        hold = deferred.get(row["id"], {})
+        if not partial and hold.get("fingerprint") == row["fingerprint"] and hold["until"] > now:
+            row["deferred_until"] = hold["until"]
+    items.sort(key=lambda r: (bool(r.get("deferred_until")), r["change"] == "unchanged", -r["savings"], r["id"]))
+    report = dict(version=1, **scope, scanned_at=now, last_good=last.get("scanned_at") if partial else now,
+                  partial=partial, sources=sources, items=items, totals=_totals(items),
+                  protected_paths=profile["protected_paths"], protected_branches=profile["protected_branches"])
+    reporting._publish(root / f"scan-{uuid.uuid4().hex}.json", _json(report))
+    _write(root / "current.json", report)
+    if not partial:
+        _write(root / "last-good.json", report)
+        if deferred:
+            _write(root / "deferred.json", {row["id"]: deferred[row["id"]] for row in items if "deferred_until" in row})
+    return report
+
+
+def _select(profile, expected, ids, action):
+    rows, sources = _collect(profile)
+    if any(s["error"] for s in sources.values()):
+        raise ValueError("Incomplete refresh, run a new scan")
+    fresh = {row["id"]: row for row in rows}
+    previous = {row["id"]: row["fingerprint"] for row in expected}
+    selected = []
+    for key in ids:
+        row = fresh.get(key)
+        if not row or previous.get(key) != row["fingerprint"]:
+            raise ValueError(f"Missing or changed evidence for {key}")
+        if action and (row["action"] != action or row["status"] != "ready"):
+            raise ValueError(f"Unavailable action for {key}")
+        selected.append(row)
+    return selected
+
+
+def _apply(root, profile, scope, opts):
+    if not re.fullmatch("[0-9a-f]{64}", opts.approve):
+        raise ValueError("Invalid approval digest")
+    plan = _read(root / f"preview-{opts.approve}.json")
+    if (_digest(plan) != opts.approve or plan["scope"] != scope or plan["action"] != opts.action
+            or opts.ids != [r["id"] for r in plan["items"]] or not 0 <= time.time() - plan["created"] <= LIFETIME):
+        raise ValueError("Approval mismatch or expired preview")
+    receipt = root / f"action-{opts.approve}.json"
+    if receipt.exists():
+        raise ValueError("Already attempted, scan and preview again")
+    results = {}
+    for key in opts.ids:
+        try:
+            row, = _select(profile, plan["items"], [key], opts.action)
+            if _digest(load_profile(Path(scope["profile"]))) != scope["profile_digest"]:
+                raise ValueError("Changed profile")
+            if not 0 <= time.time() - plan["created"] <= LIFETIME:
+                raise ValueError("Expired preview")
+            results[key] = {"status": "started", "at": time.time()}
+            _write(receipt, results)
+            provider = importlib.import_module("queue_" + row["provider"])
+            result = provider.apply(row, profile)
+            results[key] = {"status": "complete", "result": result}
+        except Exception as exc:
+            if not results:
+                raise
+            results[key] = {"status": "failed", "error": str(exc)}
+            _write(receipt, results)
+            break
+        _write(receipt, results)
+    return {"results": results, "failed": any(v["status"] == "failed" for v in results.values())}
+
+
+def _review(root, profile, scope, opts):
+    if len(set(opts.ids)) != len(opts.ids):
+        raise ValueError("Select each ID once")
+    if opts.operation == "apply":
+        return _apply(root, profile, scope, opts)
+    report = _read(root / "current.json")
+    if report["partial"] or any(report.get(k) != v for k, v in scope.items()):
+        raise ValueError("Run a complete scan with matching profile and flags")
+    items = _select(profile, report["items"], opts.ids, getattr(opts, "action", None))
+    if opts.operation == "preview":
+        plan = {"scope": scope, "created": time.time(), "nonce": uuid.uuid4().hex,
+                    "action": opts.action, "items": items, "totals": _totals(items)}
+        digest = _digest(plan)
+        reporting._publish(root / f"preview-{digest}.json", _json(plan))
+        return dict(plan, digest=digest)
+    if opts.operation == "complete":
+        target = root / "completed.json"
+        entries = _read(target, {})
+        for row in items:
+            entries[_owner(row)] = time.time()
+    else:
+        if not 1 <= opts.days <= 365:
+            raise ValueError("Defer for 1 to 365 days")
+        target = root / "deferred.json"
+        entries = _read(target, {})
+        for row in items:
+            entries[row["id"]] = {"fingerprint": row["fingerprint"], "until": time.time() + 86400 * opts.days}
+    _write(target, entries)
+    return {"recorded": opts.ids, "operation": opts.operation}
+
+
+def run(opts, state):
+    path = opts.profile.absolute()
+    profile = load_profile(path)
+    scope = {"profile": str(path), "profile_digest": _digest(profile), "github": opts.github, "remote": opts.remote}
+    queue = state / "queue"
+    root = queue / _digest(str(path))[:24]
+    _outside_repo(root / "current.json")
+    inventory.guard_multica(state, root)
+    recovery._directory(root, create=True)
+    _private(queue, directory=True)
+    _private(root, directory=True)
+    profile.update(_state=str(root), _github=opts.github, _remote=opts.remote)
+    with recovery.claim(queue, [queue]):
+        if opts.operation == "scan":
+            return _scan(root, profile, scope)
+        return _review(root, profile, scope, opts)
