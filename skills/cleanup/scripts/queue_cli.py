@@ -18,6 +18,14 @@ def register(sub):
     worker.add_argument("--path", required=True, help="canonical worker directory")
     worker.add_argument("--mount", required=True, help="exact local mount point")
     worker.add_argument("--role", required=True, help="worker directory role")
+    stage = operations.add_parser("package-stage", help="print the pre-packaging inventory", allow_abbrev=False)
+    stage.add_argument("--root", type=Path, required=True)
+    stage.add_argument("--platform", required=True)
+    stage.add_argument("--signer", required=True)
+    check = operations.add_parser("package-check", help="check a restore and offline runner proof", allow_abbrev=False)
+    check.add_argument("--staged", type=Path, required=True, help="private pre-packaging inventory")
+    check.add_argument("--restored", type=Path, required=True)
+    check.add_argument("--attestation", type=Path, help="private runner receipt")
     space = operations.add_parser("space", help="measure caches, older packages and duplicate files", allow_abbrev=False)
     space.add_argument("--root", type=Path, action="append", default=[],
                        help="inspect only these directories instead of standard locations (repeatable)")
@@ -86,6 +94,16 @@ def _summary(report, details=None):
 
 
 def command(opts, state):
+    if opts.operation in {"package-stage", "package-check"}:
+        import package_evidence
+        if opts.operation == "package-stage":
+            report = package_evidence.capture(opts.root.absolute(), platform=opts.platform, signer=opts.signer)
+        else:
+            staged = queue_core._read(opts.staged)
+            receipt = queue_core._read(opts.attestation) if opts.attestation else {}
+            report = package_evidence.verify(staged, opts.restored.absolute(), receipt)
+        print(json.dumps(report, indent=2))
+        return 0 if opts.operation == "package-stage" or report["runnable"] else 1
     if opts.operation == "worker-root":
         import worker_roots
 

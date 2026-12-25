@@ -46,6 +46,32 @@ Expanding a row reveals exact paths, evidence time, remaining copies and recover
 
 For every file, recheck device, identity, type, link count, symlink chain, marker, open handles, ownership, digest and recovery availability immediately before acting. Reject path traversal and aliases. Revalidate the entire batch before the first mutation. If it changed, expire approval and show the differences. Stop on a later race, preserve untouched members and record exactly which operations completed.
 
+### Package evidence and current limits
+
+On Linux, the build owner can run `queue package-stage --root STAGE --platform TARGET --signer PUBLISHER`
+**before packaging**. Save stdout privately outside the staged tree and retain this authoritative
+JSON separately from the archive. Set the target and signer from the release policy. The manifest
+digest covers both expectations and the complete inventory, including directories, modes, regular
+file hashes and direct relative link targets. External links, unresolved links, link chains,
+hard-linked files, special files and nested mounts are unsupported. The generated-run archive
+provider keeps its stricter policy and rejects all links.
+
+Declare runnable output in a generated run with a `custodian-package.json` file outside the
+application subtree. This can be a copy of the staged inventory. Its presence triggers a hold
+even if its contents are invalid. The queue also holds legacy runs containing `package.json`,
+`launcher.bin`, an `.app` entry or executable files. It cannot infer the contents of opaque
+archives. Include the declaration for packaged output, especially compressed deliverables.
+A supported archive can still be copied and restored with separate approvals.
+
+Run `queue package-check --staged PRIVATE_JSON --restored RESTORED_TREE` against a fresh
+restore. The JSON result distinguishes inventory, signature, signer, runner, launch, readiness
+and exit. A hold returns status 1. Only after inventory matches may a separately authorized
+isolated runner verify the signature and expected signer, launch, observe readiness and check
+for a clean exit. Supply its private offline receipt with `--attestation RECEIPT`. An installed
+authenticator must independently verify the result and bind it to the restored manifest.
+Self-reported success flags have no authority. **No production runner is enabled.** Scans never
+launch applications. Package retirement stays disabled even after a successful archive check.
+
 ## P1 · Approval, recovery and accounting
 
 - One preview and one approval per exact action and ordered membership. Never silently expand a filter or substitute another candidate. Archive, local retirement, worktree removal, branch operations and restore are distinct actions. Recompute eligibility after each.

@@ -12,6 +12,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+import package_evidence
 import queue_archive_io as transport
 import queue_core
 import queue_disk
@@ -228,6 +229,9 @@ def _review(profile, fd, key, access):
             ):
                 continue
             covered.add(source)
+            if package_evidence.is_package(files):
+                yield row(source, "package", "keep", package_evidence.RUNNER_HOLD)
+                continue
             independent = _independent(profile["archive"], source, files)
             if independent:
                 retirement = _offer(
@@ -252,10 +256,13 @@ def _review(profile, fd, key, access):
         try:
             files, _ = _source(source, item["inventory"], hashes=False)
             _capacity(state, files, fd)
+            reason = "Encrypt, publish and restore to verify. Retain the original."
+            if package_evidence.is_package(files):
+                reason += " " + package_evidence.RUNNER_HOLD
             yield _offer(
                 source,
                 "archive",
-                "Encrypt, publish and restore to verify. Retain the original.",
+                reason,
                 access,
                 files=files,
                 inventory=item["inventory"],
@@ -379,6 +386,8 @@ def _recover(profile, item, fd, key, work):
         _verify(fd, key, record, work, destination)
         _recheck(profile, item, receipt, record)
         return {"restored": str(destination), "receipt": str(receipt)}
+    if package_evidence.is_package(record["files"]):
+        raise ValueError(package_evidence.RUNNER_HOLD)
     _verify(fd, key, record, work, work / "comparison")
     if _independent(profile["archive"], Path(item["path"]), item["files"]) != item["independent"]:
         raise ValueError("Independent copy or rebuild changed")
