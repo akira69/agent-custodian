@@ -147,6 +147,23 @@ class Archive(unittest.TestCase):
         self.assertNotEqual(restored, another)
         self.assertTrue(restored.exists())
 
+    def test_signature_and_manifest_alone_cannot_replace_staged_payload(self):
+        # Inert generated files exercise inventory completeness without executing code.
+        (self.source / "launcher.bin").write_bytes(b"fixture executable")
+        (self.source / "package.json").write_text(
+            '{"signature":"fixture","required":["launcher.bin","content.zip"]}'
+        )
+        payload = self.source / "content.zip"
+        payload.write_bytes(b"staged data")
+        digest, _ = nas.queue_disk._inventory(self.source)
+        files, _ = nas._source(self.source, digest)
+        copy = shutil.copytree(
+            self.source, self.other / self.source.name, ignore=shutil.ignore_patterns("content.zip")
+        )
+        self.assertIsNone(nas._independent(self.config, self.source, files))
+        shutil.copy2(payload, copy / payload.name)
+        self.assertIsNotNone(nas._independent(self.config, self.source, files))
+
     def test_retire_needs_separate_current_independent_proof(self):
         copy = shutil.copytree(self.source, self.other / self.source.name)
         self.archive()

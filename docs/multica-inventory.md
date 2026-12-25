@@ -1,5 +1,7 @@
 # Offline Multica inventory
 
+See the [retirement review requirements](retirement-review.md) for the proposed live workflow, recovery checks and acceptance tests. This preview stays advisory.
+
 Use disposable local fixtures only. Run from the source tree with Python 3.9+.
 
 ```sh

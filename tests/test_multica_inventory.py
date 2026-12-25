@@ -88,6 +88,60 @@ class Inventory(unittest.TestCase):
                 (item,) = mi.inventory(data, [str(self.root)])["workspaces"]
             self.assertIn(field, item["reasons"])
 
+    def test_retry_on_second_runtime_overrides_completed_run(self):
+        data = self.snapshot(2)
+        data["pages"][0]["rows"][1].update(runtime="second", retry=True, status="queued")
+        with patch.object(mi, "inspect_tree", side_effect=AssertionError):
+            (item,) = mi.inventory(data, [str(self.root)], days=1)["workspaces"]
+        self.assertEqual(item["state"], "protected")
+        self.assertTrue({"retry", "in_flight"}.issubset(item["reasons"]))
+
+    @patch.dict(os.environ, GIT_CONFIG_COUNT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    def test_equal_heads_with_borrowed_objects_unique_ref_or_edit_stay_held(self):
+        source = self.root.parent / "origin"
+
+        def git(repo, *args):
+            return subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=f@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    *args,
+                ],
+                cwd=repo,
+            )
+
+        source.mkdir()
+        git(source, "init", "-q")
+        (source / "input").write_bytes(b"original")
+        git(source, "add", "input")
+        git(source, "commit", "-qm", "input")
+        head = git(source, "rev-parse", "HEAD")
+        for case in ("alternate", "ref", "edit"):
+            with self.subTest(case=case):
+                target = self.root / case
+                option = "--shared" if case == "alternate" else "--no-local"
+                git(self.root, "clone", "-q", option, str(source), str(target))
+                if case == "alternate":
+                    self.assertTrue((target / ".git/objects/info/alternates").is_file())
+                elif case == "ref":
+                    tree = git(target, "rev-parse", "HEAD^{tree}").strip().decode()
+                    tip = git(target, "commit-tree", tree, "-m", "only here").strip().decode()
+                    git(target, "update-ref", "refs/fixture/submitted", tip)
+                else:
+                    (target / "input").write_bytes(b"local edit")
+                self.assertEqual(git(target, "rev-parse", "HEAD"), head)
+                data = self.snapshot()
+                data["pages"][0]["rows"][0]["path"] = str(target)
+                report = mi.inventory(data, [str(self.root)], days=1)
+                (item,) = [v for v in report["workspaces"] if v["references"]]
+                self.assertEqual(item["state"], "local_work")
+                self.assertIn("backup_unverified", item["reasons"])
+
     def test_unknown_history(self):
         for change in (
             {"path": None},

@@ -218,7 +218,10 @@ class DiskQueue(unittest.TestCase):
             self.assertRaises(ValueError),
         ):
             disk.apply(row, self.profile)
+        before = output.stat()
         output.write_bytes(importlib.util.MAGIC_NUMBER + b"x" * 32)
+        os.utime(output, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(output.stat().st_size, before.st_size)
         with self.assertRaises(ValueError):
             disk.apply(row, self.profile)
         self.assertTrue(output.exists())
