@@ -108,7 +108,7 @@ def _path(value):
 def load_profile(path):
     _outside_repo(path)
     profile = _read(path)
-    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "worker_reviews"}
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "worker_reviews", "worker_release"}
             or type(profile.get("version")) is not int or profile["version"] != 1
             or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
             or not isinstance(profile.get("multica", False), bool)):
@@ -121,6 +121,9 @@ def load_profile(path):
     if "worker_reviews" in profile:
         import worker_review
         worker_review.validate(profile)
+    if "worker_release" in profile:
+        import worker_release
+        worker_release.validate(profile)
     for key in LISTS:
         values = profile.setdefault(key, [])
         check = _path if key in PATH_LISTS else _text
@@ -525,6 +528,12 @@ def run(opts, state):
     profile["_multica_live"] = getattr(opts, "multica_live", False)
     if profile["_multica_live"]:
         scope["multica_live"] = True
+    if getattr(opts, "release_request", None):
+        if (not profile["_multica_live"] or not profile.get("worker_reviews")
+                or "worker_release" in profile or opts.volume or opts.details):
+            raise ValueError("Use --release-request with a full, unsigned, nominated live scan")
+        profile["_release_request"] = opts.release_request.absolute()
+        inventory.guard_multica(state, profile["_release_request"])
     queue = state / "queue"
     root = queue / _digest(str(path))[:24]
     _outside_repo(root / "current.json")

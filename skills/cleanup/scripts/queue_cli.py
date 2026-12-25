@@ -70,6 +70,7 @@ def register(sub):
         if name in {"scan", "preview", "apply"}:
             cmd.add_argument("--multica-live", action="store_true", help="refresh read-only worker evidence")
         if name == "scan":
+            cmd.add_argument("--release-request", type=Path, help="write a new unsigned Multica worker handoff for all nominated checkouts")
             cmd.add_argument("--volume", help="filter the ranked storage review by filesystem ID")
             cmd.add_argument("--details", metavar="ID", help="expand one storage review in terminal output")
             cmd.add_argument("--html", type=Path, help="create a new private offline report")
@@ -104,6 +105,7 @@ def _summary(report, details=None):
               worker["unverified_paths"], "unverified paths")
         if "nominated" in worker:
             print(worker["matching"], "of", worker["nominated"], "local inventories match prior catalogs")
+            print("Worker owner release at scan", report["sources"]["worker"].get("release", {}).get("state", "absent"))
     for name, source in report["sources"].items():
         if source["error"]:
             print(name, review.safe(source["error"]), file=sys.stderr)
@@ -204,4 +206,9 @@ def command(opts, state):
         _summary(report, opts.details)
     else:
         print(json.dumps(report, indent=2, allow_nan=False))
+    if getattr(opts, "release_request", None):
+        release = report["sources"].get("worker", {}).get("release", {})
+        if release.get("state") != "requested":
+            print("No worker release request written. Check the full batch and output path.", file=sys.stderr)
+            return 1
     return 1 if report.get("failed") else 0

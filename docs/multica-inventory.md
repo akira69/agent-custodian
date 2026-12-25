@@ -144,3 +144,64 @@ A private profile can opt in to reading the contents of specific checkouts by ad
 The receipt must record `restored` as true, `run` as the full run ID, `issue` as the issue identifier, `source` as the exact path, `files` as the regular-file count, and `catalog` and `catalog_sha256` as the adjacent private manifest filename and digest. The filename is `manifest.json` or an opaque alphanumeric, dash or underscore prefix followed by `.manifest.json`. Catalog keys are every relative path, including `.` for the root. Each value is an array containing the full Unix mode including type, UID, GID, nanosecond modification time, byte count and SHA-256. Directory byte count and digest are null. The synthetic fixture in `tests/test_worker_review.py` illustrates the format.
 
 In this mode the report lists only nominated worker comparisons. The scanner checks full IDs, issue project, terminal state, conflicting writers across issues, mount identity, local activity, markers, exact files and metadata. It rechecks file identity stamps and scheduler evidence. A mismatch or expired snapshot keeps the result on hold. This is an advisory comparison against a local historical catalog. It does not authenticate the original upload, read the NAS, check external Git consumers, establish an independent retained copy or grant ownership release. It exposes no retirement action. Keep all profiles, receipts, catalogs and reports private. Never manufacture a restore receipt from current local contents.
+
+### Request and verify a worker owner release
+
+For a Multica runtime without a native checkout release, the worker owner can
+sign a short-lived handoff for an exact list. This is a statement by the owner.
+Custodian cannot lock the scheduler, stop retries or reserve the directories.
+A verified handoff records one piece of evidence. All managed rows stay on
+hold, including rows with missing scheduler fields or incomplete recovery.
+
+1. Enroll the actual runtime owner's Ed25519 public key through a trusted
+   channel. Keep it separate from the checkouts and reports. The owner keeps
+   the private key. Use one project and one runtime per private profile.
+2. Start with the nominated profile above, without a `worker_release` entry.
+   Use a new filename in a private directory outside repositories and worker
+   roots. Run the following command on the worker.
+
+   ```sh
+   umask 077
+   python3 -B skills/cleanup/scripts/agent_cleanup.py queue scan --multica-live --profile "$PROFILE" \
+     --release-request "$REQUEST" --json
+   ```
+
+   Check `sources.worker.release.state` for `requested`. The request is
+   unsigned. The whole list must match its restore catalogs. A shallow store,
+   active writer, retry, ownership conflict or changed roster blocks the batch.
+   Missing fields on older clients are listed for the owner to check.
+3. The owner must independently inspect each path, run, issue, project,
+   runtime, outstanding handoff and missing field. Only sign if all use has
+   ended and the runtime will leave the paths idle for the entire window.
+   On the owner's trusted machine, sign the original request bytes.
+
+   ```sh
+   umask 077
+   ssh-keygen -Y sign -n custodian-multica-release-v1 -f "$OWNER_SIGNING_KEY" "$REQUEST"
+   ```
+
+4. Put the detached signature beside the request as `$REQUEST.sig`. Both
+   files must be private, owned by the scanning account, with no links.
+   Add this object to a private copy of the original profile, substituting the
+   absolute path and previously pinned public key without its trailing comment.
+
+   ```json
+   "worker_release": {
+     "request": "/private/review/request.json",
+     "public_key": "ssh-ed25519 REPLACE_WITH_PINNED_OWNER_KEY"
+   }
+   ```
+
+5. Run `python3 -B skills/cleanup/scripts/agent_cleanup.py queue scan --multica-live --profile "$SIGNED_PROFILE" --json`
+   on the original worker. Custodian rebuilds the ordered list, root pins,
+   checkout identities, receipt digests and live roster revision before using
+   OpenSSH to verify the signature. The scan must finish verification within
+   15 minutes of request creation. Any change requires a fresh request.
+   Withdraw trust by disabling the profile entry. Offline reports only show
+   the state at scan time. Never use a report to authorize an action.
+
+A `verified` release covers worker ownership for local retirement review only.
+No archive, restore, local deletion, worktree operation or remote change is
+approved. Keep independent recovery evidence, check external dependencies,
+and obtain separate approval before any removal. If the runtime cannot stay
+idle or the owner cannot be independently identified, keep the checkouts.

@@ -9,6 +9,7 @@ import checkout_evidence
 import multica_live
 import queue_git
 import run_archive
+import worker_release
 import worker_review
 import worker_roots
 
@@ -16,7 +17,7 @@ RELEASE_HOLD = "Multica has no independent current owner release bound to this r
 
 
 def require_release(action, row, job, worker, release_provider, now):
-    """Validate a fresh, independent service response. No production provider exists yet."""
+    """Require complete service evidence for actions. A signed review alone cannot pass this gate."""
     if (action not in {"archive-checkout", "restore-checkout", "retire-checkout"}
             or not callable(release_provider) or worker.get("errors") != [] or not worker.get("revision")
             or job.get("reasons") != [] or job.get("incomplete") or row.get("incomplete")
@@ -65,6 +66,13 @@ def scan(profile: dict) -> list:
                 for job in jobs:
                     job["reasons"] = sorted(set(job["reasons"]) | {reason})
                 rows = list(worker_review.nominated(profile, jobs, evidence, activity, time.time))
+        release = evidence["release"] = worker_release.assess(profile, rows, evidence, time.time)
+        for row in rows:
+            row["comparison"]["release"] = release["state"]
+            if release["state"] == "verified":
+                decision = "Worker owner release verified at scan. Independent recovery and removal approval still required"
+                row["reasons"][1] = decision
+                row["reason"] = f'{row["name"]} · {row["comparison"]["state"]}. {decision}'
         evidence["summary"].update(nominated=len(rows), matching=sum(r["comparison"]["matches"] for r in rows),
                                    shallow=sum(r["comparison"]["shallow"] for r in rows))
         return rows

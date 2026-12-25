@@ -279,7 +279,11 @@ def nominated(profile, jobs, evidence, activity, clock):
                 try:
                     catalog = _catalog(spec, job, profile)
                     state = "Local inventory changed, busy or protected"
-                    inventory = compare(path, root, catalog, activity)
+                    binding = multica_live._bind(str(path), [root])
+                    checked = compare(path, root, catalog, activity)
+                    if binding != multica_live._bind(str(path), [root]):
+                        raise ValueError
+                    inventory = checked
                     state = "Local files match prior restore catalog"
                 except (
                     OSError,
@@ -315,6 +319,7 @@ def nominated(profile, jobs, evidence, activity, clock):
             "reasons": [state, decision, *sorted(reasons & WRITERS)],
             "comparison": {
                 "matches": bool(inventory),
+                "binding": binding if inventory else None,
                 "shallow": shallow,
                 "files": len(inventory),
                 "issue": label,

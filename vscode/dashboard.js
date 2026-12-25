@@ -88,6 +88,10 @@ function queueDashboard(text) {
     record(w.field_gaps) && Object.values(w.field_gaps).every(n=>bytes(n) && n<=w.runs) &&
     (w.nominated===undefined || ([w.nominated,w.matching,w.shallow].every(bytes) &&
       w.shallow<=w.matching && w.matching<=w.nominated))
+  const validRelease = r => record(r) && (
+    ['absent','invalid','blocked'].includes(r.state) ||
+    (['requested','verified'].includes(r.state) && bytes(r.issued) && bytes(r.expires) &&
+      r.expires===r.issued+900 && typeof r.batch==='string' && /^[0-9a-f]{64}$/.test(r.batch)))
   const validCapacity = c => record(c) && typeof c.assumption==='string' && typeof c.redundant_clone==='boolean' &&
     record(c.volumes) && Object.keys(c.volumes).length>0 &&
     (c.limiting_volume===null || (typeof c.limiting_volume==='string' && Object.hasOwn(c.volumes,c.limiting_volume))) &&
@@ -118,6 +122,7 @@ function queueDashboard(text) {
   if (data?.version!==1 || typeof data.partial!=='boolean' || !Number.isFinite(data.scanned_at) ||
       typeof data.github!=='boolean' || typeof data.remote!=='boolean' ||
       !Array.isArray(data.items) || !data.items.every(validRow) ||
+      (data.sources?.worker?.release!==undefined && !validRelease(data.sources.worker.release)) ||
       (data.sources?.worker?.summary!==undefined && !validWorkers(data.sources.worker.summary)) ||
       (data.capacity!==undefined && (data.items.length || !validCapacity(data.capacity))) ||
       (data.receipts!==undefined && (!Array.isArray(data.receipts) || !data.receipts.every(validReceipt))) ||

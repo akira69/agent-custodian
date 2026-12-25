@@ -246,6 +246,11 @@ test('Multica summary keeps unknown evidence visible and rejects impossible matc
     sources:{worker:{error:'Incomplete evidence',summary}}}
   const view=()=>queueDashboard(JSON.stringify(data))
   assert.match(view(),/missing_runtime_host/)
+  data.sources.worker.release={state:'verified',issued:1,expires:901,batch:'a'.repeat(64)}
+  assert.match(view(),/Worker owner signature verified at scan/)
+  data.sources.worker.release.expires=902
+  assert.throws(view,/Invalid queue snapshot/)
+  delete data.sources.worker.release
   summary.matching=4
   assert.throws(view,/Invalid queue snapshot/)
   summary.matching=2

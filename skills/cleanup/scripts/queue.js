@@ -284,6 +284,18 @@ function dashboard(report) {
       el('p',worker.runs+' runs · '+worker.issues+' issues · '+worker.unverified_paths+' unverified paths'))
     if (Number.isSafeInteger(worker.nominated)) summary.append(el('p',
       worker.matching+' of '+worker.nominated+' nominated checkouts match the earlier restore catalogs · '+worker.shallow+' shallow. All remain held.'))
+    const release=report.sources.worker.release
+    if (release) {
+      const labels={
+        requested:'Unsigned request created. Awaiting the worker owner.',
+        absent:'No signed worker release supplied.',
+        verified:'Worker owner signature verified at scan. Separate recovery checks and deletion approval required.',
+        blocked:'Release blocked. Check the entire batch for changes, writers and incomplete evidence.',
+        invalid:'Release unavailable. Check the private paths, signature, expiration and current batch.'
+      }
+      summary.append(el('p',labels[release.state] || 'Unknown release state. Keep all checkouts.'))
+      if (Number.isSafeInteger(release.expires)) summary.append(el('p','Release window ends '+new Date(release.expires*1000).toUTCString()))
+    }
     const gaps=el('details')
     gaps.append(el('summary','Evidence gaps by run'))
     for (const [gap,count] of Object.entries(worker.field_gaps || {})) gaps.append(el('p',gap+' · '+count))

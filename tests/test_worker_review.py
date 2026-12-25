@@ -19,6 +19,8 @@ class Review(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         case.setUp()
         self.client = case.client
+        for root in case.roots:
+            root["lineage"] = [root["identity"][2]]
         self.profile = dict(
             _worker_roots=case.roots, _multica_live=True, _scan_cache={}
         )
@@ -248,3 +250,89 @@ class Review(unittest.TestCase):
             )
         self.assertEqual(len(calls), 1)
         self.assertIn("stale_evidence", rows[1]["comparison"]["gaps"])
+
+    def test_exact_signed_release_is_separate_from_retirement(self):
+        import shutil
+        import subprocess
+        import worker_release
+
+        if not shutil.which("ssh-keygen"):
+            self.skipTest("requires OpenSSH")
+        key = self.catalog.with_name("signing")
+        target = self.catalog.with_name("request.json")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        public = " ".join(key.with_suffix(".pub").read_text().split()[:2])
+        self.profile["_release_request"] = target
+
+        def check(status):
+            row, = self.scan()
+            self.assertEqual(self.profile["_scan_cache"]["worker"]["release"]["state"], status)
+            self.assertEqual((row["status"], row["action"], row["savings"]), ("keep", "", 0))
+            self.assertTrue(row["incomplete"])
+            return row
+
+        check("requested")
+        request = json.loads(target.read_bytes())
+        self.assertEqual(request["members"][0]["run_id"], live.RUN)
+        self.assertEqual(request["action"], "retire-checkout")
+        check("invalid")  # Existing requests are never overwritten.
+        del self.profile["_release_request"]
+        self.profile["worker_release"] = dict(request=str(target), public_key=public)
+        worker_release.validate(self.profile)
+        check("invalid")
+        subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-n", worker_release.NAMESPACE, "-f", key, target], check=True)
+        signature = Path(str(target) + ".sig")
+        signature.chmod(0o600)
+        row = check("verified")
+        self.assertIn("Independent recovery", row["reason"])
+        with patch.dict(self.profile["worker_release"], public_key="ssh-ed25519 " + "A" * 68):
+            check("invalid")
+        with patch.dict(self.client.task, updated_at="2026-01-02"):
+            check("invalid")
+        with patch.dict(self.client.task, retry=True):
+            check("blocked")
+        with patch("queue_worker.time.time", return_value=request["expires"]):
+            check("invalid")
+        with patch("queue_worker.time.time", return_value=request["issued"]-1):
+            check("invalid")
+        signature.chmod(0o644)
+        check("invalid")
+        signature.chmod(0o600)
+        target.write_bytes(target.read_bytes() + b" ")
+        check("invalid")
+
+    def test_release_request_fails_closed_on_writer_and_unsafe_output(self):
+        import worker_release
+
+        output = self.source / "unsafe.json"
+        self.profile["worker_roots"] = [{"path":str(self.source.parent)}]
+        self.profile["worker_release"] = dict(request=str(output), public_key="not a key")
+        with self.assertRaises(ValueError):
+            worker_release.validate(self.profile)
+        del self.profile["worker_release"]
+        self.profile["_release_request"] = output
+        self.scan()
+        self.assertFalse(output.exists())
+        self.assertEqual(self.profile["_scan_cache"]["worker"]["release"]["state"], "invalid")
+        self.profile["_release_request"] = self.catalog.with_name("blocked.json")
+        self.client.pages[None][0].append(dict(self.client.task, id=live.OTHER, status="queued"))
+        self.scan()
+        self.assertFalse(self.profile["_release_request"].exists())
+        self.assertEqual(self.profile["_scan_cache"]["worker"]["release"]["state"], "blocked")
+
+    def test_lost_binding_after_comparison_blocks_entire_request(self):
+        import worker_review
+
+        self.profile["_release_request"] = self.catalog.with_name("lost.json")
+        original = worker_review.compare
+
+        def lose_binding(*args):
+            checked = original(*args)
+            self.source.rename(self.source.with_name("moved"))
+            return checked
+
+        with patch.object(worker_review, "compare", lose_binding):
+            row, = self.scan()
+        self.assertFalse(row["comparison"]["matches"])
+        self.assertEqual(row["comparison"]["release"], "blocked")
+        self.assertFalse(self.profile["_release_request"].exists())
