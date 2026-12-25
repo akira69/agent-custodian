@@ -12,6 +12,11 @@ import run_archive
 # Only code-installed authenticators for authorized, isolated runners may
 # resolve a receipt to verified claims. No real platform has passed integration.
 TRUSTED_RUNNERS = {}
+# Windows builds can arrive on Linux without any POSIX execute bits.
+WINDOWS_RUNNABLES = (
+    ".exe", ".com", ".bat", ".cmd", ".scr", ".ps1", ".vbs", ".wsf", ".hta", ".pif", ".cpl", ".dll",
+    ".msi", ".msp", ".msix", ".msixbundle", ".appx", ".appxbundle",
+)
 RUNNER_HOLD = "Keep the package. Obtain signature and smoke evidence from an authorized platform runner."
 
 
@@ -19,7 +24,7 @@ def is_package(files):
     """Recognize explicit declarations and common runnable output in old receipts too."""
     return any(
         Path(name).name.casefold() in {"custodian-package.json", "package.json", "launcher.bin"}
-        or name.casefold().endswith(".app")
+        or name.casefold().endswith((".app", *WINDOWS_RUNNABLES))
         or (stat.S_ISREG(entry["mode"]) and entry["mode"] & 0o111)
         for name, entry in files.items()
     )

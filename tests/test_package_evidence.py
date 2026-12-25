@@ -145,7 +145,15 @@ class Package(unittest.TestCase):
         self.assertIn("runner", rows[0]["reason"])
 
     def test_package_hold_rechecked_before_removal(self):
-        record = {"files": {"nested/program.bin": {"mode": 0o100755}}}
+        self.assert_retirement_blocked("nested/program.bin", 0o100755)
+
+    def test_apply_rejects_windows_runnables_without_posix_execute_bits(self):
+        for extension in ("exe", "EXE", "CoM", "Bat", "cmd", "SCR", "MSI", "Ps1", "msix", "APPX"):
+            with self.subTest(extension=extension):
+                self.assert_retirement_blocked(f"nested/Product.{extension}", 0o100644)
+
+    def assert_retirement_blocked(self, name, mode):
+        record = {"files": {name: {"mode": mode}}}
         item = {"access": {}, "receipt": "receipt", "action": "retire",
                 "receipt_digest": nas.queue_core._digest(record)}
         with (patch.object(nas, "_load", return_value=record),
@@ -154,11 +162,18 @@ class Package(unittest.TestCase):
             nas._recover({}, item, 0, b"", self.root)
 
     def test_scan_holds_even_a_verified_legacy_package(self):
+        self.assert_scan_holds("package.json")
+
+    def test_scan_holds_windows_runnable_without_posix_execute_bits(self):
+        self.assert_scan_holds("Product.exe")
+        self.assert_scan_holds("nested/Product.eXe")
+
+    def assert_scan_holds(self, name):
         config = {"_state": str(self.root), "archive": {}}
         item = dict(path=str(self.source), archive_eligible=True, retained=False,
                     inventory="identity", volume="test", bytes=5, uncertainty="")
         record = dict(source=str(self.source), package="archive", stamp=[], status="verified",
-                      inventory="identity", files={"package.json": {"mode": 0o100644, "size": 5}})
+                      inventory="identity", files={name: {"mode": 0o100644, "size": 5}})
         with (patch.object(nas, "_records", return_value=[self.root / "test.json"]),
               patch.object(nas, "_load", return_value=record),
               patch.object(nas.queue_disk, "generated", return_value=[item]),

@@ -59,8 +59,9 @@ provider keeps its stricter policy and rejects all links.
 Declare runnable output in a generated run with a `custodian-package.json` file outside the
 application subtree. This can be a copy of the staged inventory. Its presence triggers a hold
 even if its contents are invalid. The queue also holds legacy runs containing `package.json`,
-`launcher.bin`, an `.app` entry or executable files. It cannot infer the contents of opaque
-archives. Include the declaration for packaged output, especially compressed deliverables.
+`launcher.bin`, an `.app` entry or executable files. It recognizes common Windows programs,
+scripts and installers by extension regardless of case or Linux execute permissions.
+It cannot infer the contents of opaque archives. Include the declaration for packaged output, especially compressed deliverables.
 A supported archive can still be copied and restored with separate approvals.
 
 Run `queue package-check --staged PRIVATE_JSON --restored RESTORED_TREE` against a fresh
