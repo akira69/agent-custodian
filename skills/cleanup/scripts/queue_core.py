@@ -316,7 +316,7 @@ def _scan(root, profile, scope):
     # same per-identity rollup to nested worker checkouts in every view.
     allocations = {row["id"]: row["allocated"] for row in reviews}
     for item in items:
-        if item["kind"] == "worker-checkout":
+        if item["kind"] in {"worker-checkout", "worker-review"}:
             item["logical_bytes"], item["bytes"] = item["bytes"], allocations[item["id"]]
     report = dict(version=1, **scope, scanned_at=now, last_good=last.get("scanned_at") if partial else now,
                   partial=partial, sources=sources, items=items, totals=_totals(items),

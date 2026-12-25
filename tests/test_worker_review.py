@@ -145,8 +145,81 @@ class Review(unittest.TestCase):
 
     def test_activity_probe_never_sees_custodians_own_checkout_handle(self):
         def handles(path):
-            return [fd for fd in Path("/proc/self/fd").iterdir() if fd.resolve() == path]
+            return [
+                fd for fd in Path("/proc/self/fd").iterdir() if fd.resolve() == path
+            ]
 
-        with patch.object(queue_worker.run_archive, "run_tool", self.client), patch.object(queue_worker, "activity", handles):
-            row, = queue_worker.scan(self.profile)
+        with (
+            patch.object(queue_worker.run_archive, "run_tool", self.client),
+            patch.object(queue_worker, "activity", handles),
+        ):
+            (row,) = queue_worker.scan(self.profile)
         self.assertTrue(row["comparison"]["matches"])
+
+    def test_other_issue_sharing_path_blocks_comparison(self):
+        with patch(
+            "worker_review.compare", side_effect=AssertionError("active checkout")
+        ):
+            for path in (self.source.parent, self.source, self.file):
+                task = dict(
+                    self.client.task,
+                    id=live.OTHER,
+                    issue_id=live.OTHER,
+                    status="queued",
+                    work_dir=str(path),
+                )
+                self.client.pages[None] = ([self.client.task, task], "")
+                self.assertIn("queued_writer", self.scan()[0]["reasons"])
+
+    def test_late_change_after_read(self):
+        calls = []
+
+        def probe(path):
+            calls.append(path)
+            if len(calls) == 2:
+                stamp = self.file.stat()
+                self.file.write_bytes(b"old")
+                os.utime(self.file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            return []
+
+        with (
+            patch.object(queue_worker.run_archive, "run_tool", self.client),
+            patch.object(queue_worker, "activity", probe),
+        ):
+            (row,) = queue_worker.scan(self.profile)
+        self.assertFalse(row["comparison"]["matches"])
+
+    def test_legacy_chart_uses_allocated(self):
+        import queue_core
+
+        items = [
+            dict(self.scan()[0], id="entry", provider="worker", fingerprint="proof")
+        ]
+        profile = dict(self.profile, protected_paths=[], protected_branches=[])
+
+        def collect(current):
+            current["_review_cache"].update(self.profile["_scan_cache"])
+            return items, {"worker": dict(at=1, error="incomplete")}
+
+        with patch.object(queue_core, "_collect", collect):
+            report = queue_core._scan(self.receipt.parent, profile, {})
+        self.assertEqual(report["items"][0]["logical_bytes"], 3)
+        self.assertEqual(report["items"][0]["bytes"], self.file.stat().st_blocks * 512)
+
+    def test_new_writer_after_long_comparison_invalidates_review(self):
+        import worker_review
+
+        original = worker_review.compare
+
+        def change(*args):
+            result = original(*args)
+            self.client.pages[None][0].append(
+                dict(self.client.task, id=live.OTHER, status="queued")
+            )
+            return result
+
+        with patch.object(worker_review, "compare", change):
+            (row,) = self.scan()
+        self.assertFalse(row["comparison"]["matches"])
+        self.assertIn("changed_roster", row["comparison"]["gaps"])
+        self.assertEqual(row["bytes"], 0)

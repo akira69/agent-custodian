@@ -84,6 +84,10 @@ function queueDashboard(text) {
     strings(row.restore_steps) && strings(row.states) && row.states.every(v=>['complete','untouched','uncertain'].includes(v)) &&
     (row.confirmed_reclaimed===null || bytes(row.confirmed_reclaimed))
   const record = value => value && typeof value==='object' && !Array.isArray(value)
+  const validWorkers = w => record(w) && [w.runs,w.issues,w.unverified_paths].every(bytes) &&
+    record(w.field_gaps) && Object.values(w.field_gaps).every(n=>bytes(n) && n<=w.runs) &&
+    (w.nominated===undefined || ([w.nominated,w.matching,w.shallow].every(bytes) &&
+      w.shallow<=w.matching && w.matching<=w.nominated))
   const validCapacity = c => record(c) && typeof c.assumption==='string' && typeof c.redundant_clone==='boolean' &&
     record(c.volumes) && Object.keys(c.volumes).length>0 &&
     (c.limiting_volume===null || (typeof c.limiting_volume==='string' && Object.hasOwn(c.volumes,c.limiting_volume))) &&
@@ -100,7 +104,7 @@ function queueDashboard(text) {
        Number.isFinite(new Date(row.archive.verified_at*1000).getTime()))) &&
     validTip(row.remote_default) && record(row.checkpoints) && Object.values(row.checkpoints).every(validTip) &&
     bytes(row.checkpoint_count)
-  const validReview = row => row && /^[a-f0-9]{20}$/.test(row.id) &&
+  const validReview = row => row && (row.label===undefined || typeof row.label==='string') && /^[a-f0-9]{20}$/.test(row.id) &&
     strings([row.id,row.kind,row.path,row.volume,row.filesystem_id,row.owner,row.run_id,row.retained,row.recovery,row.next_check]) &&
     [row.holds,row.members,row.missing,row.exclusions,row.receipts,row.filesystems].every(strings) &&
     (row.kind!=='worker-checkout' || (['local','archive','remote_default','checkpoints','checkpoint_count']
@@ -114,6 +118,7 @@ function queueDashboard(text) {
   if (data?.version!==1 || typeof data.partial!=='boolean' || !Number.isFinite(data.scanned_at) ||
       typeof data.github!=='boolean' || typeof data.remote!=='boolean' ||
       !Array.isArray(data.items) || !data.items.every(validRow) ||
+      (data.sources?.worker?.summary!==undefined && !validWorkers(data.sources.worker.summary)) ||
       (data.capacity!==undefined && (data.items.length || !validCapacity(data.capacity))) ||
       (data.receipts!==undefined && (!Array.isArray(data.receipts) || !data.receipts.every(validReceipt))) ||
       (data.review!==undefined && (!Array.isArray(data.review) || !data.review.every(validReview))) ||

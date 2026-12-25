@@ -237,3 +237,18 @@ test('an obsolete volume still shows stale reservations when only the current vo
     sources:{},capacity}
   assert.match(require('../dashboard').queueDashboard(JSON.stringify(data)),/"obsolete"/)
 })
+
+test('Multica summary keeps unknown evidence visible and rejects impossible match counts',()=>{
+  const {queueDashboard}=require('../dashboard')
+  const summary={runs:900,issues:90,unverified_paths:20,nominated:3,matching:2,shallow:1,
+    field_gaps:{missing_runtime_host:900}}
+  const data={...report,version:1,items:[],partial:true,scanned_at:1,protected_paths:[],protected_branches:[],
+    sources:{worker:{error:'Incomplete evidence',summary}}}
+  const view=()=>queueDashboard(JSON.stringify(data))
+  assert.match(view(),/missing_runtime_host/)
+  summary.matching=4
+  assert.throws(view,/Invalid queue snapshot/)
+  summary.matching=2
+  summary.field_gaps={missing_runtime_host:'unknown'}
+  assert.throws(view,/Invalid queue snapshot/)
+})

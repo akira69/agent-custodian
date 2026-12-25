@@ -125,7 +125,7 @@ def _stamp(st):
 
 def compare(path, root, catalog, activity):
     """Walk from the enrolled descriptor. Hash only files already in the catalog."""
-    inventory, seen = [], set()
+    inventory, stamps = [], {}
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
     def visit(fd, relative):
@@ -139,13 +139,17 @@ def compare(path, root, catalog, activity):
         expected = catalog[relative]
         if meta != expected[:4] or os.listxattr(fd):
             raise ValueError
-        seen.add(relative)
+        stamps[relative] = _stamp(st)
         if stat.S_ISDIR(st.st_mode):
             if expected[4:] != [None, None]:
                 raise ValueError
             for name in os.listdir(fd):
                 key = name if relative == "." else relative + "/" + name
-                if name in MARKERS or (key.startswith(".git/") and name.endswith(".lock")) or key not in catalog:
+                if (
+                    name in MARKERS
+                    or (key.startswith(".git/") and name.endswith(".lock"))
+                    or key not in catalog
+                ):
                     raise ValueError
                 mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
                 if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
@@ -181,27 +185,48 @@ def compare(path, root, catalog, activity):
         if _stamp(st) != _stamp(os.fstat(fd)):
             raise ValueError
 
+    def recheck(fd, relative):
+        # A later file can be hashing when a writer edits an earlier one.
+        _check_directory(fd, root)
+        for name in os.listdir(fd):
+            key = name if relative == "." else relative + "/" + name
+            child = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stamps.get(key) != _stamp(child):
+                raise ValueError
+            if stat.S_ISDIR(child.st_mode):
+                sub = os.open(name, flags | os.O_DIRECTORY, dir_fd=fd)
+                try:
+                    recheck(sub, key)
+                finally:
+                    os.close(sub)
+        if _stamp(os.fstat(fd)) != stamps[relative]:
+            raise ValueError
+
     binding = multica_live._bind(str(path), [root])
-    # Check before opening checkout handles. lsof also sees our own descriptors.
-    if activity(path):
-        raise ValueError
-    chain = [os.dup(root["fd"])]
-    try:
-        _check_directory(chain[0], root)
-        for part in path.relative_to(root["root"]).parts:
-            chain.append(os.open(part, flags | os.O_DIRECTORY, dir_fd=chain[-1]))
-            _check_directory(chain[-1], root)
-        if [os.fstat(fd).st_ino for fd in chain] != binding["lineage"]:
+    # Validate ancestor markers before the activity probe can list descendants.
+    for walk in (None, visit, recheck):
+        # Check before opening checkout handles. lsof also sees our own descriptors.
+        if walk and activity(path):
             raise ValueError
-        visit(chain[-1], ".")
-        if seen != catalog.keys():
-            raise ValueError
-        for fd in chain:
-            _check_directory(fd, root)
-    finally:
-        for fd in chain:
-            os.close(fd)
-    if binding != multica_live._bind(str(path), [root]) or activity(path):
+        chain = [os.dup(root["fd"])]
+        try:
+            _check_directory(chain[0], root)
+            for part in path.relative_to(root["root"]).parts:
+                chain.append(os.open(part, flags | os.O_DIRECTORY, dir_fd=chain[-1]))
+                _check_directory(chain[-1], root)
+            if [os.fstat(fd).st_ino for fd in chain] != binding["lineage"]:
+                raise ValueError
+            if not walk:
+                continue
+            walk(chain[-1], ".")
+            if stamps.keys() != catalog.keys():
+                raise ValueError
+            for fd in chain:
+                _check_directory(fd, root)
+        finally:
+            for fd in chain:
+                os.close(fd)
+    if binding != multica_live._bind(str(path), [root]):
         raise ValueError
     return inventory
 
@@ -210,6 +235,12 @@ def nominated(profile, jobs, evidence, activity):
     """A local receipt binds a comparison target only. It cannot release a managed job."""
     runs = {job["run_id"]: job for job in jobs}
     cache = profile["_scan_cache"]["comparisons"] = {}
+    busy = [
+        (Path(p), blockers)
+        for other in jobs
+        if (blockers := set(other["reasons"]) & WRITERS)
+        for p in {*other["claims"], *(b["path"] for b in other["paths"])}
+    ]
     for spec in profile["worker_reviews"]:
         job = runs.get(spec["run_id"], {})
         path = Path(spec["path"])
@@ -217,6 +248,9 @@ def nominated(profile, jobs, evidence, activity):
             r for r in profile["_worker_roots"] if Path(r["root"]) in path.parents
         )
         reasons = set(job.get("reasons", []))
+        for claim, blockers in busy:
+            if path.is_relative_to(claim) or claim.is_relative_to(path):
+                reasons.update(blockers)
         inventory = []
         state = "Run, issue or runtime mismatch"
         if (
@@ -227,9 +261,11 @@ def nominated(profile, jobs, evidence, activity):
             and job.get("issue_project_id")
             and job.get("issue")
         ):
-            if reasons & WRITERS or set(evidence["coverage"]) - {
-                "incomplete_issue_fields"
-            }:
+            if (
+                reasons & WRITERS
+                or any(r.startswith("conflicting_") for r in reasons)
+                or set(evidence["coverage"]) - {"incomplete_issue_fields"}
+            ):
                 state = "Writer or inconsistent lifecycle evidence"
             else:
                 state = "Receipt or catalog unavailable or changed"
@@ -248,6 +284,9 @@ def nominated(profile, jobs, evidence, activity):
                 ):
                     pass
         cache[str(path)] = inventory
+        shallow = bool(inventory and ".git/shallow" in catalog)
+        if shallow:
+            state += " · shallow Git history"
         label = job.get("issue") or "Unmatched run"
         decision = "Owner release and independent recovery not established"
         yield {
@@ -269,6 +308,7 @@ def nominated(profile, jobs, evidence, activity):
             "reasons": [state, decision, *sorted(reasons & WRITERS)],
             "comparison": {
                 "matches": bool(inventory),
+                "shallow": shallow,
                 "files": len(inventory),
                 "issue": label,
                 "state": state,

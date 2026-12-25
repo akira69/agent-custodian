@@ -52,7 +52,21 @@ def scan(profile: dict) -> list:
     profile["_scan_cache"]["volumes"] = {str(r["identity"][1]): r["filesystem_id"] for r in roots}
     if profile.get("worker_reviews"):
         rows = list(worker_review.nominated(profile, jobs, evidence, activity))
-        evidence["summary"].update(nominated=len(rows), matching=sum(r["comparison"]["matches"] for r in rows))
+        # Long comparisons can outlast the scheduler observation. Re-read
+        # after hashing and discard the entire comparison on lifecycle drift.
+        if any(r["comparison"]["matches"] for r in rows):
+            final = multica_live.collect(roots, run_archive.run_tool, time.time)
+            evidence["captured_at"] = final["captured_at"]
+            expired = final["captured_at"] - evidence["started_at"] > multica_live.MAX_CAPTURE_SECONDS
+            if final["revision"] != evidence["revision"] or expired:
+                reason = "stale_evidence" if expired else "changed_roster"
+                for field in ("coverage", "errors"):
+                    evidence[field] = sorted(set(evidence[field]) | {reason})
+                for job in jobs:
+                    job["reasons"] = sorted(set(job["reasons"]) | {reason})
+                rows = list(worker_review.nominated(profile, jobs, evidence, activity))
+        evidence["summary"].update(nominated=len(rows), matching=sum(r["comparison"]["matches"] for r in rows),
+                                   shallow=sum(r["comparison"]["shallow"] for r in rows))
         return rows
     if evidence["errors"] and len(jobs) > 64:
         groups = list(worker_review.groups(jobs))

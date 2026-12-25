@@ -283,7 +283,7 @@ function dashboard(report) {
     summary.append(el('h2','Multica workspace review'),
       el('p',worker.runs+' runs · '+worker.issues+' issues · '+worker.unverified_paths+' unverified paths'))
     if (Number.isSafeInteger(worker.nominated)) summary.append(el('p',
-      worker.matching+' of '+worker.nominated+' nominated checkouts match the earlier restore catalogs. All remain held.'))
+      worker.matching+' of '+worker.nominated+' nominated checkouts match the earlier restore catalogs · '+worker.shallow+' shallow. All remain held.'))
     const gaps=el('details')
     gaps.append(el('summary','Evidence gaps by run'))
     for (const [gap,count] of Object.entries(worker.field_gaps || {})) gaps.append(el('p',gap+' · '+count))

@@ -334,6 +334,8 @@ def collect(roots: list, client, clock) -> dict:
         # Propagate writers and retry/handoff holds across the issue. A failed
         # past attempt or reassignment belongs to that attempt alone.
         holds[job["issue_id"] or key].update(job["reasons"] - {"run_unfinished", "assignment_changed"})
+        if "unknown_run_state" in local:
+            holds[job["issue_id"] or key].add("unknown_run_state")
         job["reasons"].update(local)
         jobs.append(job)
     _, _, _, confirmed = _snapshot(client, errors, observations)
@@ -359,7 +361,8 @@ def collect(roots: list, client, clock) -> dict:
         "summary": {
             "runs": len(jobs), "issues": len(issues),
             "statuses": dict(Counter(j["status"] for j in jobs)),
-            "unverified_paths": len({p for j in jobs if not j["paths"] for p in j["claims"]}),
+            "unverified_paths": len({p for j in jobs for p in j["claims"]
+                                     if all(b["path"] != p for b in j["paths"])}),
             "field_gaps": dict(gaps),
         },
         "revision": queue_core._digest([revision, jobs, sorted(errors)]),
