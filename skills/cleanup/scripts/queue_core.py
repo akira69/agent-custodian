@@ -22,6 +22,7 @@ ACTIONS = {
     "disk": {"quarantine", "update-agents", "restore-worktree", "restore-output"},
     "git": {"remove-local", "remove-remote", "remove-worktree", "restore-local", "restore-remote"},
     "archive": {"archive", "restore-archive", "retire"},
+    "worker": set(),
 }
 REMOTE = {"remove-remote", "restore-remote"}
 PATH_LISTS = {"roots", "repositories", "generated_roots", "protected_paths", "managed_roots", "task_roots"}
@@ -238,6 +239,8 @@ def _collect(profile):
 def _providers(profile):
     items, sources = [], {}
     for source in ACTIONS:
+        if source == "worker" and not profile.get("_multica_live"):
+            continue
         error = ""
         try:
             provider = importlib.import_module("queue_" + source)
@@ -253,6 +256,19 @@ def _providers(profile):
         except Exception as exc:  # noqa: BLE001 - isolate provider failures and retain last good inventory.
             error = f"{type(exc).__name__}: {exc}"
         sources[source] = {"at": time.time(), "error": error}
+        if source == "worker":
+            sources[source].update(profile["_scan_cache"].get("worker", {}))
+    # A live preview is valid only for the same lifecycle evidence. Keep capture
+    # times in sources, outside the approval fingerprint.
+    if "worker" in sources and not sources["worker"]["error"]:
+        for row in items:
+            if row["action"]:
+                revision = sources["worker"].get("revision")
+                if not revision:
+                    sources["worker"]["error"] = "Missing worker revision"
+                    break
+                row["worker_revision"] = revision
+                row["fingerprint"] = _digest([row["fingerprint"], revision])
     return items, sources
 
 
@@ -351,7 +367,8 @@ def _review(root, profile, scope, opts):
     if opts.operation == "apply":
         return _apply(root, profile, scope, opts)
     report = _read(root / "current.json")
-    if report["partial"] or any(report.get(k) != v for k, v in scope.items()):
+    if (report["partial"] or report.get("multica_live", False) != profile["_multica_live"]
+            or any(report.get(k) != v for k, v in scope.items())):
         raise ValueError("Run a complete scan with matching profile and flags")
     items = _select(profile, report["items"], opts.ids, getattr(opts, "action", None))
     if opts.operation == "preview":
@@ -380,6 +397,9 @@ def run(opts, state):
     path = opts.profile.absolute()
     profile = load_profile(path)
     scope = {"profile": str(path), "profile_digest": _digest(profile), "github": opts.github, "remote": opts.remote}
+    profile["_multica_live"] = getattr(opts, "multica_live", False)
+    if profile["_multica_live"]:
+        scope["multica_live"] = True
     queue = state / "queue"
     root = queue / _digest(str(path))[:24]
     _outside_repo(root / "current.json")

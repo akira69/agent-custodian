@@ -68,3 +68,49 @@ Keep the output private. Review it before adding the object to `worker_roots`. T
 Live worker review opens each path component relative to its pinned parent. It verifies the configured mount before opening descendants and rechecks the root when the refresh finishes. A redirect, absent or replaced volume, unknown identity, intermediate mount or nested mount (including a same-device bind) blocks review. Disjoint sibling directories may share a mount. Worker roots on different mounts of the same device are held because bind mounts can hide shared ancestors. A device change inside one mount also blocks review. Only Linux ext4, XFS and Btrfs volumes with available descriptor mount IDs and filesystem identity are supported. Keep network storage outside this enrollment.
 
 A reboot or remount can invalidate the fingerprint. Verify the replacement independently before generating and reviewing a new entry. The displayed volume name comes from the mount basename or `system` for `/`. Use the fingerprint to distinguish volumes with the same display name. A pinned observation does not reserve a workspace against concurrent writers.
+
+## Opt-in read-only Multica review
+
+A profile with enrolled worker roots can request a fresh join using
+`queue scan --profile "$PRIVATE_PROFILE" --multica-live --json`. The same
+flag is required for a matching `queue preview` or `queue apply`. Both
+refresh every page and path binding. A changed lifecycle revision invalidates
+a live preview. No worker row has an action. The existing `multica` boolean
+does not enable these queries. Without the flag the queue never invokes
+Multica. Requesting live review without an enrolled root gives an incomplete
+scan without invoking the CLI.
+
+The adapter uses read-only JSON responses as its field and paging probes.
+It reads the agent list, issues in pages of up to 100, and each agent's
+task history in pages of up to 200. Roster arrays use the unpaged list
+contract. Counted roster and issue pages must agree on total, offsets and
+continuation. Run pagination follows only the recognized timestamp and UUID
+cursor on stderr. A full run page without a cursor is ambiguous and held.
+The collector repeats the complete read and reopens the bound directories
+relative to the pinned roots. A changed roster, inconsistent pages, ambiguous
+ID, changed directory, explicit stale state or capture spanning more than five
+minutes makes the scan partial. These observations do not reserve the scheduler.
+
+Only full IDs join the agent, issue, project, runtime and run. The collector
+checks the attempt against its maximum. The synthetic complete-run fixture in
+`tests/test_multica_live.py` supplies the additional evidence below. A CLI
+that omits these fields can still return a **partial** report. The adapter
+does not assume that any particular version supplies them.
+
+- An explicit `runtime_host` matching enrollment binds absolute `work_dir`
+  and `scratch_dirs` entries to directories. Missing host proof leaves only
+  unverified in-root claims. A relative path, folder name or task prefix
+  cannot bind a directory. Only directory metadata is inspected.
+- Boolean `pending`, `retry`, `handoff`, `review_open`, `delivered` and
+  `ownership_released` distinguish a known hold from missing evidence.
+  A queued retry on another runtime holds every run of the issue. Completing
+  a run does not close an open issue or release app ownership.
+- Optional server observation times use Unix seconds. The private
+  `sources.worker` entry contains capture times, cursors, errors and an
+  evidence revision. The revision excludes observation times. Keep reports
+  private because they contain run IDs and paths. Raw task content, command
+  failures and machine IDs are not exported.
+
+A partial scan suppresses all actions. Review coverage gaps before considering
+a fresh scan. The offline inventory projection and its enrollment files remain
+independent of this flow.

@@ -38,6 +38,8 @@ def register(sub):
         cmd.add_argument("--github", action="store_true", help="allow read-only GitHub checks")
         cmd.add_argument("--remote", action="store_true", help="enable remote actions with --github")
         cmd.add_argument("--json", action="store_true", help="emit the complete JSON result")
+        if name in {"scan", "preview", "apply"}:
+            cmd.add_argument("--multica-live", action="store_true", help="refresh read-only worker evidence")
         if name == "scan":
             cmd.add_argument("--html", type=Path, help="create a new private offline report")
         else:
