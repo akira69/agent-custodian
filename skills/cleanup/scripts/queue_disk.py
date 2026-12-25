@@ -516,6 +516,8 @@ def dependencies(profile):
 def scan(profile):
     import queue_disk_actions
 
+    if profile.get("cache_files") and "_review_cache" not in profile:
+        profile = dict(profile, _review_cache={})
     policy = Policy(profile)
     storage = _Storage(policy)
     rows = storage.collect()
@@ -526,6 +528,18 @@ def scan(profile):
         profile["_scan_cache"].update(policy=policy, generated=[r for r in rows if r["kind"] == "generated"])
     rows.extend(queue_disk_actions.offers(policy))
     return rows
+
+
+def recheck_cache_file(row, profile):
+    """Repeat discovery, ownership and exact restoration before any future action."""
+    if not row.get("cache_verified") or row["kind"] != "cache-review":
+        raise ValueError("Missing cache file proof")
+    fresh = scan(dict(profile, _review_cache={}, _scan_cache={}))
+    expected = {k: v for k, v in row.items()
+                if k not in {"id", "fingerprint", "provider", "change", "deferred_until", "worker_revision"}}
+    if expected not in fresh:
+        raise ValueError("Changed cache file evidence")
+    return expected
 
 
 def apply(row, profile):

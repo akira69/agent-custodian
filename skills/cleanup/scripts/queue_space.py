@@ -193,8 +193,10 @@ def profile_findings(policy, measurements, rows):
     # component is proposed independently in the absence of index proof.
     result = [
         r for r in rows
-        if r["kind"] not in {"duplicate", "unverified"}
-        or not any(projects.intersection(Path(p).parents) for p in r.get("paths", [r["path"]]))
+        if not (r["kind"] == "protected" and Path(r["path"]) in policy.cache_files)
+        and (r["kind"] not in {"duplicate", "unverified"}
+             or not any(projects.intersection(Path(p).parents) or Path(p) in policy.cache_files
+                        for p in r.get("paths", [r["path"]])))
     ]
     for name, (_, file) in measurements.items():
         path = Path(name)
@@ -202,7 +204,7 @@ def profile_findings(policy, measurements, rows):
             continue
         if path.parent.match(".cache/code-server") and INSTALLER.fullmatch(path.name):
             reason = "Check the installed version, architecture and download availability."
-        elif path.suffix.casefold() == ".vsix" and path.parent.match("CachedExtensionVSIXs"):
+        elif path.parent.match("CachedExtensionVSIXs") and (path.suffix.casefold() == ".vsix" or path in policy.cache_files):
             reason = CACHES["CachedExtensionVSIXs"]
         elif path.suffix.casefold() in MODELS and ".cache" in path.parts:
             reason = "Check the enrolled cache marker and restore the exact file from backup."
@@ -211,9 +213,24 @@ def profile_findings(policy, measurements, rows):
         hold = policy.hold(path)
         item = row(path, "cache-review", "keep" if hold else "investigate", hold or reason,
                    logical_bytes=file["bytes"], uncertainty=UNCERTAIN)
+        if path in policy.cache_files:
+            import cache_evidence
+            proof = cache_evidence.inspect_file(path, policy, policy.cache_files[path])
+            if proof["cache_verified"] and tuple(proof["file_stamp"][3:5]) != file["identity"]:
+                proof = {"cache_verified": False, "reasons": ["Cache identity changed during discovery"]}
+            item.update(proof)
+            if proof["cache_verified"]:
+                item.update(reason="Exact file and independent recovery verified. Review only.")
+            else:
+                item.update(status="keep", reason=proof["reasons"][0])
         # Its allocation is already included in the containing disk finding.
         item["volume"] = str(file["identity"][0])
         result.append(item)
+    observed = {r["path"] for r in result if r["kind"] == "cache-review"}
+    for path in policy.cache_files:
+        if str(path) not in observed:
+            reason = "Cache file missing, aliased, protected or outside the enrolled scan"
+            result.append(row(path, "cache-review", "keep", reason, cache_verified=False, reasons=[reason]))
     return result
 
 

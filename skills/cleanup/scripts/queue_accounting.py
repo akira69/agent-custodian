@@ -193,7 +193,7 @@ def review(items, sources, cache, partial):
         )
         retained = item.get("independent", {}).get("path", "")
         recovery = item.get("recovery", "")
-        missing = [] if verified else ["Independent recovery and verified restore required"]
+        missing = [] if verified or item.get("cache_verified") else ["Independent recovery and verified restore required"]
         if kind == "worker-checkout":
             missing.append("Current owner release and complete checkout archive required")
         rows.append(

@@ -294,6 +294,30 @@ For explicitly authorized Linux NAS access, add an `archive` object to the profi
 
 Use a strong random 32–4096 character printable ASCII passphrase, trusted `/usr/bin/gpg` and a working GnuPG agent. Protect the key separately. Allow about three times the logical package size for local staging. The queue retains the two newest eligible runs per effort and at least seven days. `archive` encrypts locally, copies and verifies by restoring. It keeps the original. `restore-archive` writes a fresh payload under the profile's private state. `retire` needs separate approval, fresh verification and a matching independent run or actual rebuild in the configured roots. Keep receipts, keys and independent recovery data. Investigate incomplete uploads or changed mount identity before continuing.
 
+#### Optional exact cache review
+
+On Linux, add `cache_files` to a private version 1 queue profile to verify individual files under `roots` during `queue scan`. The disk findings show the exact paths, SHA-256, selected version where applicable, recovery proof or a hold. Review alone grants no permission to remove a file. `queue space` stays advisory.
+
+```json
+{
+  "version": 1,
+  "roots": ["/example/Code/CachedExtensionVSIXs"],
+  "cache_files": [
+    {
+      "path": "/example/Code/CachedExtensionVSIXs/download.vsix",
+      "copy_root": "/example/retained",
+      "restore_path": "installers/download.vsix",
+      "selection": "/example/Code/User/profiles/personal/extensions.json",
+      "extensions": "/example/extensions"
+    }
+  ]
+}
+```
+
+Keep an idle, independent local copy at `copy_root/restore_path`. The scanner checks its contents and rejects links, unsafe paths, missing evidence and open handles. The installer check reads the VSIX manifests, the selected profile's extension list and the installed package manifest. It requires matching publisher, extension ID, version and explicit platform. Metadata is limited to 1 MiB per file and a VSIX to 128 MiB.
+
+For a model file under `.cache`, replace `selection` and `extensions` with `archive_id`, the 32 lowercase hex characters of an existing verified queue archive receipt in this profile. Put that ID on a single line in `.custodian-archive` beside the file. Configure `archive` as above and list the local `copy_root` in `archive.independent_roots`. Use the exact relative archive member as `restore_path`. The scan verifies the signed receipt and restores the archive into temporary private local storage for comparison. With an archive configured, installers also require the archive ID, marker and matching restore. Only opt in where this read access and staging space are available.
+
 #### Optional daily scan
 
 To opt in manually, add one entry like this to your own crontab after testing the same local profile and paths. Match your usual PATH and state directory. Omit GitHub flags and NAS configuration for a local-only job.

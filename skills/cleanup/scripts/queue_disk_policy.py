@@ -99,6 +99,9 @@ class Policy:
         self.pins = {self.state}
         for key in ("protected_paths", "managed_roots", "task_roots"):
             self.pins.update(Path(p).resolve() for p in profile.get(key, ()))
+        self.cache_files = {Path(r["path"]): r for r in profile.get("cache_files", [])}
+        for record in self.cache_files.values():
+            self.pins.update(Path(record[k]) for k in ("copy_root", "selection", "extensions") if k in record)
         self.excluded = {self.state}
         if "archive" in profile:
             config = profile["archive"]
@@ -161,7 +164,7 @@ class Policy:
             return "Protected agent, service or sensitive data"
         return ""
 
-    def check(self, path, *, idle=False):
+    def check(self, path, *, idle=False, cache_file=False):
         if self.hold(path) or os.name != "posix" or path.resolve() != path:
             raise ValueError("Unverified path, ownership, activity or dependencies")
         inventory.guard_multica(self.state, path)
@@ -177,7 +180,7 @@ class Policy:
         if path.parent.stat().st_uid != os.getuid():
             raise ValueError("Parent ownership uncertain")
         if idle:
-            inventory.require_local(self.state, path)
+            inventory.require_local(self.state, path.parent if cache_file else path)
             if in_repository(path):
                 raise ValueError("Repository output requires separate review")
             recovery._idle(path)
