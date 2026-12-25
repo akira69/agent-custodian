@@ -148,3 +148,23 @@ test('cache review and overlapping duplicate estimates stay separate from saving
   assert.equal(stats.savings,0)
   assert.equal(groups(rows,{view:'cache-review'})[0].rows.length,1)
 })
+
+test('review keeps scan order, separates volumes and never credits an archive',()=>{
+  const entry={id:held.id,filesystem_id:'one',allocated:120,logical:256,eligible:0,shared:0,
+    sharing_unknown:true,decision:'held',holds:['writer'],receipts:['archive-only']}
+  const data={...report,advisory:true,review:[entry,{...entry,id:branch.id,filesystem_id:'two'}]}
+  const view=api().storageReview(data,'one')
+  assert.equal(view.reclaimed, 0)
+  assert.deepEqual(view.rows,[entry])
+  assert.equal(view.allocated,120)
+  assert.equal(view.eligible,0)
+  assert.equal(api().selection(data).eligible(branch),false)
+})
+
+test('reject invalid new review data in imported queue snapshots',()=>{
+  const dashboard=require('../dashboard')
+  const data={...report,version:1,scanned_at:1234,protected_paths:[],protected_branches:[],sources:{}}
+  for (const review of [{},[null],[{id:held.id,eligible:-1}]]){
+    assert.throws(()=>dashboard.queueDashboard(JSON.stringify({...data,review})),/Invalid queue snapshot/)
+  }
+})

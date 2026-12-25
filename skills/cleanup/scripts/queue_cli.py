@@ -41,6 +41,8 @@ def register(sub):
         if name in {"scan", "preview", "apply"}:
             cmd.add_argument("--multica-live", action="store_true", help="refresh read-only worker evidence")
         if name == "scan":
+            cmd.add_argument("--volume", help="filter the ranked storage review by filesystem ID")
+            cmd.add_argument("--details", metavar="ID", help="expand one storage review in terminal output")
             cmd.add_argument("--html", type=Path, help="create a new private offline report")
         else:
             cmd.add_argument("--id", dest="ids", action="append", required=True, help="selected ID, repeatable")
@@ -52,7 +54,7 @@ def register(sub):
             cmd.add_argument("--days", type=int, required=True)
 
 
-def _summary(report):
+def _summary(report, details=None):
     totals = report["totals"]
     print(f"Last complete scan: {report['last_good']}   Branches: {totals['branches']}   "
           f"Possible savings: {totals['savings']} bytes")
@@ -61,6 +63,23 @@ def _summary(report):
             print(name, review.safe(source["error"]), file=sys.stderr)
     for volume, data in totals["volumes"].items():
         print(review.safe(volume), data["bytes"], "inspected bytes,", data["savings"], "potential bytes")
+    rows = report.get("review", [])
+    if details and not any(row["id"] == details for row in rows):
+        raise ValueError("Review ID unavailable in this scan")
+    if rows:
+        print("Ranked storage review · bytes · read only")
+        for volume, result in totals["review"]["volumes"].items():
+            print(review.safe(volume or "Unassigned"), result["logical"], "logical,", result["allocated"],
+                  "allocated,", result["shared"], "known shared,",
+                  "extent sharing unknown," if result["sharing_unknown"] else "",
+                  result["eligible"], "eligible,", result["reclaimed"], "reclaimed")
+        for row in rows:
+            print(row["decision"], row["id"], review.safe(row["path"] or row["run_id"] or row["owner"]),
+                  row["allocated"], "allocated,", row["eligible"], "eligible",
+                  review.safe(", ".join(row["holds"]) or row["next_check"]))
+            if row["id"] == details:
+                print(json.dumps(row, indent=2))
+        print("All findings")
     for row in report["items"]:
         print(row["id"], row["change"], row["status"], review.safe(row["name"]), review.safe(row["reason"]),
               row["action"], "deferred" if row.get("deferred_until") else "")
@@ -77,6 +96,13 @@ def command(opts, state):
         report = queue_space.scan(opts, state)
     else:
         report = queue_core.run(opts, state)
+    if opts.operation == "scan" and opts.volume:
+        import queue_accounting
+        rows = [r for r in report["review"] if opts.volume in r["filesystems"]]
+        if not rows:
+            raise ValueError("No review for that filesystem ID")
+        report["review"] = rows
+        report["totals"]["review"] = queue_accounting.summarize(rows)
     if opts.operation in {"scan", "space"} and opts.html:
         try:
             import queue_html
@@ -89,7 +115,7 @@ def command(opts, state):
     if opts.operation == "space" and not opts.json:
         queue_space.summary(report)
     elif opts.operation == "scan" and not opts.json:
-        _summary(report)
+        _summary(report, opts.details)
     else:
         print(json.dumps(report, indent=2, allow_nan=False))
     return 1 if report.get("failed") else 0

@@ -13,6 +13,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import inventory
+import queue_accounting
 import recovery
 import reporting
 import run_archive
@@ -213,7 +214,7 @@ def _expire_reviews(root, items, partial):
 
 def _collect(profile):
     # Reuse disk discovery only within this refresh, never across previews or into apply.
-    profile = dict(profile, _scan_cache={})
+    profile = dict(profile, _scan_cache=profile.get("_review_cache", {}))
     specs = profile.get("worker_roots", [])
     if specs:
         profile["managed_roots"] = profile["managed_roots"] + [spec["path"] for spec in specs]
@@ -286,7 +287,8 @@ def _totals(rows):
 def _scan(root, profile, scope):
     last = _read(root / "last-good.json", {})
     previous = {r["id"]: r["fingerprint"] for r in last.get("items", [])}
-    items, sources = _collect(profile)
+    cache = {}
+    items, sources = _collect(dict(profile, _review_cache=cache))
     deferred = _read(root / "deferred.json", {})
     now = time.time()
     partial = any(s["error"] for s in sources.values())
@@ -301,9 +303,18 @@ def _scan(root, profile, scope):
         if not partial and hold.get("fingerprint") == row["fingerprint"] and hold["until"] > now:
             row["deferred_until"] = hold["until"]
     items.sort(key=lambda r: (bool(r.get("deferred_until")), r["change"] == "unchanged", -r["savings"], r["id"]))
+    reviews = queue_accounting.review(items, sources, cache, partial)
+    # Legacy queue allocation charts use bytes, not logical size. Apply the
+    # same per-identity rollup to nested worker checkouts in every view.
+    allocations = {row["id"]: row["allocated"] for row in reviews}
+    for item in items:
+        if item["kind"] == "worker-checkout":
+            item["logical_bytes"], item["bytes"] = item["bytes"], allocations[item["id"]]
     report = dict(version=1, **scope, scanned_at=now, last_good=last.get("scanned_at") if partial else now,
                   partial=partial, sources=sources, items=items, totals=_totals(items),
                   protected_paths=profile["protected_paths"], protected_branches=profile["protected_branches"])
+    report["review"] = reviews
+    report["totals"]["review"] = queue_accounting.summarize(report["review"])
     reporting._publish(root / f"scan-{uuid.uuid4().hex}.json", _json(report))
     _write(root / "current.json", report)
     if not partial:

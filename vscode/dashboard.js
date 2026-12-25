@@ -73,13 +73,27 @@ function queueDashboard(text) {
     (row.duplicate_bytes===undefined || bytes(row.duplicate_bytes)) &&
     (row.paths===undefined || strings(row.paths)) &&
     (row.pulls===undefined || (Array.isArray(row.pulls) && row.pulls.every(pr=>pr && typeof pr==='object')))
+  const validReview = row => row && /^[a-f0-9]{20}$/.test(row.id) &&
+    strings([row.id,row.kind,row.path,row.volume,row.filesystem_id,row.owner,row.run_id,row.retained,row.recovery,row.next_check]) &&
+    [row.holds,row.members,row.missing,row.exclusions,row.receipts,row.filesystems].every(strings) &&
+    Array.isArray(row.dependencies) && row.dependencies.every(d=>d && strings([d.kind,d.path])) &&
+    ['eligible','investigate','held','partial'].includes(row.decision) &&
+    [row.logical,row.allocated,row.shared,row.eligible,row.proof].every(bytes) &&
+    row.eligible+row.shared<=row.allocated && typeof row.sharing_unknown==='boolean' &&
+    Number.isFinite(row.evidence_at) && (row.decision==='eligible')===(row.eligible>0) &&
+    !(row.eligible && (row.holds.length || row.missing.length || data.partial))
   if (data?.version!==1 || typeof data.partial!=='boolean' || !Number.isFinite(data.scanned_at) ||
       typeof data.github!=='boolean' || typeof data.remote!=='boolean' ||
       !Array.isArray(data.items) || !data.items.every(validRow) ||
+      (data.review!==undefined && (!Array.isArray(data.review) || !data.review.every(validReview))) ||
       !strings(data.protected_paths) || !strings(data.protected_branches) ||
       !data.sources || typeof data.sources!=='object' || Array.isArray(data.sources) ||
       !Object.values(data.sources).every(source=>source && typeof source.error==='string')) {
     throw new Error('Invalid queue snapshot')
+  }
+  if (data.review) {
+    const ids=new Set(data.items.map(row=>row.id))
+    if (data.review.some(row=>!ids.delete(row.id))) throw new Error('Invalid queue snapshot')
   }
   data.advisory = true
   const json = JSON.stringify(data).replaceAll('<','\\u003c')

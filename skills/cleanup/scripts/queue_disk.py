@@ -56,7 +56,7 @@ def _digest(path, expected):
 
 def _duplicates(policy, sizes):
     cache = Path(policy.profile["_state"]) / "disk-digests.json"
-    fresh = "_hash_budget" in policy.profile
+    fresh = "_hash_budget" in policy.profile or "_review_cache" in policy.profile
     hints = {} if fresh else queue_core._read(cache, {})
     verified = {}
     remaining = policy.profile.get("_hash_budget", HASH_BUDGET)
@@ -252,6 +252,13 @@ def _retention(groups):
 class _Storage:
     def __init__(self, policy, *, dependencies_only=False):
         self.policy = policy
+        # The live provider alone may open a worker root. Even a broad generic
+        # profile root must stop at that boundary, including in offline scans.
+        workers = {Path(r["path"]) for r in policy.profile.get("worker_roots", [])}
+        policy.excluded.update(workers)
+        policy.projects = {p for p in policy.projects if not any(p.is_relative_to(w) for w in workers)}
+        review = policy.profile.get("_review_cache")
+        self.measurements = review.setdefault("measurements", {}) if review is not None else None
         self.dependencies_only = dependencies_only
         self.rows = []
         self.dirs = set()
@@ -337,6 +344,10 @@ class _Storage:
             return
         self.files.add(key)
         allocated = getattr(info, "st_blocks", 0) * 512
+        if self.measurements is not None:
+            self.measurements[str(path)] = (
+                owner["path"], {"identity": key, "bytes": info.st_size, "allocated": allocated, "links": info.st_nlink}
+            )
         if allocated < info.st_size:
             owner["sparse_or_unknown"] = True
         owner["bytes"] += allocated
@@ -380,8 +391,19 @@ class _Storage:
             self._children(path, info, parent, entries, handle if isinstance(handle, int) else None)
 
     def _children(self, path, info, parent, entries, directory):
-        owner = {} if self.dependencies_only else self._directory(path, {e.name for e in entries}, parent)
+        names = {e.name for e in entries}
+        owner = {} if self.dependencies_only else self._directory(path, names, parent)
         owner["volume"] = str(info.st_dev)
+        if self.measurements is not None and names & HOLDS:
+            if owner is parent:
+                owner = row(path, "boundary", "keep", "Retention marker")
+                owner["volume"] = str(info.st_dev)
+                self.rows.append(owner)
+            owner.update(status="keep", reason="Active or held output. Check the retention marker.")
+            self.policy.pins.add(path)
+            self.policy.excluded.add(path)
+            self.policy.dependency_gap = True
+            return
         for entry in entries:
             child = path / entry.name
             if child in self.mounts:
@@ -495,7 +517,11 @@ def scan(profile):
     import queue_disk_actions
 
     policy = Policy(profile)
-    rows = _Storage(policy).collect()
+    storage = _Storage(policy)
+    rows = storage.collect()
+    if storage.measurements is not None:
+        import queue_space
+        rows = queue_space.profile_findings(policy, storage.measurements, rows)
     if "_scan_cache" in profile:
         profile["_scan_cache"].update(policy=policy, generated=[r for r in rows if r["kind"] == "generated"])
     rows.extend(queue_disk_actions.offers(policy))

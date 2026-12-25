@@ -1,0 +1,215 @@
+"""Read-only, incremental accounting over this scan's observations only.
+
+An inventory is a sequence of file observations. Identity is (device, inode)
+within a filesystem. An absent shared measurement is unknown, never zero.
+The ranked projection has no actions or approval data.
+"""
+
+from collections import defaultdict
+
+
+def _measure(row, seen):
+    logical = allocated = shared = eligible = overlap = 0
+    unknown = False
+    for file in row["inventory"]:
+        identity = (row["filesystem_id"], *file["identity"])
+        if identity in seen:
+            overlap += 1
+            continue
+        seen.add(identity)
+        size = file["allocated"]
+        logical += file["bytes"]
+        allocated += size
+        common = size if file["links"] > 1 else file.get("shared")
+        if common is None:
+            unknown = True
+        else:
+            shared += common
+            if row["verified"] and not row["holds"] and not row["partial"]:
+                eligible += size - common
+    return {
+        "logical": logical,
+        "allocated": allocated,
+        "shared": shared,
+        "eligible": eligible,
+        "sharing_unknown": unknown,
+        "overlap": overlap,
+    }
+
+
+def rank(rows: list, volume: str) -> list:
+    """Return ranked reviews for a filesystem ID, or all volumes when empty."""
+    candidates = []
+    for source in rows:
+        if volume and volume not in source.get("filesystems", [source["filesystem_id"]]):
+            continue
+        if source["kind"] != "worker-checkout" and (
+            source.get("tracked") or any(f.get("tracked") for f in source.get("inventory", []))
+        ):
+            continue
+        row = dict(
+            {
+                "holds": [],
+                "partial": False,
+                "proof": 0,
+                "verified": False,
+                "inventory": [],
+                "exclusions": [],
+            },
+            **source,
+        )
+        row.update(_measure(row, set()))
+        candidates.append(row)
+
+    def priority(row):
+        tier = 3 if row["partial"] else 2 if row["holds"] else 0 if row["eligible"] else 1
+        return tier, -row["eligible"], -row["proof"], row["id"]
+
+    # Prefer the complete enclosing selection over a nested observation. Reprice
+    # overlaps before ranking again, without quadratic rescans of disjoint rows.
+    seen = set()
+    for row in sorted(candidates, key=priority):
+        row.update(_measure(row, seen))
+        if count := row.pop("overlap"):
+            row["exclusions"] = [
+                *row["exclusions"],
+                f"{count} file identities already counted",
+            ]
+        if row["sharing_unknown"]:
+            row["exclusions"] = [
+                *row["exclusions"],
+                "Unknown shared extents excluded from eligible bytes",
+            ]
+        row["decision"] = (
+            "partial"
+            if row["partial"]
+            else "held"
+            if row["holds"]
+            else "eligible"
+            if row["eligible"]
+            else "investigate"
+        )
+        del row["inventory"], row["verified"]
+    return sorted(candidates, key=priority)
+
+
+def summarize(rows: list) -> dict:
+    """Sum a ranked projection. Scans cannot confirm actual reclaimed space."""
+
+    def empty():
+        return {
+            "logical": 0,
+            "allocated": 0,
+            "shared": 0,
+            "sharing_unknown": False,
+            "eligible": 0,
+            "reclaimed": 0,
+        }
+
+    result = dict(empty(), volumes={})
+    for row in rows:
+        for fs in row.get("filesystems", []):
+            result["volumes"].setdefault(fs, empty())
+        targets = [result]
+        if row["filesystem_id"] or not row.get("filesystems"):
+            targets.append(result["volumes"].setdefault(row["filesystem_id"], empty()))
+        for target in targets:
+            for key in ("logical", "allocated", "shared", "eligible"):
+                target[key] += row[key]
+            target["sharing_unknown"] |= row["sharing_unknown"]
+    return result
+
+
+def review(items, sources, cache, partial):
+    """Join current provider rows to private inventories without reopening paths."""
+    measurements = cache.get("measurements", {})
+    checkouts = cache.get("checkouts", {})
+    files = defaultdict(list)
+    for owner, observation in measurements.values():
+        files[owner].append(observation)
+    jobs = {item["job"]["run_id"]: item["job"] for item in items if "job" in item}
+    volumes = cache.get("volumes", {})
+    rows = []
+    for item in items:
+        kind, path = item["kind"], item["path"]
+        if item["provider"] == "git" or kind in {
+            "agents",
+            "restore-output",
+            "restore-worktree",
+        }:
+            continue
+        source = sources[item["provider"]]
+        details = checkouts.get(item.get("identity"), {}) if kind == "worker-checkout" else {}
+        job = item.get("job", {})
+        run = jobs.get(item.get("run_id"), job)
+        if kind == "worker-run" and not item.get("reasons") and not item.get("incomplete"):
+            continue
+        members = item.get("paths") or [p["path"] for p in job.get("paths", [])] or ([path] if path else [])
+        inventory = files.get(path, [])
+        if details:
+            inventory = list(details["files"].values())
+        elif kind == "duplicate":
+            # A content group may cross volumes. Its allocations are already
+            # assigned to their source files, never to a guessed shared volume.
+            inventory = []
+        elif kind in {"unverified", "protected", "cache-review", "older-package"}:
+            inventory = [measurements[p][1] for p in members if p in measurements]
+        elif item["provider"] == "archive" and kind != "retire":
+            inventory = []
+        volume = item.get("volume_name", item["volume"]) or (
+            str(inventory[0]["identity"][0]) if inventory else ""
+        )
+        fs = item.get("filesystem_id") or volumes.get(volume, volume)
+        related = {p["filesystem_id"] for p in job.get("paths", [])}
+        if kind == "duplicate":
+            for p in members:
+                if p in measurements:
+                    device = str(measurements[p][1]["identity"][0])
+                    related.add(volumes.get(device, device))
+        if related:
+            fs = next(iter(related)) if len(related) == 1 else ""
+        holds = list(details.get("reasons", item.get("reasons", [])))
+        if item["status"] in ("keep", "unknown") and not holds:
+            holds.append(item["reason"])
+        if partial:
+            holds.append("Incomplete scan. Refresh failed sources before preview.")
+        if item.get("deferred_until"):
+            holds.append("Deferred by owner")
+        verified = (
+            kind == "retire"
+            and item["status"] == "ready"
+            and item["action"] == "retire"
+            and bool(item.get("independent") and item.get("receipt_digest"))
+        )
+        retained = item.get("independent", {}).get("path", "")
+        recovery = item.get("recovery", "")
+        missing = [] if verified else ["Independent recovery and verified restore required"]
+        if kind == "worker-checkout":
+            missing.append("Current owner release and complete checkout archive required")
+        rows.append(
+            {
+                "id": item["id"],
+                "kind": kind,
+                "path": path,
+                "members": members,
+                "volume": volume,
+                "filesystem_id": fs,
+                "filesystems": sorted(related or {fs}),
+                "exclusions": ["Allocation included in source files"] if kind == "duplicate" else [],
+                "inventory": inventory,
+                "verified": verified,
+                "proof": 2 if verified else int(bool(item.get("receipt_digest"))),
+                "evidence_at": source.get("captured_at", source["at"]),
+                "holds": holds,
+                "partial": bool(partial or item["status"] == "unknown" or item.get("incomplete")),
+                "missing": missing,
+                "next_check": "Check shared extents before preview" if verified else item["reason"],
+                "retained": retained,
+                "recovery": recovery,
+                "receipts": [item["receipt"]] if item.get("receipt") else [],
+                "owner": run.get("agent_id", ""),
+                "run_id": item.get("run_id", job.get("run_id", "")),
+                "dependencies": details.get("dependencies", item.get("dependencies", [])),
+            }
+        )
+    return rank(rows, "")

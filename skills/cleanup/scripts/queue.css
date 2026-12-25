@@ -182,3 +182,12 @@ pre {background:#f0f4f3;color:var(--vscode-foreground);padding:.9em;border-radiu
   #overview .donut div {position:static}
   button[aria-pressed=true] {outline:2px solid Highlight}
 }
+
+#reviews {margin-top:1rem;padding:1rem 1.4rem;border-radius:12px;background:var(--paper);
+  border:1px solid var(--vscode-panel-border)}
+#reviews h2 {margin-right:auto}
+#filesystem {max-width:100%}
+#ranked details {border-top:1px solid var(--vscode-panel-border)}
+#ranked h3 {margin:.8em 0 .3em;font-size:1rem}
+#ranked summary {font-weight:500}
+#measurements {color:var(--muted)}

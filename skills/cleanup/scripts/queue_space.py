@@ -10,7 +10,7 @@ from pathlib import Path
 
 import queue_core
 from queue_disk import UNCERTAIN, _Storage
-from queue_disk_policy import ERRORS, HOLDS, VM, Policy, row
+from queue_disk_policy import ERRORS, HOLDS, MODELS, VM, Policy, in_repository, row
 
 HOME_ROOTS = (
     ".cache",
@@ -176,6 +176,42 @@ class SpaceStorage(_Storage):
             if i["bytes"]
             or i["kind"] not in {"storage", "older-package", "cache-review"}
         ]
+
+
+def profile_findings(policy, measurements, rows):
+    """Review exact cache files from the profile walk, never a space export."""
+    projects = {marker.parent for marker in policy.git_markers}
+    # Explicit roots can themselves be subdirectories of a project.
+    for root in policy.roots - policy.excluded:
+        if not any(root.is_relative_to(p) for p in policy.excluded):
+            try:
+                if in_repository(root):
+                    projects.add(root)
+            except ERRORS:
+                projects.add(root)
+    # Even an untracked path may belong to a repository. No checkout
+    # component is proposed independently in the absence of index proof.
+    result = [r for r in rows if r["kind"] != "duplicate"
+              or not any(projects.intersection(Path(p).parents) for p in r["paths"])]
+    for name, (_, file) in measurements.items():
+        path = Path(name)
+        if projects.intersection(path.parents) or any(p in policy.pins for p in path.parents):
+            continue
+        if path.parent.match(".cache/code-server") and INSTALLER.fullmatch(path.name):
+            reason = "Check the installed version, architecture and download availability."
+        elif path.suffix.casefold() == ".vsix" and path.parent.match("CachedExtensionVSIXs"):
+            reason = CACHES["CachedExtensionVSIXs"]
+        elif path.suffix.casefold() in MODELS and ".cache" in path.parts:
+            reason = "Check the enrolled cache marker and restore the exact file from backup."
+        else:
+            continue
+        hold = policy.hold(path)
+        item = row(path, "cache-review", "keep" if hold else "investigate", hold or reason,
+                   logical_bytes=file["bytes"], uncertainty=UNCERTAIN)
+        # Its allocation is already included in the containing disk finding.
+        item["volume"] = str(file["identity"][0])
+        result.append(item)
+    return result
 
 
 def scan(opts, state):

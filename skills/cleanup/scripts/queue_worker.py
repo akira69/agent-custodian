@@ -21,6 +21,7 @@ def scan(profile: dict) -> list:
     profile.setdefault("_scan_cache", {})["worker"] = evidence
     checkouts = {} if evidence["errors"] else checkout_evidence.inspect(jobs, queue_git.WorkerGit(profile), activity)
     profile["_scan_cache"]["checkouts"] = checkouts
+    profile["_scan_cache"]["volumes"] = {str(r["identity"][1]): r["filesystem_id"] for r in roots}
     rows = []
     if not jobs and evidence["errors"]:
         jobs = [{"run_id": "", "issue_id": "", "paths": [], "reasons": evidence["errors"]}]
@@ -46,7 +47,10 @@ def scan(profile: dict) -> list:
                 "incomplete": bool(evidence["errors"] or job.get("incomplete")),
             }
         )
-    rows.extend(_summary(row) for row in checkouts.values())
+    for row in checkouts.values():
+        root = next(r for r in roots if Path(row["path"]).is_relative_to(r["root"]))
+        rows.append(dict(_summary(row), filesystem_id=root["filesystem_id"],
+                         volume_name=row["volume"], volume=root["filesystem_id"]))
     return rows
 
 

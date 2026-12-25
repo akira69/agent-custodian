@@ -140,7 +140,17 @@ function selection(report) {
   return {eligible,toggle,selected,commands}
 }
 
-if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance}
+function storageReview(report,filesystem='') {
+  const rows=(report.review || []).filter(row=>!filesystem || (row.filesystems || [row.filesystem_id]).includes(filesystem))
+  const view={rows,logical:0,allocated:0,shared:0,eligible:0,reclaimed:0,sharing_unknown:false}
+  for (const row of rows) {
+    for (const key of ['logical','allocated','shared','eligible']) view[key]+=row[key]
+    view.sharing_unknown ||= row.sharing_unknown
+  }
+  return view
+}
+
+if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview}
 else dashboard(JSON.parse(document.getElementById('report').textContent))
 
 function dashboard(report) {
@@ -168,6 +178,57 @@ function dashboard(report) {
     const node = el('button',title)
     node.onclick = onclick
     return node
+  }
+  if (report.review?.length) {
+    get('reviews').hidden=false
+    const select=get('filesystem')
+    const names=new Map()
+    for (const r of report.review) {
+      for (const fs of r.filesystems) if (!names.has(fs) || r.filesystem_id) names.set(fs,r.volume || fs)
+    }
+    for (const [id,name] of names) {
+      if (id) select.add(new Option(id===name ? id : name+' · '+id,id))
+    }
+    const measures=r=>[size(r.logical)+' logical',size(r.allocated)+' allocated',
+      size(r.shared)+' known shared',r.sharing_unknown?'extent sharing unknown':'',
+      size(r.eligible)+' eligible'].filter(Boolean).join(' · ')
+    select.onchange=()=>{
+      const view=storageReview(report,select.value)
+      get('measurements').textContent=measures(view)+' · '+size(view.reclaimed)+' reclaimed'
+      const target=get('ranked')
+      target.replaceChildren()
+      for (const [key,title] of [['eligible','Eligible'],['investigate','Investigate'],
+          ['held','Held'],['partial','Incomplete evidence']]) {
+        const batch=view.rows.filter(r=>r.decision===key)
+        if (!batch.length) continue
+        target.append(el('h3',title+' · '+n(batch.length)))
+        let shown=0
+        const more=button('Show more',()=>{
+          more.remove()
+          for (const row of batch.slice(shown,shown+6)) {
+            const box=el('details')
+            box.append(el('summary',[row.path || row.owner,row.id,
+              size(row.eligible)+' eligible',row.holds[0] || row.next_check].join(' · ')))
+            box.ontoggle=()=>{
+              if (!box.open || box.querySelector('code')) return
+              box.append(el('code',row.filesystems.join(', ')+' · '+when(row.evidence_at)),el('p',measures(row)))
+              for (const [label,values] of [['Member',row.members],['Owner',[row.owner || 'Unverified']],['Run',[row.run_id]],
+                  ['Dependency',row.dependencies.map(d=>d.kind+' · '+d.path)],
+                  ['Hold',row.holds],['Excluded',row.exclusions],['Missing',row.missing],
+                  ['Next check',[row.next_check]],['Retained copy',[row.retained || 'Unverified']],
+                  ['Recovery',[row.recovery || 'Unverified']],['Receipt',row.receipts]]) {
+                for (const value of values) if (value) box.append(el('code',label+' · '+value))
+              }
+            }
+            target.append(box)
+            shown++
+          }
+          if (shown<batch.length) target.append(more)
+        })
+        more.click()
+      }
+    }
+    select.onchange()
   }
   if (report.partial) {
     get('warning').hidden = false
