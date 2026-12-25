@@ -114,6 +114,26 @@ class Peak(unittest.TestCase):
 
 
 class CapacityCLI(unittest.TestCase):
+    def test_obsolete_reservation_remains_visible_with_valid_request(self):
+        valid, obsolete = "a" * 64, "b" * 64
+        data = {
+            "writes": {valid: {"build": 500}},
+            "volumes": {valid: {"headroom": 200}},
+            "reservations": [{"id": "expired", "volume": obsolete, "bytes": 400, "expires_at": 1}],
+        }
+        with patch.object(queue_capacity, "_free", return_value={valid: 1000}):
+            report = queue_capacity.snapshot({"worker_roots": [{"filesystem_id": valid}]}, data)
+        self.assertTrue(report["partial"])
+        self.assertEqual(report["capacity"]["limiting_volume"], valid)
+        rows = report["capacity"]["volumes"]
+        self.assertEqual(rows[valid]["status"], "fits")
+        self.assertEqual(rows[valid]["required"], 500)
+        self.assertEqual(rows[obsolete]["status"], "unknown")
+        self.assertEqual(rows[obsolete]["stale"], ["expired"])
+        self.assertEqual(sum(rows[obsolete]["writes"].values()), 0)
+        self.assertEqual(rows[obsolete]["required"], 400)
+        self.assertIsNone(rows[obsolete]["shortfall"])
+
     def test_shared_pool_does_not_offer_free_bytes_twice(self):
         @contextlib.contextmanager
         def pin(spec):

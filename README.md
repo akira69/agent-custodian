@@ -349,7 +349,7 @@ Use a private JSON request outside Git with the same permissions as the profile.
 }
 ```
 
-Include every concurrent job's remaining writes once per volume. Use `[]` for no reservations. Identical records with the same job ID and volume count once. Conflicting duplicates fail validation. Set `expires_at` to the actual expiry in Unix seconds. Expired reservations remain charged and make the estimate uncertain until the owner checks them.
+Include every concurrent job's remaining writes once per volume. Use `[]` for no reservations. Identical records with the same job ID and volume count once. Conflicting duplicates fail validation. Set `expires_at` to the actual expiry in Unix seconds. Expired reservations remain charged and make the estimate uncertain until the owner checks them. Include headroom even for volumes used only by reservations. Those volumes show zero requested writes. A reservation referencing an obsolete filesystem stays visible and marks the report partial.
 
 The example assumes every write overlaps. With 1,000 free bytes, headroom leaves 800 available. The request and reservation need 900, a shortfall of 100. The limiting measured volume has the smallest margin. Unknown space, missing headroom or multiple participating ZFS datasets on one pool require a separate check. Check `capacity.volumes` and `partial` before dispatch. Exit zero means the report ran successfully.
 

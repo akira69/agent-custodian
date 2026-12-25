@@ -76,10 +76,12 @@ def estimate(request: dict, volumes: dict, reservations: list) -> dict:
     redundant, reusable = _reuse(request)
     rows = {}
     margins = {}
-    for fs, needs in writes.items():
+    # A reservation can outlive the enrollment or be the only use of a volume.
+    for fs in dict.fromkeys((*writes, *jobs)):
         _name(fs)
+        needs = writes.get(fs, {})
         _fields(needs, WRITES)
-        if not needs:
+        if fs in writes and not needs:
             raise ValueError("Expected at least one write estimate per volume")
         amounts = {key: _number(needs.get(key, 0)) for key in WRITES}
         pending = jobs.get(fs, {})
@@ -169,7 +171,7 @@ def snapshot(profile, data):
         )
     involved = request["writes"].keys() | _reservations(reservations).keys()
     free = _free(profile.get("worker_roots", []), involved)
-    observed = {fs: dict(row, free=free.get(fs)) for fs, row in volumes.items()}
+    observed = {fs: dict(volumes.get(fs, {}), free=free.get(fs)) for fs in involved}
     capacity = estimate(request, observed, reservations)
     return {
         "version": 1,

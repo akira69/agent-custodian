@@ -223,3 +223,17 @@ test('capacity dashboard shows the limiting volume, baseline and reuse without a
   assert.throws(()=>dashboard.queueDashboard(JSON.stringify({...data,capacity:{...capacity,volumes:{work:null}}})),
     /Invalid queue snapshot/)
 })
+
+test('an obsolete volume still shows stale reservations when only the current volume has requested writes',()=>{
+  const current={writes:{build:500},free:1000,headroom:200,available:800,reserved:0,
+    required:500,shortfall:0,status:'fits',stale:[],reusable:0,allocated:null,sharing_unknown:true}
+  const obsolete={...current,writes:{build:0},free:null,headroom:null,available:null,reserved:400,
+    required:400,shortfall:null,status:'unknown',stale:['expired']}
+  const capacity={assumption:'All writes overlap',limiting_volume:'current',redundant_clone:false,
+    volumes:{current,obsolete}}
+  const lines=api().capacityLines(capacity).join(' ')
+  assert.match(lines,/current · fits.*obsolete · unknown.*400 reserved.*400 required.*build 0.*Stale.*expired/)
+  const data={...report,version:1,items:[],partial:true,scanned_at:1,protected_paths:[],protected_branches:[],
+    sources:{},capacity}
+  assert.match(require('../dashboard').queueDashboard(JSON.stringify(data)),/"obsolete"/)
+})
