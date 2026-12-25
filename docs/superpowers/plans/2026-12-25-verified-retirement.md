@@ -46,7 +46,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 
 ## A · Read-only review
 
-### 1. Enroll worker volumes explicitly
+### Task 1 — Enroll worker volumes explicitly
 
 **Files** — Create `worker_roots.py` and `tests/test_worker_roots.py`. Modify `queue_core.py`, `queue_cli.py` and `docs/multica-inventory.md`.
 
@@ -58,7 +58,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 - [ ] Run the new suite, `test_multica_inventory.py` and `test_multica.py`. Expect the approved synthetic volume to work and existing protections to pass.
 - [ ] Commit locally as `Validate explicit worker volume enrollment`.
 
-### 2. Map live Multica runs to all their folders
+### Task 2 — Map live Multica runs to all their folders
 
 **Files** — Create `multica_live.py`, `queue_worker.py` and `tests/test_multica_live.py`. Modify `queue_core.py`, `queue_cli.py` and `docs/multica-inventory.md`.
 
@@ -70,7 +70,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 - [ ] Run the suite and `test_queue_core.py`. Verify old profiles make zero Multica calls and stale evidence cannot enable actions. Keep observation timestamps outside stable approval fingerprints.
 - [ ] Commit locally as `Join Multica activity to worker roots`.
 
-### 3. Compare checkouts and their dependencies
+### Task 3 — Compare checkouts and their dependencies
 
 **Files** — Create `checkout_evidence.py` and `tests/test_checkout_evidence.py`. Modify `queue_worker.py`, `queue_git.py` and `queue_github.py`.
 
@@ -82,7 +82,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 - [ ] Run the suite and `test_queue_git.py`. Require path-specific hold reasons and separate columns for local, archive, remote default branch and checkpoints.
 - [ ] Commit locally as `Explain checkout dependencies and recovery gaps`.
 
-### 4. Rank exact batches in all three views
+### Task 4 — Rank exact batches in all three views
 
 **Files** — Create `queue_accounting.py` and `tests/test_queue_accounting.py`. Modify `queue_space.py`, `queue_worker.py`, `queue_core.py`, `queue_cli.py`, `queue.html`, `queue.css`, `queue.js`, `vscode/dashboard.js` and `vscode/test/queue.test.js`.
 
@@ -96,7 +96,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 
 ## B · Verified recovery and owner-approved actions
 
-### 5. Validate the complete batch before the first write
+### Task 5 — Validate the complete batch before the first write
 
 **Files** — Create `queue_batch.py` and `tests/test_queue_batch.py`. Modify `queue_core.py` and `tests/test_queue_core.py`.
 
@@ -108,7 +108,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 - [ ] Run both suites. Verify failure before the first write and a stop on a race after the first write.
 - [ ] Commit locally as `Preflight complete selections and retained copies`.
 
-### 6. Verify independent checkout recovery
+### Task 6 — Verify independent checkout recovery
 
 **Files** — Create `checkout_archive.py` and `tests/test_checkout_archive.py`. Modify `queue_archive.py`, `queue_archive_io.py` and `queue_worker.py`.
 
@@ -120,7 +120,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 - [ ] Run the new suite and `test_queue_archive.py`. Expect full recovery only for complete self-contained fixtures, with zero reclaimed on archive.
 - [ ] Commit locally as `Verify checkout archive contents and object independence`.
 
-### 7. Preview individual cache files
+### Task 7 — Preview individual cache files
 
 **Files** — Create `cache_evidence.py` and `tests/test_cache_evidence.py`. Modify `queue_disk.py`, `queue_disk_policy.py` and `queue_space.py`.
 
@@ -132,7 +132,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 - [ ] Run the new suite, `test_queue_disk.py` and `test_queue_space.py`. Verify all unmatched siblings remain unchanged.
 - [ ] Commit locally as `Bind cache review to exact recoverable files`.
 
-### 8. Separate a complete archive from a runnable package
+### Task 8 — Separate a complete archive from a runnable package
 
 **Files** — Create `package_evidence.py` and `tests/test_package_evidence.py`. Modify `queue_archive.py`, `queue_cli.py` and `docs/retirement-review.md`.
 
@@ -144,7 +144,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 - [ ] Run the new suite and `test_queue_archive.py`. An archived package may remain unavailable for retirement.
 - [ ] Commit locally as `Require complete package and platform evidence`.
 
-### 9. Connect verified types to receipts and measured results
+### Task 9 — Connect verified types to receipts and measured results
 
 **Files** — Create `queue_receipts.py` and `tests/test_retirement_flow.py`. Modify `queue_worker.py`, `queue_disk_actions.py`, `queue_archive.py`, `queue_core.py`, `queue_accounting.py`, `queue.js`, `vscode/dashboard.js` and `vscode/test/queue.test.js`.
 
@@ -159,7 +159,7 @@ Start with A. It answers which repeated checkout deserves attention without wait
 
 ## C · Prevent repeat growth
 
-### 10. Estimate capacity before dispatch
+### Task 10 — Estimate capacity before dispatch
 
 **Files** — Create `queue_capacity.py` and `tests/test_queue_capacity.py`. Modify `queue_cli.py`, `queue.js`, `README.md` and `vscode/README.md`.
 
