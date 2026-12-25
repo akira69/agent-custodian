@@ -53,6 +53,7 @@ class Package(unittest.TestCase):
         (self.source / "launcher.bin").chmod(0o755)
         (self.source / "package.json").write_text('{"signature":"fixture"}')
         (self.source / "asset.bin").write_bytes(b"asset")
+        (self.source / "texture.bin").write_bytes(b"texture")
         (self.source / "alias").symlink_to("asset.bin")
         self.staged = proof.capture(self.source, platform="fixture", signer="fixture-publisher")
         self.restored = shutil.copytree(self.source, self.root / "restore", symlinks=True)
@@ -60,6 +61,14 @@ class Package(unittest.TestCase):
 
     def test_missing_asset(self):
         (self.restored / "asset.bin").unlink()
+        self.assert_incomplete_package()
+
+    def test_missing_unreferenced_asset(self):
+        (self.restored / "texture.bin").unlink()
+        self.assertTrue((self.restored / "alias").is_file())
+        self.assert_incomplete_package()
+
+    def assert_incomplete_package(self):
         receipt = self.runner.run(self.staged, self.restored)
         check = proof.verify(self.staged, self.restored, receipt)
         self.assertFalse(check["inventory"])
@@ -173,6 +182,7 @@ class Package(unittest.TestCase):
         item = dict(path=str(self.source), archive_eligible=True, retained=False,
                     inventory="identity", volume="test", bytes=5, uncertainty="")
         record = dict(source=str(self.source), package="archive", stamp=[], status="verified",
+                      ciphertext_sha256="a" * 64,
                       inventory="identity", files={name: {"mode": 0o100644, "size": 5}})
         with (patch.object(nas, "_records", return_value=[self.root / "test.json"]),
               patch.object(nas, "_load", return_value=record),
@@ -181,5 +191,6 @@ class Package(unittest.TestCase):
               patch.object(proof, "verify", side_effect=AssertionError("do not run on scans"))):
             rows = list(nas._review(config, 0, b"", {}))
         self.assertEqual([row["action"] for row in rows], ["restore-archive", ""])
+        self.assertEqual(rows[0]["archive_digest"], record["ciphertext_sha256"])
         self.assertIn("runner", rows[1]["reason"])
         self.assertEqual(rows[1]["savings"], 0)
