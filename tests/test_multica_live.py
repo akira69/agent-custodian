@@ -468,6 +468,11 @@ class Queue(unittest.TestCase):
             plan = self.cli.command("preview", *args, "--multica-live")
             self.cli.command("apply", *args, "--approve", plan["digest"], fails=True)
             self.client.task["retry"] = True
+            self.client.issues[0]["retry"] = True
+            changed = self.cli.command("scan", "--multica-live")
+            self.assertFalse(changed["partial"])
+            self.assertNotEqual(first["sources"]["worker"]["revision"], changed["sources"]["worker"]["revision"])
+            self.assertTrue(any(r["action"] for r in changed["items"]))
             self.cli.command(
                 "apply",
                 *args,

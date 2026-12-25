@@ -21,6 +21,7 @@ class QueueTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.profile = self.root / "personal.json"
         self.config = {"version": 1, "roots": [str(self.root / "projects")]}
+        (self.root / "projects").mkdir()
         self.save()
         self.state = self.root / "state"
         self.output = self.root / "effect"
@@ -168,7 +169,9 @@ class QueueTests(unittest.TestCase):
         self.command("apply", "--id", selection[-1], "--action", "restore-local", *approval, fails=True)
         with patch.dict(self.row, tip="another"):
             self.command("apply", *selection, *approval, fails=True)
+        self.command("apply", *selection, *approval, fails=True)
         self.assertFalse(self.output.exists())
+        approval = ["--approve", self.command("preview", *selection)["digest"]]
         self.command("apply", *selection, *approval)
         self.command("apply", *selection, *approval, fails=True)
         self.assertEqual(self.output.read_text(), "topic\n")
@@ -198,7 +201,6 @@ class QueueTests(unittest.TestCase):
     def test_html_output_never_overwrites_a_profile_or_reviewed_source(self):
         original = self.profile.read_bytes()
         path = self.root / "projects"
-        path.mkdir()
         source = path / "README"
         source.write_text("existing")
         renderer = SimpleNamespace(render=lambda report: "<html>review</html>")
@@ -210,10 +212,40 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(source.read_text(), "existing")
         self.assertEqual((self.root / "review.html").read_text(), "<html>review</html>")
 
-    def test_partial_batch_cannot_replay_previous_success(self):
+    def pair(self):
         self.rows.append(dict(self.row, name="second"))
         ids = {row["name"]: row["id"] for row in self.command("scan")["items"]}
-        selection = ["--action", "remove-local", "--id", ids["topic"], "--id", ids["second"]]
+        return ["--action", "remove-local", "--id", ids["topic"], "--id", ids["second"]]
+
+    def test_changed_last_member(self):
+        selection = self.pair()
+        approval = ["--approve", self.command("preview", *selection)["digest"]]
+        writes = []
+        with patch.object(self.git, "apply", lambda row, profile: writes.append(row["name"])):
+            with patch.dict(self.rows[1], tip="changed"):
+                self.command("apply", *selection, *approval, fails=True)
+            self.assertEqual(writes, [])
+            self.command("apply", *selection, *approval, fails=True)
+            self.assertEqual(writes, [])
+
+    def test_order_errors_do_not_consume_approval(self):
+        selection = self.pair()
+        approval = ["--approve", self.command("preview", *selection)["digest"]]
+        self.command("apply", *selection[:2], *selection[4:], *selection[2:4], *approval, fails=True)
+        self.command("apply", *selection, *approval)
+        self.assertEqual(self.output.read_text(), "topic\nsecond\n")
+
+    def test_replaced_source_invalidates_retry_even_if_provider_row_is_unchanged(self):
+        selection = self.selection()
+        approval = ["--approve", self.command("preview", *selection)["digest"]]
+        original = Path(self.row["path"])
+        original.rename(self.root / "old")
+        original.mkdir()
+        self.command("apply", *selection, *approval, fails=True)
+        self.assertFalse(self.output.exists())
+
+    def test_partial_batch_cannot_replay_previous_success(self):
+        selection = self.pair()
         approval = ["--approve", self.command("preview", *selection)["digest"]]
 
         def change_second(row, profile):

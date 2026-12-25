@@ -14,6 +14,7 @@ from pathlib import Path
 
 import inventory
 import queue_accounting
+import queue_batch
 import recovery
 import reporting
 import run_archive
@@ -339,23 +340,44 @@ def _select(profile, expected, ids, action):
     return selected
 
 
+def _preflight(profile, scope, expected, ids, action):
+    cache = {}
+    rows = _select(dict(profile, _review_cache=cache), expected, ids, action)
+    proof = queue_batch.validate(rows, dict(cache, scope=scope, host=queue_batch.host()), action)
+    if _digest(load_profile(Path(scope["profile"]))) != scope["profile_digest"]:
+        raise ValueError("Changed profile")
+    return rows, proof
+
+
 def _apply(root, profile, scope, opts):
     if not re.fullmatch("[0-9a-f]{64}", opts.approve):
         raise ValueError("Invalid approval digest")
     plan = _read(root / f"preview-{opts.approve}.json")
-    if (_digest(plan) != opts.approve or plan["scope"] != scope or plan["action"] != opts.action
-            or opts.ids != [r["id"] for r in plan["items"]] or not 0 <= time.time() - plan["created"] <= LIFETIME):
+    if (_digest(plan) != opts.approve or plan["action"] != opts.action
+            or opts.ids != [r["id"] for r in plan["items"]]
+            or any(plan["scope"].get(k) != scope.get(k) for k in ("profile", "github", "remote", "multica_live"))
+            or plan.get("expires") != plan["created"] + LIFETIME or not plan.get("proof")
+            or not plan["created"] <= time.time() <= plan["expires"]):
         raise ValueError("Approval mismatch or expired preview")
     receipt = root / f"action-{opts.approve}.json"
     if receipt.exists():
         raise ValueError("Already attempted, scan and preview again")
     results = {}
-    for key in opts.ids:
+    for index, key in enumerate(opts.ids):
         try:
-            row, = _select(profile, plan["items"], [key], opts.action)
-            if _digest(load_profile(Path(scope["profile"]))) != scope["profile_digest"]:
+            if plan["scope"] != scope:
                 raise ValueError("Changed profile")
-            if not 0 <= time.time() - plan["created"] <= LIFETIME:
+            # Refresh the full batch before the first mutation. Later refreshes
+            # may omit completed members only, never change a retained copy.
+            pending, proof = _preflight(profile, scope, plan["items"], opts.ids[index:], opts.action)
+            expected = plan["proof"]
+            if proof["host"] != expected["host"] or proof["revision"] != expected["revision"]:
+                raise ValueError("Changed batch host or lifecycle evidence")
+            for offset, member in enumerate(proof["members"], index):
+                if member != expected["members"][offset]:
+                    raise ValueError(f"Changed source or recovery evidence for {member['id']}")
+            row = pending[0]
+            if not plan["created"] <= time.time() <= plan["expires"]:
                 raise ValueError("Expired preview")
             results[key] = {"status": "started", "at": time.time()}
             _write(receipt, results)
@@ -364,6 +386,7 @@ def _apply(root, profile, scope, opts):
             results[key] = {"status": "complete", "result": result}
         except Exception as exc:
             if not results:
+                _write(receipt, {item: {"status": "untouched", "error": str(exc)} for item in opts.ids})
                 raise
             results[key] = {"status": "failed", "error": str(exc)}
             _write(receipt, results)
@@ -381,13 +404,15 @@ def _review(root, profile, scope, opts):
     if (report["partial"] or report.get("multica_live", False) != profile["_multica_live"]
             or any(report.get(k) != v for k, v in scope.items())):
         raise ValueError("Run a complete scan with matching profile and flags")
-    items = _select(profile, report["items"], opts.ids, getattr(opts, "action", None))
     if opts.operation == "preview":
-        plan = {"scope": scope, "created": time.time(), "nonce": uuid.uuid4().hex,
-                    "action": opts.action, "items": items, "totals": _totals(items)}
+        items, proof = _preflight(profile, scope, report["items"], opts.ids, opts.action)
+        created = time.time()
+        plan = {"scope": scope, "created": created, "expires": created + LIFETIME, "nonce": uuid.uuid4().hex,
+                "action": opts.action, "items": items, "totals": _totals(items), "proof": proof}
         digest = _digest(plan)
         reporting._publish(root / f"preview-{digest}.json", _json(plan))
         return dict(plan, digest=digest)
+    items = _select(profile, report["items"], opts.ids, None)
     if opts.operation == "complete":
         target = root / "completed.json"
         entries = _read(target, {})
