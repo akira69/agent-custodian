@@ -4,7 +4,7 @@ import json
 import os
 import re
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import queue_core
@@ -220,17 +220,24 @@ def _job(run, issues, roots, errors):
         if not job[key]:
             errors.add("missing_" + key)
     issue = issues.get(job["issue_id"], {})
+    label = issue.get("identifier")
+    job["issue"] = label if isinstance(label, str) and label.isprintable() else ""
+    job["issue_project_id"] = issue["project_id"] if _id(issue.get("project_id")) else ""
     if not issue:
         errors.add("unmatched_issue")
     if not _id(issue.get("project_id")):
         errors.add("missing_issue_project_id")
-    elif issue["project_id"] != job["project_id"]:
+    elif job["project_id"] and issue["project_id"] != job["project_id"]:
         errors.add("project_mismatch")
     if not _id(issue.get("assignee_id")):
         errors.add("missing_assignee")
     elif issue["assignee_id"] != job["agent_id"]:
         reasons.add("assignment_changed")
     category = issue.get("status_category")
+    # Some CLIs return the workflow state as status_category as well as status.
+    # Require both to agree before recognizing a terminal state.
+    if category == "done" and issue.get("status") == "done":
+        category = "completed"
     if category in ("completed", "canceled", "cancelled") and issue.get("status") not in (
         "completed",
         "done",
@@ -241,7 +248,7 @@ def _job(run, issues, roots, errors):
         errors.add("issue_state_mismatch")
     if category not in ("completed", "canceled", "cancelled"):
         if category in (
-            "started",
+            "in_review", "blocked", "todo", "started",
             "unstarted",
             "backlog",
             "open",
@@ -319,9 +326,15 @@ def collect(roots: list, client, clock) -> dict:
     observations = [start]
     runs, issues, cursors, revision = _snapshot(client, errors, observations)
     jobs, holds = [], defaultdict(set)
+    gaps = Counter()
     for key in sorted(runs):
-        job = _job(runs[key], issues, roots, errors)
-        holds[job["issue_id"]].update(job["reasons"])
+        local = set()
+        job = _job(runs[key], issues, roots, local)
+        gaps.update(local)
+        # Propagate writers and retry/handoff holds across the issue. A failed
+        # past attempt or reassignment belongs to that attempt alone.
+        holds[job["issue_id"] or key].update(job["reasons"] - {"run_unfinished", "assignment_changed"})
+        job["reasons"].update(local)
         jobs.append(job)
     _, _, _, confirmed = _snapshot(client, errors, observations)
     if confirmed != revision:
@@ -337,9 +350,18 @@ def collect(roots: list, client, clock) -> dict:
     if any(type(t) not in (int, float) or not end - MAX_CAPTURE_SECONDS <= t <= end for t in observations):
         errors.add("stale_evidence")
     for job in jobs:
-        job["reasons"] = sorted(holds[job["issue_id"]] | errors)
+        job["reasons"] = sorted(job["reasons"] | holds[job["issue_id"] or job["run_id"]] | errors)
+    coverage = sorted(errors)
+    errors.update(gaps)
     return {
         "jobs": jobs,
+        "coverage": coverage,
+        "summary": {
+            "runs": len(jobs), "issues": len(issues),
+            "statuses": dict(Counter(j["status"] for j in jobs)),
+            "unverified_paths": len({p for j in jobs if not j["paths"] for p in j["claims"]}),
+            "field_gaps": dict(gaps),
+        },
         "revision": queue_core._digest([revision, jobs, sorted(errors)]),
         "started_at": start,
         "captured_at": end,

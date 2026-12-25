@@ -156,6 +156,8 @@ def review(items, sources, cache, partial):
             continue
         members = item.get("paths") or [p["path"] for p in job.get("paths", [])] or ([path] if path else [])
         inventory = files.get(path, [])
+        if kind == "worker-review":
+            inventory = cache["comparisons"][path]
         if details:
             inventory = list(details["files"].values())
         elif kind == "duplicate":
@@ -211,6 +213,7 @@ def review(items, sources, cache, partial):
             {
                 "id": item["id"],
                 "kind": kind,
+                **({"label": item["name"]} if kind in ("worker-group", "worker-review") else {}),
                 "path": path,
                 "members": members,
                 "volume": volume,

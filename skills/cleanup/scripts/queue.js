@@ -277,6 +277,19 @@ function dashboard(report) {
     }
     get('reviews').before(receipts)
   }
+  const worker=report.sources?.worker?.summary
+  if (worker && Number.isSafeInteger(worker.runs)) {
+    const summary=el('section')
+    summary.append(el('h2','Multica workspace review'),
+      el('p',worker.runs+' runs · '+worker.issues+' issues · '+worker.unverified_paths+' unverified paths'))
+    if (Number.isSafeInteger(worker.nominated)) summary.append(el('p',
+      worker.matching+' of '+worker.nominated+' nominated checkouts match the earlier restore catalogs. All remain held.'))
+    const gaps=el('details')
+    gaps.append(el('summary','Evidence gaps by run'))
+    for (const [gap,count] of Object.entries(worker.field_gaps || {})) gaps.append(el('p',gap+' · '+count))
+    summary.append(gaps)
+    get('overview').before(summary)
+  }
   if (report.review?.length) {
     get('reviews').hidden=false
     const select=get('filesystem')
@@ -299,7 +312,7 @@ function dashboard(report) {
       target.replaceChildren()
       reviewPages(target,view.rows,el,row=>{
         const box=el('details')
-        box.append(el('summary',[row.path || row.owner,row.id,
+        box.append(el('summary',[row.label || row.path || row.owner,row.id,
           size(row.eligible)+' eligible',row.holds[0] || row.next_check].join(' · ')))
         box.ontoggle=()=>{
           if (!box.open || box.querySelector('code')) return

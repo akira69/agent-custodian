@@ -9,6 +9,7 @@ import checkout_evidence
 import multica_live
 import queue_git
 import run_archive
+import worker_review
 import worker_roots
 
 RELEASE_HOLD = "Multica has no independent current owner release bound to this run and checkout identity"
@@ -42,13 +43,22 @@ def scan(profile: dict) -> list:
     evidence = multica_live.collect(roots, run_archive.run_tool, time.time)
     jobs = evidence.pop("jobs")
     profile.setdefault("_scan_cache", {})["worker"] = evidence
-    checkouts = {} if evidence["errors"] else checkout_evidence.inspect(jobs, queue_git.WorkerGit(profile), activity)
+    checkouts = {} if evidence["errors"] or profile.get("worker_reviews") else checkout_evidence.inspect(jobs, queue_git.WorkerGit(profile), activity)
     if checkouts and "archive" in profile:
         import queue_archive
 
         queue_archive.checkout_proofs(profile, checkouts)
     profile["_scan_cache"]["checkouts"] = checkouts
     profile["_scan_cache"]["volumes"] = {str(r["identity"][1]): r["filesystem_id"] for r in roots}
+    if profile.get("worker_reviews"):
+        rows = list(worker_review.nominated(profile, jobs, evidence, activity))
+        evidence["summary"].update(nominated=len(rows), matching=sum(r["comparison"]["matches"] for r in rows))
+        return rows
+    if evidence["errors"] and len(jobs) > 64:
+        groups = list(worker_review.groups(jobs))
+        if groups:
+            return groups
+        jobs = []
     rows = []
     if not jobs and evidence["errors"]:
         jobs = [{"run_id": "", "issue_id": "", "paths": [], "reasons": evidence["errors"]}]

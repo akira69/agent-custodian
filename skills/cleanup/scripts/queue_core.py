@@ -108,7 +108,7 @@ def _path(value):
 def load_profile(path):
     _outside_repo(path)
     profile = _read(path)
-    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files"}
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "worker_reviews"}
             or type(profile.get("version")) is not int or profile["version"] != 1
             or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
             or not isinstance(profile.get("multica", False), bool)):
@@ -118,6 +118,9 @@ def load_profile(path):
         cache_evidence.validate(profile["cache_files"])
     if "worker_roots" in profile:
         worker_roots.validate(profile["worker_roots"])
+    if "worker_reviews" in profile:
+        import worker_review
+        worker_review.validate(profile)
     for key in LISTS:
         values = profile.setdefault(key, [])
         check = _path if key in PATH_LISTS else _text

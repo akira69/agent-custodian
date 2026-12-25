@@ -11,7 +11,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "skills/cleanup"
 FILES = ("SKILL.md", "scripts/run_archive.py", "scripts/recovery.py",
          "scripts/diagnostics.py", "scripts/inventory.py", "scripts/multica_inventory.py", "scripts/reporting.py",
          "scripts/review.py", "scripts/agent_cleanup.py", "scripts/worker_roots.py",
-         "scripts/multica_live.py", "scripts/queue_worker.py", "scripts/checkout_evidence.py",
+         "scripts/multica_live.py", "scripts/worker_review.py", "scripts/queue_worker.py", "scripts/checkout_evidence.py",
          "scripts/checkout_archive.py", "scripts/cache_evidence.py", "scripts/package_evidence.py",
          "scripts/queue_cli.py", "scripts/queue_core.py", "scripts/queue_batch.py", "scripts/queue_receipts.py", "scripts/queue_accounting.py",
          "scripts/queue_capacity.py", "scripts/queue_git.py", "scripts/queue_git_actions.py",

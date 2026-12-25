@@ -98,6 +98,12 @@ def _summary(report, details=None):
                   v["after"], "net", v["net_change"], "reclaimed", v["confirmed_reclaimed"])
         for step in receipt["restore_steps"]:
             print("  ", review.safe(step))
+    worker = report["sources"].get("worker", {}).get("summary")
+    if worker:
+        print("Multica", worker["runs"], "runs,", worker["issues"], "issues,",
+              worker["unverified_paths"], "unverified paths")
+        if "nominated" in worker:
+            print(worker["matching"], "of", worker["nominated"], "local inventories match prior catalogs")
     for name, source in report["sources"].items():
         if source["error"]:
             print(name, review.safe(source["error"]), file=sys.stderr)
@@ -114,7 +120,7 @@ def _summary(report, details=None):
                   "extent sharing unknown," if result["sharing_unknown"] else "",
                   result["eligible"], "eligible,", result["reclaimed"], "reclaimed")
         for row in rows:
-            print(row["decision"], row["id"], review.safe(row["path"] or row["run_id"] or row["owner"]),
+            print(row["decision"], row["id"], review.safe(row.get("label") or row["path"] or row["run_id"] or row["owner"]),
                   row["allocated"], "allocated,", row["eligible"], "eligible",
                   review.safe(", ".join(row["holds"]) or row["next_check"]))
             if row["id"] == details:
