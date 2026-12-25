@@ -322,7 +322,7 @@ The profile queue can offer `retire-cache-file` only for those exact verified fi
 
 #### Receipts and interruptions
 
-Every attempted batch has a private version 1 receipt. Its ID is the preview digest. A fresh scan shows receipt IDs, restore instructions and volume measurements even after a source disappears. The signed free-space delta includes other writers. Archive, restore and same-volume quarantine earn zero reclaimed bytes. A successful removal reports `null` when attribution is unknown. Staging measures logical payload bytes written during provider execution, excluding queue metadata and the earlier read-only discovery passes.
+Every attempted batch has a private version 1 receipt. Its ID is the preview digest. A fresh scan shows receipt IDs, restore instructions and volume measurements even after a source disappears. The signed free-space delta includes other writers. Archive, restore and same-volume quarantine earn zero reclaimed bytes. A successful removal reports `null` when attribution is unknown. Staging measures logical payload bytes written during provider execution, excluding queue metadata and the earlier read-only discovery passes. An interrupted stage leaves its total unknown. The receipt preserves the bytes from completed stages in `staging_completed_bytes`. Unknown physical sharing contributes no eligible bytes.
 
 Read the full private receipt with `queue receipt --profile "$PROFILE" --receipt DIGEST`. Add `--redacted` to export anonymous outcome and byte counters. Keep full receipts, profiles and snapshots private.
 

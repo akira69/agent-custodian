@@ -212,8 +212,9 @@ function dashboard(report) {
       details.append(el('p','Confirmed reclaimed · '+(receipt.confirmed_reclaimed===null
         ? 'Unknown' : receipt.confirmed_reclaimed+' bytes')))
       for (const [volume,v] of Object.entries(receipt.volumes || {})) {
+        const staged=v.staging_bytes ?? ('unknown ('+(v.staging_completed_bytes ?? 0)+' completed)')
         details.append(el('p',volume+' · '+v.allocated+' allocated · '+v.shared+' known shared · '+
-          v.eligible+' eligible · '+v.staging_bytes+' staged · free '+(v.before ?? 'unknown')+
+          v.eligible+' eligible · '+staged+' staged · free '+(v.before ?? 'unknown')+
           ' to '+(v.after ?? 'unknown')+' · net '+(v.net_change ?? 'unknown')+' · reclaimed '+
           (v.confirmed_reclaimed ?? 'unknown')+' bytes'))
       }

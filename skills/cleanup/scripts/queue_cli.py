@@ -79,8 +79,11 @@ def _summary(report, details=None):
     for receipt in report.get("receipts", []):
         print("Receipt", review.safe(receipt["receipt_id"]), *receipt["states"])
         for volume, v in receipt["volumes"].items():
+            staged = v["staging_bytes"]
+            if staged is None:
+                staged = f"unknown ({v.get('staging_completed_bytes', 0)} completed)"
             print(review.safe(volume), v["allocated"], "allocated,", v["shared"], "known shared,",
-                  v["eligible"], "eligible,", v["staging_bytes"], "staged, free", v["before"], "to",
+                  v["eligible"], "eligible,", staged, "staged, free", v["before"], "to",
                   v["after"], "net", v["net_change"], "reclaimed", v["confirmed_reclaimed"])
         for step in receipt["restore_steps"]:
             print("  ", review.safe(step))

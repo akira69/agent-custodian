@@ -411,11 +411,11 @@ def remove_verified(entries, *, state=None, recheck=None):
         ordered.remove(marker)
         ordered.insert(-1, marker)
     for path in ordered:
+        inventory.guard_multica(state, path)
         if recheck:
             recheck(path)
         info = path.lstat()
         current = stamp(info)
-        inventory.guard_multica(state, path)
         # Removing children changes directory timestamps and size, never its device, inode or mode.
         if stat.S_ISDIR(info.st_mode) and entries[path][3:] == current[3:]:
             path.rmdir()

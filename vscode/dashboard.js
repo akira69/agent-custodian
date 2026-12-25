@@ -74,7 +74,9 @@ function queueDashboard(text) {
     (row.paths===undefined || strings(row.paths)) &&
     (row.pulls===undefined || (Array.isArray(row.pulls) && row.pulls.every(pr=>pr && typeof pr==='object')))
   const validMeasurements = volumes => volumes && typeof volumes==='object' && !Array.isArray(volumes) &&
-    Object.values(volumes).every(v=>v && [v.allocated,v.shared,v.eligible,v.staging_bytes].every(bytes) &&
+    Object.values(volumes).every(v=>v && [v.allocated,v.shared,v.eligible].every(bytes) &&
+      (v.staging_bytes===null || bytes(v.staging_bytes)) &&
+      (v.staging_completed_bytes===undefined || bytes(v.staging_completed_bytes)) &&
       [v.before,v.after,v.confirmed_reclaimed].every(n=>n===null || bytes(n)) &&
       (v.net_change===null || Number.isSafeInteger(v.net_change)))
   const validReceipt = row => row && strings([row.receipt_id,row.action]) && /^[a-f0-9]{64}$/.test(row.receipt_id) &&

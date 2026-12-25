@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"))
+import queue_archive
 import queue_core
 import queue_disk
 import queue_receipts
@@ -77,7 +78,11 @@ class Flow(unittest.TestCase):
             result = f.command("apply", *selection, "--approve", digest)
             self.assertEqual(result["confirmed_reclaimed"], 0)
 
-    def test_archive_only(self):
+    def start_patch(self, hook):
+        self.addCleanup(hook.stop)
+        return hook.start()
+
+    def archive_fixture(self):
         f = self.fixture(test_queue_archive.Archive)
         path = f.root / "profile.json"
         queue_core._write(
@@ -102,32 +107,116 @@ class Flow(unittest.TestCase):
             plan = run("preview", ids=[row["id"]], action=action)
             return run("apply", ids=[row["id"]], action=action, approve=plan["digest"])
 
-        with (
-            patch("queue_archive_io.check_tool"),
+        self.start_patch(patch("queue_archive_io.check_tool"))
+        self.start_patch(
             patch(
                 "queue_archive_io.crypt",
                 side_effect=lambda key, src, dest, **kwargs: shutil.copyfile(src, dest),
-            ),
+            )
+        )
+        return f, approve
+
+    def test_archive_only(self):
+        f, approve = self.archive_fixture()
+        result = approve("archive")
+        self.assertEqual(result["confirmed_reclaimed"], 0)
+        self.assertTrue(f.source.exists())
+        receipt = queue_core._read(next(f.state.rglob("action-*.json")))
+        self.assertTrue(receipt["members"][0]["archive_digest"])
+        self.assertGreater(
+            sum(v["staging_bytes"] for v in receipt["volumes"].values()), 0
+        )
+        self.assertNotIn("key_id", json.dumps(receipt))
+        restored = approve("restore-archive")
+        (item,) = restored["results"].values()
+        self.assertEqual(
+            item["result"]["receipt"], receipt["outcomes"][0]["result"]["receipt"]
+        )
+        self.assertEqual(
+            (Path(item["result"]["restored"]) / "result.log").read_bytes(),
+            (f.source / "result.log").read_bytes(),
+        )
+        self.assertEqual(restored["confirmed_reclaimed"], 0)
+
+    def test_archive_allocations_and_uncertain_sharing(self):
+        f, approve = self.archive_fixture()
+        shutil.copytree(f.source, f.other / f.source.name)
+        archive = approve("archive")
+        self.assertGreater(sum(v["allocated"] for v in archive["volumes"].values()), 0)
+        retired = approve("retire")
+        self.assertFalse(retired["failed"])
+        (measured,) = [v for v in retired["volumes"].values() if v["allocated"]]
+        self.assertTrue(measured["sharing_unknown"])
+        self.assertEqual(measured["eligible"], 0)
+
+    def test_staging_persisted_on_failure_after_publication(self):
+        f, approve = self.archive_fixture()
+        with patch.object(
+            queue_archive, "_verify", side_effect=ValueError("post-publication failure")
         ):
             result = approve("archive")
-            self.assertEqual(result["confirmed_reclaimed"], 0)
-            self.assertTrue(f.source.exists())
-            receipt = queue_core._read(next(f.state.rglob("action-*.json")))
-            self.assertTrue(receipt["members"][0]["archive_digest"])
-            self.assertGreater(
-                sum(v["staging_bytes"] for v in receipt["volumes"].values()), 0
-            )
-            self.assertNotIn("key_id", json.dumps(receipt))
-            restored = approve("restore-archive")
-            (item,) = restored["results"].values()
-            self.assertEqual(
-                item["result"]["receipt"], receipt["outcomes"][0]["result"]["receipt"]
-            )
-            self.assertEqual(
-                (Path(item["result"]["restored"]) / "result.log").read_bytes(),
-                (f.source / "result.log").read_bytes(),
-            )
-            self.assertEqual(restored["confirmed_reclaimed"], 0)
+        self.assertTrue(result["failed"])
+        (package,) = f.target.glob("*.tar.gpg")
+        journal = queue_core._read(next(f.state.rglob("action-*.json")))
+        self.assertEqual(
+            sum(v["staging_bytes"] for v in journal["volumes"].values()),
+            package.stat().st_size * 2,
+        )
+        self.assertTrue(f.source.exists())
+
+    def test_partial_stage_is_unknown(self):
+        f, approve = self.archive_fixture()
+
+        def partial(key, src, dest, **kwargs):
+            dest.write_bytes(b"partial")
+            raise OSError("stopped")
+
+        with patch("queue_archive_io.crypt", side_effect=partial):
+            result = approve("archive")
+        self.assertTrue(result["failed"])
+        journal = queue_core._read(next(f.state.rglob("action-*.json")))
+        (volume,) = [
+            v for v in journal["volumes"].values() if v["staging_bytes"] is None
+        ]
+        self.assertGreater(volume["staging_completed_bytes"], 0)
+        self.assertTrue(f.source.exists())
+
+    def test_final_digest_can_introduce_a_hold_or_expiry(self):
+        for change in ("hold", "expiry", "recovery"):
+            with self.subTest(change=change):
+                self.check_final_digest(change)
+
+    def check_final_digest(self, change):
+        f, approve = self.archive_fixture()
+        retained = shutil.copytree(f.source, f.other / f.source.name)
+        approve("archive")
+        target = f.source / "result.log"
+        original = target.read_bytes()
+        digest = queue_disk._digest
+        triggered = []
+        clock = self.start_patch(
+            patch("queue_archive.time.time", return_value=1900000000)
+        )
+
+        def after_hash(path, stamp):
+            result = digest(path, stamp)
+            if path == target and not triggered:
+                (receipt,) = f.state.rglob("archives/*.json")
+                if queue_core._read(receipt)["status"] == "retiring":
+                    triggered.append(change)
+                    if change == "hold":
+                        (f.source / ".keep").touch()
+                    elif change == "expiry":
+                        clock.return_value += 901
+                    else:
+                        (retained / target.name).write_bytes(b"changed")
+            return result
+
+        with patch.object(queue_disk, "_digest", side_effect=after_hash):
+            result = approve("retire")
+        self.assertEqual(triggered, [change])
+        self.assertTrue(result["failed"])
+        self.assertEqual(target.read_bytes(), original)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux cache proofs")
     def test_exact_cache_and_redacted_export(self):

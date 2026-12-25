@@ -2,8 +2,10 @@
 
 import shutil
 import time
+from collections import defaultdict
 from pathlib import Path
 
+import queue_accounting
 import queue_batch
 
 RETIRE = {"retire", "retire-cache-file", "retire-checkout"}
@@ -123,6 +125,7 @@ def redacted(receipt):
         "shared",
         "eligible",
         "staging_bytes",
+        "staging_completed_bytes",
         "before",
         "after",
         "net_change",
@@ -142,8 +145,13 @@ def redacted(receipt):
 class Measurements:
     """Observe source, staging and archive filesystems only after successful preflight."""
 
-    def __init__(self, plan, profile):
+    def __init__(self, plan, profile, observations):
         self.paths = {}
+        self.pending_stages = 0
+        by_owner = defaultdict(list)
+        for owner, observation in observations.values():
+            by_owner[owner].append(observation)
+        seen = set()
         self.volumes = {}
         for row, member in zip(plan["items"], plan["proof"]["members"]):
             location = member["location"]
@@ -158,13 +166,24 @@ class Measurements:
             if volume != location["volume"]:
                 raise ValueError("Source volume changed")
             stats = self.volumes[volume]
-            # Allocation can settle asynchronously. It is a measurement, never identity evidence.
+            # Reuse the preflight walk. Allocation may settle after preview and
+            # cannot be inferred from a provider's logical bytes or savings.
+            inventory = by_owner[row["path"]]
             if row.get("cache_verified"):
-                stats["allocated"] += path.lstat().st_blocks * 512
-            else:
-                stats["allocated"] += row.get("allocated", row.get("savings", 0))
-            stats["shared"] += row.get("shared", 0)
-            stats["eligible"] += row.get("savings", 0)
+                inventory = [observations[row["path"]][1]]
+            sample = {
+                "filesystem_id": volume,
+                "inventory": inventory,
+                "verified": plan["action"] in RETIRE,
+                "holds": [],
+                "partial": False,
+            }
+            fresh = set()
+            totals = queue_accounting._measure(sample, seen, fresh)
+            seen.update(fresh)
+            for field in ("allocated", "shared", "eligible"):
+                stats[field] += totals[field]
+            stats["sharing_unknown"] |= totals["sharing_unknown"] or not inventory
         self.staging = self._add(Path(profile["_state"]))
         if plan["items"][0]["provider"] == "archive" and "archive" in profile:
             self._add(Path(profile["archive"]["destination"]))
@@ -177,19 +196,27 @@ class Measurements:
                 "before": shutil.disk_usage(path).free,
                 "after": None,
                 "staging_bytes": 0,
+                "staging_completed_bytes": 0,
                 "allocated": 0,
                 "shared": 0,
                 "eligible": 0,
                 "competing_writers": None,
-                "sharing_unknown": True,
+                "sharing_unknown": False,
             }
         return volume
 
     def staged(self, size):
-        self.volumes[self.staging]["staging_bytes"] += size
+        stats = self.volumes[self.staging]
+        if size is None:
+            self.pending_stages += 1
+        else:
+            self.pending_stages -= 1
+            stats["staging_completed_bytes"] += size
+        stats["staging_bytes"] = (
+            None if self.pending_stages else stats["staging_completed_bytes"]
+        )
 
-    def update(self, result):
-        self.staged(result.get("staging_bytes", 0))
+    def update(self):
         for key, path in self.paths.items():
             try:
                 if key != queue_batch._location(path)["volume"]:

@@ -346,8 +346,9 @@ def _select(profile, expected, ids, action):
     return selected
 
 
-def _preflight(profile, scope, expected, ids, action):
-    cache = {}
+def _preflight(profile, scope, expected, ids, action, cache=None):
+    if cache is None:
+        cache = {}
     rows = _select(dict(profile, _review_cache=cache), expected, ids, action)
     proof = queue_batch.validate(rows, dict(cache, scope=scope, host=queue_batch.host()), action)
     if _digest(load_profile(Path(scope["profile"]))) != scope["profile_digest"]:
@@ -419,6 +420,10 @@ def _apply(root, profile, scope, opts):
         _write(receipt, data)
         return data
 
+    def stage(size):
+        measurements.staged(size)
+        persist()
+
     for index, key in enumerate(opts.ids):
         outcome = outcomes[index]
         try:
@@ -426,7 +431,8 @@ def _apply(root, profile, scope, opts):
                 raise ValueError("Changed profile")
             # Refresh the full batch before the first mutation. Later refreshes
             # may omit completed members only, never change a retained copy.
-            pending, proof = _preflight(profile, scope, plan["items"], opts.ids[index:], opts.action)
+            cache = {}
+            pending, proof = _preflight(profile, scope, plan["items"], opts.ids[index:], opts.action, cache)
             expected = plan["proof"]
             if proof["host"] != expected["host"] or proof["revision"] != expected["revision"]:
                 raise ValueError("Changed batch host or lifecycle evidence")
@@ -437,7 +443,7 @@ def _apply(root, profile, scope, opts):
             if not plan["created"] <= time.time() <= plan["expires"]:
                 raise ValueError("Expired preview")
             if index == 0:
-                measurements = queue_receipts.Measurements(plan, profile)
+                measurements = queue_receipts.Measurements(plan, profile, cache.get("measurements", {}))
             provider = importlib.import_module("queue_" + row["provider"])
             # This persisted state is also the recovery decision after a hard exit.
             outcome.update(state="uncertain", started=time.time())
@@ -447,17 +453,17 @@ def _apply(root, profile, scope, opts):
             item = dict(row)
             item.pop("worker_revision", None)
             active = dict(profile, _queue_actions=True, _expires=plan["expires"],
-                          _staging=measurements.staged)
+                          _staging=stage)
             if profile.get("worker_roots"):
                 active["managed_roots"] = profile["managed_roots"] + [r["path"] for r in profile["worker_roots"]]
             if not plan["created"] <= time.time() <= plan["expires"]:
                 raise ValueError("Expired preview")
             result = provider.apply(item, active) or {}
-            measurements.update(result)
+            measurements.update()
         except Exception as exc:
             outcome.update(error=type(exc).__name__, stopped=time.time())
             if measurements and outcome["state"] == "uncertain":
-                measurements.update({})
+                measurements.update()
             journal = persist()
             if not results and outcome["state"] == "untouched":
                 raise
