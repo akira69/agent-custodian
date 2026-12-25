@@ -231,7 +231,7 @@ def compare(path, root, catalog, activity):
     return inventory
 
 
-def nominated(profile, jobs, evidence, activity):
+def nominated(profile, jobs, evidence, activity, clock):
     """A local receipt binds a comparison target only. It cannot release a managed job."""
     runs = {job["run_id"]: job for job in jobs}
     cache = profile["_scan_cache"]["comparisons"] = {}
@@ -254,6 +254,13 @@ def nominated(profile, jobs, evidence, activity):
         inventory = []
         state = "Run, issue or runtime mismatch"
         if (
+            not 0
+            <= clock() - evidence["started_at"]
+            <= multica_live.MAX_CAPTURE_SECONDS
+        ):
+            reasons.add("stale_evidence")
+            state = "Scheduler evidence expired before local comparison"
+        elif (
             job.get("runtime_id") == spec["runtime_id"]
             and job.get("issue_id") == spec["issue_id"]
             and job.get("status") == "completed"

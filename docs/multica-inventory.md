@@ -125,3 +125,22 @@ does not assume that any particular version supplies them.
 A partial scan suppresses all actions. Review coverage gaps before considering
 a fresh scan. The offline inventory projection and its enrollment files remain
 independent of this flow.
+
+## Compact review for older Multica clients
+
+Use `queue scan --multica-live --profile PROFILE --json --html REPORT` with enrolled roots. A partial inventory over 64 runs groups relevant claims by issue and retains active or queued writers. The overall counts, run states and missing-field counts in `sources.worker.summary` cover the roster, including unrelated history. Group rows include the run IDs and claimed paths. These paths are hints. The scanner never uses an unverified claim to open a checkout. Missing fields on a different job no longer appear as individual defects on every run. Any incomplete coverage still blocks approvals.
+
+### Compare an exact list with earlier restore evidence
+
+A private profile can opt in to reading the contents of specific checkouts by adding a nonempty `worker_reviews` list alongside `worker_roots`. Each entry requires the following values.
+
+| Field | Meaning |
+| --- | --- |
+| `path` | Exact absolute directory under one pinned worker root. Overlaps are rejected. |
+| `run_id`, `issue_id`, `runtime_id` | Full UUIDs from the original trusted run assignment. Never derive these from a folder name. |
+| `receipt` | Absolute path of a private local restore receipt outside Git and the enrolled worker roots. |
+| `sha256` | Lowercase digest of the exact receipt bytes, pinned from the trusted recovery inventory. |
+
+The receipt must record `restored` as true, `run` as the full run ID, `issue` as the issue identifier, `source` as the exact path, `files` as the regular-file count, and `catalog` and `catalog_sha256` as the adjacent private manifest filename and digest. The filename is `manifest.json` or an opaque alphanumeric, dash or underscore prefix followed by `.manifest.json`. Catalog keys are every relative path, including `.` for the root. Each value is an array containing the full Unix mode including type, UID, GID, nanosecond modification time, byte count and SHA-256. Directory byte count and digest are null. The synthetic fixture in `tests/test_worker_review.py` illustrates the format.
+
+In this mode the report lists only nominated worker comparisons. The scanner checks full IDs, issue project, terminal state, conflicting writers across issues, mount identity, local activity, markers, exact files and metadata. It rechecks file identity stamps and scheduler evidence. A mismatch or expired snapshot keeps the result on hold. This is an advisory comparison against a local historical catalog. It does not authenticate the original upload, read the NAS, check external Git consumers, establish an independent retained copy or grant ownership release. It exposes no retirement action. Keep all profiles, receipts, catalogs and reports private. Never manufacture a restore receipt from current local contents.

@@ -51,7 +51,7 @@ def scan(profile: dict) -> list:
     profile["_scan_cache"]["checkouts"] = checkouts
     profile["_scan_cache"]["volumes"] = {str(r["identity"][1]): r["filesystem_id"] for r in roots}
     if profile.get("worker_reviews"):
-        rows = list(worker_review.nominated(profile, jobs, evidence, activity))
+        rows = list(worker_review.nominated(profile, jobs, evidence, activity, time.time))
         # Long comparisons can outlast the scheduler observation. Re-read
         # after hashing and discard the entire comparison on lifecycle drift.
         if any(r["comparison"]["matches"] for r in rows):
@@ -64,7 +64,7 @@ def scan(profile: dict) -> list:
                     evidence[field] = sorted(set(evidence[field]) | {reason})
                 for job in jobs:
                     job["reasons"] = sorted(set(job["reasons"]) | {reason})
-                rows = list(worker_review.nominated(profile, jobs, evidence, activity))
+                rows = list(worker_review.nominated(profile, jobs, evidence, activity, time.time))
         evidence["summary"].update(nominated=len(rows), matching=sum(r["comparison"]["matches"] for r in rows),
                                    shallow=sum(r["comparison"]["shallow"] for r in rows))
         return rows

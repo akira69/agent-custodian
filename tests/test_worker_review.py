@@ -223,3 +223,28 @@ class Review(unittest.TestCase):
         self.assertFalse(row["comparison"]["matches"])
         self.assertIn("changed_roster", row["comparison"]["gaps"])
         self.assertEqual(row["bytes"], 0)
+
+    def test_expired_evidence_stops_before_next_target(self):
+        import worker_review
+
+        job = live.live.collect(
+            self.profile["_worker_roots"], self.client, lambda: 100
+        )["jobs"][0]
+        evidence = {"coverage": ["incomplete_issue_fields"], "started_at": 100}
+        self.profile["worker_reviews"].append(dict(self.target))
+        clock = [100]
+        calls = []
+
+        def compare(*args):
+            calls.append(1)
+            clock[0] += live.live.MAX_CAPTURE_SECONDS + 1
+            return [{"bytes": 3}]
+
+        with patch("worker_review.compare", compare):
+            rows = list(
+                worker_review.nominated(
+                    self.profile, [job], evidence, lambda p: [], lambda: clock[0]
+                )
+            )
+        self.assertEqual(len(calls), 1)
+        self.assertIn("stale_evidence", rows[1]["comparison"]["gaps"])
