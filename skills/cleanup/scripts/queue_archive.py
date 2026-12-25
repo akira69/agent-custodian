@@ -408,3 +408,14 @@ def apply(row, profile):
                         return _archive(profile, item, fd, key, Path(tmp))
                     return _recover(profile, item, fd, key, Path(tmp))
     raise ValueError("Archive action unavailable or evidence changed")
+
+
+def verify_checkout(profile, record, destination):
+    """Bind a private signed receipt to trusted runtime settings. Never called on scan."""
+    import checkout_archive
+
+    try:
+        parts = [part["package"] for part in record["parts"]]
+    except (TypeError, KeyError):
+        parts = []
+    return checkout_archive.verify({"profile": profile, "record": record}, parts, destination)

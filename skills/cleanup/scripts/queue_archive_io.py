@@ -163,7 +163,7 @@ class _DigestReader:
         return block
 
 
-def pack(source, output, files, stamps):
+def pack(source, output, files, stamps, *, opener=None):
     """Only encode the reviewed inventory. No implicit recursion or link handling."""
     with tarfile.open(output, "x:", format=tarfile.PAX_FORMAT) as tar:
         for name in sorted(files, key=lambda name: (name != ".", name)):
@@ -177,7 +177,7 @@ def pack(source, output, files, stamps):
                 tar.addfile(item)
             else:
                 item.size = entry["size"]
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                fd = opener(path) if opener else os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, "rb") as handle:
                     before = os.fstat(fd)
                     if not stat.S_ISREG(before.st_mode) or run_archive.stamp(before) != stamps[path]:
@@ -192,7 +192,7 @@ def pack(source, output, files, stamps):
                         raise ValueError("Archive source changed during packing")
 
 
-def extract(payload, destination, files):
+def extract_members(payload, destination, files):
     """Never trust a tar member for a path, attributes, size, link or device."""
     seen = set()
     with tarfile.open(payload, "r:") as tar:
@@ -227,6 +227,10 @@ def extract(payload, destination, files):
         path = destination / name
         os.chmod(path, stat.S_IMODE(info["mode"]))
         os.utime(path, ns=(info["mtime_ns"], info["mtime_ns"]))
+
+
+def extract(payload, destination, files):
+    extract_members(payload, destination, files)
     if recovery.inventory(destination, run=True)[0] != files:
         raise ValueError("Restored contents or metadata differ")
 

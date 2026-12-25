@@ -1,5 +1,6 @@
 """Advisory worker findings, never an action provider."""
 
+import os
 import time
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import checkout_evidence
 import multica_live
 import queue_git
 import run_archive
+import worker_roots
 
 
 def scan(profile: dict) -> list:
@@ -89,3 +91,37 @@ def _summary(row):
                 remote_default=tip(row["remote_default"]),
                 checkpoints={k: tip(v) for k, v in list(row["checkpoints"].items())[:12]},
                 checkpoint_count=len(row["checkpoints"]))
+
+
+def archive_source(profile, identity):
+    """Require a current full scan, including the still-open worker root pin."""
+    cache = profile["_scan_cache"]
+    worker = cache["worker"]
+    row = cache["checkouts"][identity]
+    if (not profile.get("_multica_live") or worker["errors"] or not worker["revision"]
+            or row["identity"] != identity or row["incomplete"] or not row["local"]["independent"]
+            or row["providers"] or row["consumers"] or row["dependencies"]):
+        raise ValueError("Incomplete checkout, unsupported link or live dependency")
+    # Custom refs and missing remote commits are exactly what the archive must
+    # preserve. All operational holds and unknown evidence remain blocking.
+    if any(not reason.startswith(("custom ref ", "default branch ", "dangling object ", "stash ",
+                                  "unstaged ", "staged ", "untracked ", "ignored "))
+           for reason in row["reasons"]):
+        raise ValueError("Checkout is held")
+    path = Path(row["path"])
+    roots = [root for root in profile["_worker_roots"] if Path(root["root"]) in path.parents]
+    if len(roots) != 1:
+        raise ValueError("Unpinned checkout")
+    root = roots[0]
+    current = os.open(root["root"], os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        st = os.fstat(current)
+        observed = (worker_roots.LinuxProbe().mount_id(current), st.st_dev, st.st_ino)
+        if observed != tuple(root["identity"]) or not os.path.samestat(st, os.fstat(root["fd"])):
+            raise ValueError("Changed worker root")
+        with checkout_evidence._directory(root, path) as fd:
+            if not os.path.samestat(os.fstat(fd), path.lstat()) or activity(path):
+                raise ValueError("Changed or active checkout")
+    finally:
+        os.close(current)
+    return row, root
