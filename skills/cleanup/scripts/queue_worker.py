@@ -11,6 +11,27 @@ import queue_git
 import run_archive
 import worker_roots
 
+RELEASE_HOLD = "Multica has no independent current owner release bound to this run and checkout identity"
+
+
+def require_release(action, row, job, worker, release_provider, now):
+    """Validate a fresh, independent service response. No production provider exists yet."""
+    if (action not in {"archive-checkout", "restore-checkout", "retire-checkout"}
+            or not callable(release_provider) or worker.get("errors") != [] or not worker.get("revision")
+            or job.get("reasons") != [] or job.get("incomplete") or row.get("incomplete")
+            or row.get("reasons") != [] or not row.get("identity") or not row.get("proof_id")
+            or any(not row.get(k) or row[k] != job.get(k) for k in ("run_id", "issue_id", "project_id"))
+            or not any(p["path"] == row["path"] for p in job.get("paths", []))):
+        raise ValueError(RELEASE_HOLD)
+    expected = {"action": action, "run_id": row["run_id"], "identity": row["identity"],
+                    "proof_id": row["proof_id"], "revision": worker["revision"]}
+    release = release_provider(**expected)
+    if (not isinstance(release, dict) or release.get("released") is not True
+            or any(release.get(k) != v for k, v in expected.items())
+            or type(release.get("issued")) not in (int, float) or type(release.get("expires")) not in (int, float)
+            or not release["issued"] <= now < release["expires"] <= release["issued"] + 900):
+        raise ValueError(RELEASE_HOLD)
+
 
 def scan(profile: dict) -> list:
     if not profile.get("_multica_live"):
@@ -87,7 +108,7 @@ def _summary(row):
                 bytes=sum(f["bytes"] for f in files), allocated=sum(f["allocated"] for f in files),
                 shared=sum(f["allocated"] for f in files if f["links"] > 1),
                 savings=0, status=status, action="",
-                reason=", ".join(summary["reasons"]) or "Verify independent recovery and restored archive",
+                release_hold=RELEASE_HOLD, reason=", ".join([*summary["reasons"], RELEASE_HOLD]),
                 remote_default=tip(row["remote_default"]),
                 checkpoints={k: tip(v) for k, v in list(row["checkpoints"].items())[:12]},
                 checkpoint_count=len(row["checkpoints"]))

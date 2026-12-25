@@ -186,15 +186,16 @@ def review(items, sources, cache, partial):
         if item.get("deferred_until"):
             holds.append("Deferred by owner")
         verified = (
-            kind == "retire"
+            (kind == "retire" and item["action"] == "retire"
+             or kind == "cache-review" and item["action"] == "retire-cache-file" and item.get("cache_verified"))
             and item["status"] == "ready"
-            and item["action"] == "retire"
             and bool(item.get("independent") and item.get("receipt_digest"))
         )
         retained = item.get("independent", {}).get("path", "")
         recovery = item.get("recovery", "")
         missing = [] if verified or item.get("cache_verified") else ["Independent recovery and verified restore required"]
         if kind == "worker-checkout":
+            holds.append(item.get("release_hold", "Current run and checkout ownership release required"))
             missing.append("Current owner release and complete checkout archive required")
         rows.append(
             {

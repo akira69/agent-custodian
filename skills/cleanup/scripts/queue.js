@@ -8,6 +8,7 @@ const actions = new Map([
   ['restore-remote','Restore GitHub branch'],['restore-worktree','Restore checkout'],
   ['quarantine','Quarantine output'],['restore-output','Restore output'],
   ['update-agents','Update AGENTS.md'],['archive','Archive and verify'],
+  ['retire-cache-file','Retire verified cache file'],
   ['restore-archive','Restore archive'],['retire','Retire verified local copy']
 ])
 
@@ -123,6 +124,7 @@ function selection(report) {
   const selected = new Set()
   const eligible = row => !report.advisory && report.partial === false && row.status === 'ready' &&
     actions.has(row.action) && validId(row.id) &&
+    (row.action!=='retire-cache-file' || (row.provider==='disk' && row.kind==='cache-review' && row.cache_verified===true)) &&
     (!row.action.endsWith('-remote') || (report.github === true && report.remote === true))
   function toggle(row,checked) {
     if (checked && eligible(row)) selected.add(row)
@@ -133,7 +135,7 @@ function selection(report) {
     for (const action of actions.keys()) {
       const rows = [...selected].filter(row=>row.action===action)
       if (rows.length) result.push('python3 -B "$CLI" queue preview --profile "$PROFILE"'+flags(report)+
-        ' --action '+action+rows.map(row=>' --id '+row.id).join(''))
+        (report.multica_live===true ? ' --multica-live' : '')+' --action '+action+rows.map(row=>' --id '+row.id).join(''))
     }
     return result
   }
@@ -200,6 +202,25 @@ function dashboard(report) {
     const node = el('button',title)
     node.onclick = onclick
     return node
+  }
+  if (report.receipts?.length) {
+    const receipts=el('section')
+    receipts.append(el('h2','Action receipts'))
+    for (const receipt of report.receipts) {
+      const details=el('details')
+      details.append(el('summary',receipt.action+' · '+receipt.states.join(', ')+' · '+receipt.receipt_id))
+      details.append(el('p','Confirmed reclaimed · '+(receipt.confirmed_reclaimed===null
+        ? 'Unknown' : receipt.confirmed_reclaimed+' bytes')))
+      for (const [volume,v] of Object.entries(receipt.volumes || {})) {
+        details.append(el('p',volume+' · '+v.allocated+' allocated · '+v.shared+' known shared · '+
+          v.eligible+' eligible · '+v.staging_bytes+' staged · free '+(v.before ?? 'unknown')+
+          ' to '+(v.after ?? 'unknown')+' · net '+(v.net_change ?? 'unknown')+' · reclaimed '+
+          (v.confirmed_reclaimed ?? 'unknown')+' bytes'))
+      }
+      for (const step of receipt.restore_steps) details.append(el('p',step))
+      receipts.append(details)
+    }
+    get('reviews').before(receipts)
   }
   if (report.review?.length) {
     get('reviews').hidden=false

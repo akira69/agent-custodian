@@ -393,7 +393,7 @@ def store(run, entries, destination, identity, *, state=None):
         return remote, expected
 
 
-def remove_verified(entries, *, state=None):
+def remove_verified(entries, *, state=None, recheck=None):
     import inventory
 
     if state is None:
@@ -404,7 +404,15 @@ def remove_verified(entries, *, state=None):
             inventory.require_local(state, path.parent, entries)
             break
     # A late addition must survive even if it arrives during cleanup.
-    for path in sorted(entries, reverse=True):
+    ordered = sorted(entries, reverse=True)
+    if recheck:
+        # Preserve the authorization marker through the last payload check.
+        marker = ordered[-1] / ".archive-ready"
+        ordered.remove(marker)
+        ordered.insert(-1, marker)
+    for path in ordered:
+        if recheck:
+            recheck(path)
         info = path.lstat()
         current = stamp(info)
         inventory.guard_multica(state, path)

@@ -219,7 +219,9 @@ def _archive(profile, spec, digest, size):
         nas._capacity(state, record["files"])
         with tempfile.TemporaryDirectory(dir=state) as scratch:
             destination = Path(scratch) / "comparison"
-            nas._verify(fd, key, record, Path(scratch), destination)
+            staging = nas._verify(fd, key, record, Path(scratch), destination)
+            if "_staging" in profile:
+                profile["_staging"](staging)
             restored = destination / relative
             if (
                 restored.resolve(strict=True) != restored

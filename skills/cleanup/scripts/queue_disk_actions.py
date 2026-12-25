@@ -2,6 +2,7 @@
 
 import os
 import stat
+import time
 from pathlib import Path
 
 import inventory
@@ -187,3 +188,40 @@ def execute(item, policy, recheck):
         else:
             raise ValueError("Unsupported disk action")
         return {"restored": str(path), "receipt": item["receipt"]}
+
+
+def retire_cache_file(row, policy, recheck):
+    """Allow only the coordinator's typed, enrolled, single-file action."""
+    import queue_disk
+
+    profile = policy.profile
+    path = Path(row["path"])
+    if (not profile.get("_queue_actions") or not profile.get("_expires")
+            or row["action"] != "retire-cache-file" or path not in policy.cache_files):
+        raise ValueError("Missing approved cache selection")
+    retained = Path(row["independent"]["path"])
+    with recovery.claim(policy.state, [path, retained]):
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            recheck(row, profile)
+            inventory.guard_multica(policy.state, path, retained)
+            recovery._idle(retained)
+            if (queue_disk._digest(retained, tuple(row["independent"]["stamp"])) != row["sha256"]
+                    or queue_disk._digest(path, tuple(row["file_stamp"])) != row["sha256"]):
+                raise ValueError("Changed cache contents")
+            Policy(profile).check(path, idle=True, cache_file=True)
+            if "marker" in row and list(run_archive.stamp(Path(row["marker"]).lstat())) != row["marker_stamp"]:
+                raise ValueError("Changed cache archive marker")
+            if (not os.path.samestat(os.fstat(parent), path.parent.lstat())
+                    or list(run_archive.stamp(retained.lstat())) != row["independent"]["stamp"]
+                    or time.time() > profile["_expires"]):
+                raise ValueError("Changed cache parent, recovery or expired approval")
+            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                    or list(run_archive.stamp(info)) != row["file_stamp"]):
+                raise ValueError("Cache identity changed before removal")
+            os.unlink(path.name, dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+    return {"retired": str(path), "confirmed_freed_bytes": None}

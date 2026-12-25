@@ -15,13 +15,14 @@ from pathlib import Path
 import inventory
 import queue_accounting
 import queue_batch
+import queue_receipts
 import recovery
 import reporting
 import run_archive
 import worker_roots
 
 ACTIONS = {
-    "disk": {"quarantine", "update-agents", "restore-worktree", "restore-output"},
+    "disk": {"retire-cache-file", "quarantine", "update-agents", "restore-worktree", "restore-output"},
     "git": {"remove-local", "remove-remote", "remove-worktree", "restore-local", "restore-remote"},
     "archive": {"archive", "restore-archive", "retire"},
     "worker": set(),
@@ -317,9 +318,11 @@ def _scan(root, profile, scope):
     report = dict(version=1, **scope, scanned_at=now, last_good=last.get("scanned_at") if partial else now,
                   partial=partial, sources=sources, items=items, totals=_totals(items),
                   protected_paths=profile["protected_paths"], protected_branches=profile["protected_branches"])
+    report["scan_id"] = uuid.uuid4().hex
+    report["receipts"] = [queue_receipts.summary(r) for r in _journals(root)]
     report["review"] = reviews
     report["totals"]["review"] = queue_accounting.summarize(report["review"])
-    reporting._publish(root / f"scan-{uuid.uuid4().hex}.json", _json(report))
+    reporting._publish(root / f"scan-{report['scan_id']}.json", _json(report))
     _write(root / "current.json", report)
     if not partial:
         _write(root / "last-good.json", report)
@@ -352,6 +355,45 @@ def _preflight(profile, scope, expected, ids, action):
     return rows, proof
 
 
+def _journals(root):
+    for path in sorted(root.glob("action-*.json")):
+        data = _read(path)
+        if data.get("version") == 1:
+            if path.name != f"action-{data['receipt_id']}.json":
+                raise ValueError("Receipt identity mismatch")
+            yield data
+        elif any(item.get("status") in {"started", "failed"} for item in data.values()):
+            # Historical receipts did not record ordered membership or an explicit intent state.
+            yield {"receipt_id": path.stem[7:], "action": "legacy",
+                       "outcomes": [{"state": "uncertain"}], "members": [], "confirmed_reclaimed": 0}
+
+
+def _reconciliation(root, created):
+    for journal in _journals(root):
+        states = {o["state"] for o in journal["outcomes"]}
+        if "uncertain" in states or states == {"complete", "untouched"}:
+            digest = journal["receipt_id"]
+            ack = _read(root / f"reconciled-{digest}.json", {})
+            if ack.get("journal") != _digest(journal) or ack["at"] >= created:
+                raise ValueError(f"Inspect and reconcile receipt {digest}, then scan again")
+
+
+def _receipt_command(root, opts):
+    if not re.fullmatch("[0-9a-f]{64}", opts.receipt):
+        raise ValueError("Invalid receipt ID")
+    journal = next((r for r in _journals(root) if r["receipt_id"] == opts.receipt), None)
+    if not journal:
+        raise ValueError("Receipt unavailable")
+    if opts.operation == "receipt":
+        return queue_receipts.redacted(journal) if opts.redacted else journal
+    states = {o["state"] for o in journal["outcomes"]}
+    if not opts.inspected or ("uncertain" not in states and states != {"complete", "untouched"}):
+        raise ValueError("Inspect an interrupted batch before reconciliation")
+    ack = {"at": time.time(), "journal": _digest(journal)}
+    _write(root / f"reconciled-{opts.receipt}.json", ack)
+    return {"inspected": opts.receipt, "scan_required": True}
+
+
 def _apply(root, profile, scope, opts):
     if not re.fullmatch("[0-9a-f]{64}", opts.approve):
         raise ValueError("Invalid approval digest")
@@ -359,14 +401,26 @@ def _apply(root, profile, scope, opts):
     if (_digest(plan) != opts.approve or plan["action"] != opts.action
             or opts.ids != [r["id"] for r in plan["items"]]
             or any(plan["scope"].get(k) != scope.get(k) for k in ("profile", "github", "remote", "multica_live"))
-            or plan.get("expires") != plan["created"] + LIFETIME or not plan.get("proof")
+            or plan.get("expires") != plan["created"] + LIFETIME or not plan.get("proof") or not plan.get("scan_id")
             or not plan["created"] <= time.time() <= plan["expires"]):
         raise ValueError("Approval mismatch or expired preview")
     receipt = root / f"action-{opts.approve}.json"
-    if receipt.exists():
+    if os.path.lexists(receipt):
         raise ValueError("Already attempted, scan and preview again")
+    _reconciliation(root, plan["created"])
+    batch = dict(plan, digest=opts.approve)
+    outcomes = [{"id": m["id"], "volume": m["location"]["volume"], "state": "untouched"}
+                for m in plan["proof"]["members"]]
+    measurements = None
     results = {}
+
+    def persist():
+        data = queue_receipts.record(batch, outcomes, measurements.volumes if measurements else {})
+        _write(receipt, data)
+        return data
+
     for index, key in enumerate(opts.ids):
+        outcome = outcomes[index]
         try:
             if plan["scope"] != scope:
                 raise ValueError("Changed profile")
@@ -382,20 +436,38 @@ def _apply(root, profile, scope, opts):
             row = pending[0]
             if not plan["created"] <= time.time() <= plan["expires"]:
                 raise ValueError("Expired preview")
-            results[key] = {"status": "started", "at": time.time()}
-            _write(receipt, results)
+            if index == 0:
+                measurements = queue_receipts.Measurements(plan, profile)
             provider = importlib.import_module("queue_" + row["provider"])
-            result = provider.apply(row, profile)
-            results[key] = {"status": "complete", "result": result}
+            # This persisted state is also the recovery decision after a hard exit.
+            outcome.update(state="uncertain", started=time.time())
+            persist()
+            # The worker revision was compared both in _select and against the proof.
+            # Direct providers compare only fields that their own scan can reproduce.
+            item = dict(row)
+            item.pop("worker_revision", None)
+            active = dict(profile, _queue_actions=True, _expires=plan["expires"],
+                          _staging=measurements.staged)
+            if profile.get("worker_roots"):
+                active["managed_roots"] = profile["managed_roots"] + [r["path"] for r in profile["worker_roots"]]
+            if not plan["created"] <= time.time() <= plan["expires"]:
+                raise ValueError("Expired preview")
+            result = provider.apply(item, active) or {}
+            measurements.update(result)
         except Exception as exc:
-            if not results:
-                _write(receipt, {item: {"status": "untouched", "error": str(exc)} for item in opts.ids})
+            outcome.update(error=type(exc).__name__, stopped=time.time())
+            if measurements and outcome["state"] == "uncertain":
+                measurements.update({})
+            journal = persist()
+            if not results and outcome["state"] == "untouched":
                 raise
-            results[key] = {"status": "failed", "error": str(exc)}
-            _write(receipt, results)
+            results[key] = {"status": "failed", "error": type(exc).__name__}
             break
-        _write(receipt, results)
-    return {"results": results, "failed": any(v["status"] == "failed" for v in results.values())}
+        outcome.update(state="complete", completed=time.time(), result=result)
+        results[key] = {"status": "complete", "result": result}
+        journal = persist()
+    return dict(queue_receipts.summary(journal), results=results,
+                failed=any(o["state"] != "complete" for o in outcomes))
 
 
 def _review(root, profile, scope, opts):
@@ -408,9 +480,12 @@ def _review(root, profile, scope, opts):
             or any(report.get(k) != v for k, v in scope.items())):
         raise ValueError("Run a complete scan with matching profile and flags")
     if opts.operation == "preview":
+        if not report.get("scan_id"):
+            raise ValueError("Run a fresh scan before preview")
+        _reconciliation(root, report["scanned_at"])
         items, proof = _preflight(profile, scope, report["items"], opts.ids, opts.action)
         created = time.time()
-        plan = {"scope": scope, "created": created, "expires": created + LIFETIME, "nonce": uuid.uuid4().hex,
+        plan = {"scope": scope, "scan_id": report["scan_id"], "created": created, "expires": created + LIFETIME, "nonce": uuid.uuid4().hex,
                 "action": opts.action, "items": items, "totals": _totals(items), "proof": proof}
         digest = _digest(plan)
         reporting._publish(root / f"preview-{digest}.json", _json(plan))
@@ -446,8 +521,10 @@ def run(opts, state):
     recovery._directory(root, create=True)
     _private(queue, directory=True)
     _private(root, directory=True)
-    profile.update(_state=str(root), _github=opts.github, _remote=opts.remote)
+    profile.update(_state=str(root), _github=opts.github, _remote=opts.remote, _queue_actions=True)
     with recovery.claim(queue, [queue]):
+        if opts.operation in {"receipt", "reconcile"}:
+            return _receipt_command(root, opts)
         if opts.operation == "scan":
             return _scan(root, profile, scope)
         return _review(root, profile, scope, opts)

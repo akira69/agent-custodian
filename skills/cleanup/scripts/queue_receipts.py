@@ -1,0 +1,199 @@
+"""Private batch journals. An outstanding write intent always means uncertain."""
+
+import shutil
+import time
+from pathlib import Path
+
+import queue_batch
+
+RETIRE = {"retire", "retire-cache-file", "retire-checkout"}
+
+
+def _measure(action, outcomes, volumes):
+    measured = {}
+    total = 0
+    for key, volume in volumes.items():
+        before, after = volume.get("before"), volume.get("after")
+        change = None if None in (before, after) else after - before
+        completed = [
+            o
+            for o in outcomes
+            if o["state"] == "complete" and o.get("volume", key) == key
+        ]
+        credit = 0
+        if action in RETIRE and completed:
+            # An unrelated free-space increase is never evidence of a successful removal.
+            if (
+                volume.get("competing_writers") is not False
+                or volume.get("sharing_unknown") is not False
+                or change is None
+                or len(completed)
+                != len([o for o in outcomes if o.get("volume", key) == key])
+            ):
+                credit = None
+            else:
+                credit = min(max(0, change), volume["eligible"])
+        measured[key] = dict(volume, net_change=change, confirmed_reclaimed=credit)
+        total = None if None in (credit, total) else total + credit
+    return measured, total
+
+
+def _member(row, proof, outcome):
+    result = outcome.get("result") or {}
+    source = Path(row["path"])
+    files = result.get("files", row.get("files", {}))
+    if row.get("cache_verified"):
+        files = {
+            row["restore_path"]: {
+                k: row[k] for k in ("sha256", "file_stamp", "links", "size")
+            }
+        }
+    retained = proof.get("retained", {})
+    return {
+        "id": row["id"],
+        "source": str(source),
+        "location": proof["location"],
+        "restore_path": row.get("restore_path", source.name),
+        "restore_steps": row["recovery"],
+        "files": files,
+        "retained": retained,
+        "retained_copy_ids": [retained["identity"]] if retained else [],
+        "archive_digest": result.get("archive_digest", row.get("archive_digest")),
+        "receipt_digest": row.get("receipt_digest"),
+        "archive_receipt": result.get("receipt", row.get("receipt")),
+        "verification": {
+            "evidence": proof.get("evidence"),
+            "inventory": row.get("inventory"),
+            "status": result.get("status", outcome["state"]),
+        },
+        "verifier": {"provider": row["provider"], "version": 1},
+        "git": {
+            k: row[k]
+            for k in ("tip", "remote_default", "checkpoints", "proof_id")
+            if k in row
+        },
+        "launch": row.get("launch"),
+        "exclusions": row.get("exclusions", []),
+    }
+
+
+def record(batch: dict, outcomes: list, volumes: dict) -> dict:
+    """Produce one ordered receipt from an approved plan, without copying profile secrets."""
+    proof = batch["proof"]
+    ids = [row["id"] for row in batch["items"]]
+    if ids != [o["id"] for o in outcomes] or ids != [p["id"] for p in proof["members"]]:
+        raise ValueError("Receipt membership mismatch")
+    measurements, confirmed = _measure(batch["action"], outcomes, volumes)
+    members = [
+        _member(*args) for args in zip(batch["items"], proof["members"], outcomes)
+    ]
+    return {
+        "version": 1,
+        "receipt_id": batch["digest"],
+        "approval_digest": batch["digest"],
+        "scan_id": batch["scan_id"],
+        "batch_id": batch["nonce"],
+        "action": batch["action"],
+        "created": batch["created"],
+        "updated": time.time(),
+        "host": proof["host"],
+        "revision": proof.get("revision"),
+        "members": members,
+        "outcomes": outcomes,
+        "volumes": measurements,
+        "confirmed_reclaimed": confirmed,
+    }
+
+
+def summary(receipt):
+    return {
+        "receipt_id": receipt["receipt_id"],
+        "action": receipt["action"],
+        "states": [o["state"] for o in receipt["outcomes"]],
+        "restore_steps": [m["restore_steps"] for m in receipt["members"]],
+        "volumes": receipt.get("volumes", {}),
+        "confirmed_reclaimed": receipt["confirmed_reclaimed"],
+    }
+
+
+def redacted(receipt):
+    """Allowlist only anonymous counters. Do not export names, IDs, proofs or provider text."""
+    fields = (
+        "allocated",
+        "shared",
+        "eligible",
+        "staging_bytes",
+        "before",
+        "after",
+        "net_change",
+        "confirmed_reclaimed",
+        "competing_writers",
+        "sharing_unknown",
+    )
+    return {
+        "version": 1,
+        "action": receipt["action"],
+        "states": [o["state"] for o in receipt["outcomes"]],
+        "volumes": [{k: v.get(k) for k in fields} for v in receipt["volumes"].values()],
+        "confirmed_reclaimed": receipt["confirmed_reclaimed"],
+    }
+
+
+class Measurements:
+    """Observe source, staging and archive filesystems only after successful preflight."""
+
+    def __init__(self, plan, profile):
+        self.paths = {}
+        self.volumes = {}
+        for row, member in zip(plan["items"], plan["proof"]["members"]):
+            location = member["location"]
+            path = Path(location["path"])
+            # Prefer a surviving parent. Refuse to silently sample its enclosing volume.
+            probe = (
+                path.parent
+                if queue_batch._location(path.parent)["volume"] == location["volume"]
+                else path
+            )
+            volume = self._add(probe)
+            if volume != location["volume"]:
+                raise ValueError("Source volume changed")
+            stats = self.volumes[volume]
+            # Allocation can settle asynchronously. It is a measurement, never identity evidence.
+            if row.get("cache_verified"):
+                stats["allocated"] += path.lstat().st_blocks * 512
+            else:
+                stats["allocated"] += row.get("allocated", row.get("savings", 0))
+            stats["shared"] += row.get("shared", 0)
+            stats["eligible"] += row.get("savings", 0)
+        self.staging = self._add(Path(profile["_state"]))
+        if plan["items"][0]["provider"] == "archive" and "archive" in profile:
+            self._add(Path(profile["archive"]["destination"]))
+
+    def _add(self, path):
+        volume = queue_batch._location(path)["volume"]
+        if volume not in self.volumes:
+            self.paths[volume] = path
+            self.volumes[volume] = {
+                "before": shutil.disk_usage(path).free,
+                "after": None,
+                "staging_bytes": 0,
+                "allocated": 0,
+                "shared": 0,
+                "eligible": 0,
+                "competing_writers": None,
+                "sharing_unknown": True,
+            }
+        return volume
+
+    def staged(self, size):
+        self.volumes[self.staging]["staging_bytes"] += size
+
+    def update(self, result):
+        self.staged(result.get("staging_bytes", 0))
+        for key, path in self.paths.items():
+            try:
+                if key != queue_batch._location(path)["volume"]:
+                    raise ValueError("Volume changed")
+                self.volumes[key]["after"] = shutil.disk_usage(path).free
+            except (OSError, ValueError):
+                self.volumes[key]["after"] = None

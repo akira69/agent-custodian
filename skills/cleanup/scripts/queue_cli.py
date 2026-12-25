@@ -38,6 +38,8 @@ def register(sub):
         ("scan", "save a read-only inventory and changes since the last complete scan"),
         ("preview", "refresh selected items and issue a 15-minute approval digest"),
         ("apply", "recheck and perform one explicitly approved action"),
+        ("receipt", "show a private action receipt or anonymous counters"),
+        ("reconcile", "record manual inspection of an interrupted batch"),
         ("complete", "record personal task completion without approving changes"),
         ("defer", "defer unchanged evidence for a limited time"),
     ):
@@ -46,6 +48,14 @@ def register(sub):
         cmd.add_argument("--github", action="store_true", help="allow read-only GitHub checks")
         cmd.add_argument("--remote", action="store_true", help="enable remote actions with --github")
         cmd.add_argument("--json", action="store_true", help="emit the complete JSON result")
+        if name in {"receipt", "reconcile"}:
+            cmd.add_argument("--receipt", required=True, help="exact receipt ID")
+            if name == "receipt":
+                cmd.add_argument("--redacted", action="store_true", help="export anonymous counters only")
+            else:
+                cmd.add_argument("--inspected", action="store_true", required=True,
+                                 help="I checked every outcome and retained recovery source")
+            continue
         if name in {"scan", "preview", "apply"}:
             cmd.add_argument("--multica-live", action="store_true", help="refresh read-only worker evidence")
         if name == "scan":
@@ -66,6 +76,14 @@ def _summary(report, details=None):
     totals = report["totals"]
     print(f"Last complete scan: {report['last_good']}   Branches: {totals['branches']}   "
           f"Possible savings: {totals['savings']} bytes")
+    for receipt in report.get("receipts", []):
+        print("Receipt", review.safe(receipt["receipt_id"]), *receipt["states"])
+        for volume, v in receipt["volumes"].items():
+            print(review.safe(volume), v["allocated"], "allocated,", v["shared"], "known shared,",
+                  v["eligible"], "eligible,", v["staging_bytes"], "staged, free", v["before"], "to",
+                  v["after"], "net", v["net_change"], "reclaimed", v["confirmed_reclaimed"])
+        for step in receipt["restore_steps"]:
+            print("  ", review.safe(step))
     for name, source in report["sources"].items():
         if source["error"]:
             print(name, review.safe(source["error"]), file=sys.stderr)

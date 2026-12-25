@@ -12,15 +12,17 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+import inventory
 import package_evidence
 import queue_archive_io as transport
 import queue_core
 import queue_disk
+import recovery
 import run_archive
 from queue_archive_io import extract as _extract
 from queue_archive_io import publish as _publish
 from queue_archive_io import share as _share
-from queue_disk_policy import ERRORS, row
+from queue_disk_policy import ERRORS, HOLDS, Policy, row
 
 LIMIT = run_archive.MAX_BYTES
 RECOVERY = "Use restore-archive with this local receipt and key to create a new private copy."
@@ -206,6 +208,7 @@ def _review(profile, fd, key, access):
                 "identity": path.stem,
                 "receipt": str(path),
                 "receipt_digest": queue_core._digest(record),
+                "archive_digest": record["ciphertext_sha256"],
                 "package": record["package"],
                 "files": files,
             }
@@ -320,6 +323,8 @@ def _verify(fd, key, record, work, destination):
         raise ValueError("Plaintext checksum mismatch")
     _extract(payload, destination, record["files"])
     transport.remote(fd, record["package"], record["stamp"])
+    return (downloaded.stat().st_size + payload.stat().st_size
+            + sum(entry["size"] for entry in record["files"].values()))
 
 
 def _recheck(profile, item, receipt, record):
@@ -353,6 +358,7 @@ def _archive(profile, item, fd, key, work):
     transport.pack(source, payload, record["files"], stamps)
     record["plaintext_sha256"] = run_archive.digest(payload)
     transport.crypt(key, payload, encrypted)
+    staged = payload.stat().st_size + encrypted.stat().st_size
     payload.unlink()
     record["ciphertext_sha256"] = run_archive.digest(encrypted)
     _save(receipt, record, "incomplete", key)
@@ -363,11 +369,13 @@ def _archive(profile, item, fd, key, work):
         record["stamp"] = _publish(current_fd, record["package"], encrypted)
     encrypted.unlink()
     _save(receipt, record, "incomplete", key)
-    _verify(fd, key, record, work, work / "comparison")
+    verified = _verify(fd, key, record, work, work / "comparison")
     _fresh(profile, item, record["files"])
     _recheck(profile, item, receipt, record)
     _save(receipt, record, "verified", key)
-    return {"receipt": str(receipt), "package": record["package"], "status": "verified"}
+    return {"receipt": str(receipt), "package": record["package"], "status": "verified",
+            "archive_digest": record["ciphertext_sha256"], "files": record["files"],
+            "staging_bytes": staged + verified}
 
 
 def _recover(profile, item, fd, key, work):
@@ -383,12 +391,12 @@ def _recover(profile, item, fd, key, work):
         folder = root / uuid.uuid4().hex
         folder.mkdir(mode=0o700)
         destination = folder / "payload"
-        _verify(fd, key, record, work, destination)
+        staged = _verify(fd, key, record, work, destination)
         _recheck(profile, item, receipt, record)
-        return {"restored": str(destination), "receipt": str(receipt)}
+        return {"restored": str(destination), "receipt": str(receipt), "staging_bytes": staged}
     if package_evidence.is_package(record["files"]):
         raise ValueError(package_evidence.RUNNER_HOLD)
-    _verify(fd, key, record, work, work / "comparison")
+    staged = _verify(fd, key, record, work, work / "comparison")
     if _independent(profile["archive"], Path(item["path"]), item["files"]) != item["independent"]:
         raise ValueError("Independent copy or rebuild changed")
     _, stamps = _fresh(profile, item, record["files"])
@@ -402,9 +410,35 @@ def _recover(profile, item, fd, key, work):
     record["independent"] = item["independent"]
     _save(receipt, record, "retiring", key)
     _recheck(profile, item, receipt, record)
-    run_archive.remove_verified(stamps, state=work.parent.parents[1])
+    source = Path(item["path"])
+    marker = source / ".archive-ready"
+
+    def recheck_file(path):
+        # Even after some unlinks, preserve every survivor on new ownership or writer evidence.
+        policy = Policy(profile)
+        policy.check(source, idle=True)
+        # Recovery roots are deliberately pinned against mutation. Check read access separately.
+        inventory.guard_multica(policy.state, retained)
+        transport.local(retained)
+        recovery._idle(retained)
+        if (time.time() > profile.get("_expires", float("inf"))
+                or any(os.path.lexists(source / hold) for hold in HOLDS)
+                or queue_disk._inventory(retained)[0] != item["independent"]["inventory"]):
+            raise ValueError("Retirement hold, expiry or recovery change")
+        if path != source and run_archive.stamp(marker.lstat()) != stamps[marker]:
+            raise ValueError("Changed completion marker")
+        rel = path.relative_to(source)
+        expected = record["files"][rel.as_posix()]["sha256"]
+        if expected is not None:
+            other = retained / rel
+            if (queue_disk._digest(other, run_archive.stamp(other.lstat())) != expected
+                    or queue_disk._digest(path, stamps[path]) != expected):
+                raise ValueError("Changed retirement file or recovery")
+
+    run_archive.remove_verified(stamps, state=work.parent.parents[1], recheck=recheck_file)
     _save(receipt, record, "retired", key)
-    return {"receipt": str(receipt), "retired": item["path"], "confirmed_freed_bytes": None}
+    return {"receipt": str(receipt), "retired": item["path"], "confirmed_freed_bytes": None,
+            "staging_bytes": staged}
 
 
 def apply(row, profile):

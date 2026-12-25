@@ -73,6 +73,14 @@ function queueDashboard(text) {
     (row.duplicate_bytes===undefined || bytes(row.duplicate_bytes)) &&
     (row.paths===undefined || strings(row.paths)) &&
     (row.pulls===undefined || (Array.isArray(row.pulls) && row.pulls.every(pr=>pr && typeof pr==='object')))
+  const validMeasurements = volumes => volumes && typeof volumes==='object' && !Array.isArray(volumes) &&
+    Object.values(volumes).every(v=>v && [v.allocated,v.shared,v.eligible,v.staging_bytes].every(bytes) &&
+      [v.before,v.after,v.confirmed_reclaimed].every(n=>n===null || bytes(n)) &&
+      (v.net_change===null || Number.isSafeInteger(v.net_change)))
+  const validReceipt = row => row && strings([row.receipt_id,row.action]) && /^[a-f0-9]{64}$/.test(row.receipt_id) &&
+    (row.volumes===undefined || validMeasurements(row.volumes)) &&
+    strings(row.restore_steps) && strings(row.states) && row.states.every(v=>['complete','untouched','uncertain'].includes(v)) &&
+    (row.confirmed_reclaimed===null || bytes(row.confirmed_reclaimed))
   const validReview = row => row && /^[a-f0-9]{20}$/.test(row.id) &&
     strings([row.id,row.kind,row.path,row.volume,row.filesystem_id,row.owner,row.run_id,row.retained,row.recovery,row.next_check]) &&
     [row.holds,row.members,row.missing,row.exclusions,row.receipts,row.filesystems].every(strings) &&
@@ -85,6 +93,7 @@ function queueDashboard(text) {
   if (data?.version!==1 || typeof data.partial!=='boolean' || !Number.isFinite(data.scanned_at) ||
       typeof data.github!=='boolean' || typeof data.remote!=='boolean' ||
       !Array.isArray(data.items) || !data.items.every(validRow) ||
+      (data.receipts!==undefined && (!Array.isArray(data.receipts) || !data.receipts.every(validReceipt))) ||
       (data.review!==undefined && (!Array.isArray(data.review) || !data.review.every(validReview))) ||
       !strings(data.protected_paths) || !strings(data.protected_branches) ||
       !data.sources || typeof data.sources!=='object' || Array.isArray(data.sources) ||

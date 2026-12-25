@@ -318,6 +318,18 @@ Keep an idle, independent local copy at `copy_root/restore_path`. The scanner ch
 
 For a model file under `.cache`, replace `selection` and `extensions` with `archive_id`, the 32 lowercase hex characters of an existing verified queue archive receipt in this profile. Put that ID on a single line in `.custodian-archive` beside the file. Configure `archive` as above and list the local `copy_root` in `archive.independent_roots`. Use the exact relative archive member as `restore_path`. The scan verifies the signed receipt and restores the archive into temporary private local storage for comparison. With an archive configured, installers also require the archive ID, marker and matching restore. Only opt in where this read access and staging space are available.
 
+The profile queue can offer `retire-cache-file` only for those exact verified files. A separate ordered preview and approval authorize just that action. It rechecks the enrolled recovery, installer or archive proof, activity, holds and identity immediately before each removal. It keeps siblings, settings, markers, installed extensions and recovery copies. Use the receipt's relative restore path and SHA-256 to verify an independent copy before any separately approved restoration. Unknown filesystem sharing and concurrent writes prevent reliable attribution.
+
+#### Receipts and interruptions
+
+Every attempted batch has a private version 1 receipt. Its ID is the preview digest. A fresh scan shows receipt IDs, restore instructions and volume measurements even after a source disappears. The signed free-space delta includes other writers. Archive, restore and same-volume quarantine earn zero reclaimed bytes. A successful removal reports `null` when attribution is unknown. Staging measures logical payload bytes written during provider execution, excluding queue metadata and the earlier read-only discovery passes.
+
+Read the full private receipt with `queue receipt --profile "$PROFILE" --receipt DIGEST`. Add `--redacted` to export anonymous outcome and byte counters. Keep full receipts, profiles and snapshots private.
+
+Before each provider operation the queue saves a durable intent with the member marked `uncertain`. After a crash or partial failure, inspect the exact sources, destinations, retained copies and provider receipts for every member. Preserve all uncertain data. Only after resolving the interruption, record your inspection with `queue reconcile --profile "$PROFILE" --receipt DIGEST --inspected`. This keeps the original history and changes no reviewed files. Run a fresh scan before a new preview. No approval can be replayed.
+
+Multica currently lacks an independent, fresh ownership release bound to a particular run and checkout. The worker actions `archive-checkout`, `restore-checkout` and `retire-checkout` therefore stay unavailable. Completion flags and archive evidence cannot release a managed root. Runnable package retirement also stays held without a compatible trusted verifier.
+
 #### Optional daily scan
 
 To opt in manually, add one entry like this to your own crontab after testing the same local profile and paths. Match your usual PATH and state directory. Omit GitHub flags and NAS configuration for a local-only job.

@@ -189,3 +189,22 @@ test('each review decision paginates under its own heading',()=>{
   assert.deepEqual(ids(heldGroup),entries.slice(7).map(r=>r.id))
   assert.equal(target.children.length,2)
 })
+
+test('receipt summaries stay inert and require typed restore instructions',()=>{
+  const dashboard=require('../dashboard.js')
+  const data={...report,version:1,scanned_at:1,protected_paths:[],protected_branches:[],sources:{},totals:{branches:2,savings:0,volumes:{}}}
+  const receipt={receipt_id:'d'.repeat(64),action:'retire-cache-file',states:['complete'],
+    restore_steps:['Restore synthetic file'],confirmed_reclaimed:null}
+  assert.throws(()=>dashboard.queueDashboard(JSON.stringify({...data,receipts:[{...receipt,restore_steps:3}]})),
+    /Invalid queue snapshot/)
+  assert.match(dashboard.queueDashboard(JSON.stringify({...data,receipts:[receipt]})),/Restore synthetic file/)
+})
+
+test('cache previews retain live evidence and reject untyped offers',()=>{
+  const typed={...held,kind:'cache-review',action:'retire-cache-file',status:'ready',cache_verified:true}
+  const select=api().selection({...report,multica_live:true})
+  select.toggle(typed,true)
+  assert.match(select.commands()[0],/--multica-live --action retire-cache-file/)
+  assert.equal(select.eligible({...typed,kind:'cache'}),false)
+  assert.equal(select.eligible({...typed,cache_verified:false}),false)
+})

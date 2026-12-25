@@ -524,6 +524,12 @@ def scan(profile):
     if storage.measurements is not None:
         import queue_space
         rows = queue_space.profile_findings(policy, storage.measurements, rows)
+        if profile.get("_queue_actions"):
+            for item in rows:
+                if (item["kind"] == "cache-review" and item["status"] == "investigate"
+                        and item.get("cache_verified") is True and not item.get("reasons")):
+                    item.update(action="retire-cache-file", status="ready",
+                                reason="Exact cache file and independent recovery verified")
     if "_scan_cache" in profile:
         profile["_scan_cache"].update(policy=policy, generated=[r for r in rows if r["kind"] == "generated"])
     rows.extend(queue_disk_actions.offers(policy))
@@ -544,6 +550,9 @@ def recheck_cache_file(row, profile):
 
 def apply(row, profile):
     import queue_disk_actions
+
+    if row["action"] == "retire-cache-file":
+        return queue_disk_actions.retire_cache_file(row, Policy(profile), recheck_cache_file)
 
     def recheck(*_):
         expected = {

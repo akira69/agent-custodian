@@ -127,7 +127,7 @@ def validate(rows: list, evidence: dict, action: str) -> dict:
             or len({r["id"] for r in rows}) != len(rows)
         ):
             raise ValueError("Incomplete batch evidence or duplicate selection")
-        if action == "retire" and scope.get("multica_live") and not isinstance(evidence.get("checkouts"), dict):
+        if action in {"retire", "retire-cache-file", "retire-checkout"} and scope.get("multica_live") and not isinstance(evidence.get("checkouts"), dict):
             raise ValueError("Missing live checkout dependency graph")
         selected = []
         for row in rows:
@@ -145,7 +145,7 @@ def validate(rows: list, evidence: dict, action: str) -> dict:
             location = _location(
                 path, action in {"update-agents", "restore-worktree", "restore-output", "restore-archive"}
             )
-            if action == "retire" and any(
+            if action in {"retire", "retire-cache-file", "retire-checkout"} and any(
                 _overlap(path, other) or location["identity"] == item["identity"] for other, item in selected
             ):
                 raise ValueError("Overlapping retirement sources")
@@ -153,7 +153,7 @@ def validate(rows: list, evidence: dict, action: str) -> dict:
         members = []
         for row, (_, location) in zip(rows, selected):
             member = {"id": row["id"], "location": location, "evidence": _digest(row)}
-            if action == "retire":
+            if action in {"retire", "retire-cache-file", "retire-checkout"}:
                 member["retained"] = _independent(row, selected, evidence.get("checkouts", {}))
             members.append(member)
         proof = {
