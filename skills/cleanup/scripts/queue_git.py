@@ -638,7 +638,7 @@ class WorkerGit:
     def remote(self, project):
         return queue_github.checkout_tips(self.profile, project)
 
-    def read(self, fd, *args):
+    def read(self, fd, *args, object_ids=None):
         search = run_archive.search_path(os.readlink(f"/proc/self/fd/{fd}"))
         executable = run_archive.tool_path("git", search)
         if not executable:
@@ -649,6 +649,11 @@ class WorkerGit:
         options = [] if args[0] == "config" else [
             "-C", anchor, "--git-dir", f"{anchor}/.git", "--work-tree", anchor,
         ]
+        streams = {"stdin": subprocess.DEVNULL}
+        if object_ids is not None:
+            if args != ("cat-file", "--batch") or not all(re.fullmatch("[0-9a-f]{40}", oid) for oid in object_ids):
+                raise ValueError("Invalid object batch")
+            streams = {"input": "".join(oid + "\n" for oid in object_ids).encode("ascii")}
         result = subprocess.run(  # noqa: S603 - approved executable, no shell, isolated Git environment
             [executable, *options, "--no-lazy-fetch", "--no-optional-locks", "--no-replace-objects",
              "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
@@ -656,8 +661,8 @@ class WorkerGit:
              "-c", "protocol.allow=never", "-c", "gc.auto=0", *args],
             env={"PATH": search, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                  "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "LC_ALL": "C"},
-            check=False, pass_fds=(fd,), stdin=subprocess.DEVNULL, timeout=120, capture_output=True,
+            check=False, pass_fds=(fd,), timeout=120, capture_output=True, **streams,
         )
         if result.returncode or result.stderr:
             raise ValueError("Incomplete Git evidence")
-        return result.stdout.decode("utf-8")
+        return result.stdout if object_ids is not None else result.stdout.decode("utf-8")

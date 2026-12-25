@@ -69,7 +69,94 @@ def _config(git, fd, boundary):
             raise ValueError("Unsupported or sensitive Git configuration")
 
 
-def _inventory(path, root=None):
+# Search only for recognizable material. Never include matched bytes in errors.
+# Each alternative is shorter than the staged stream's overlap.
+CREDENTIAL = re.compile(
+    rb"-----BEGIN [A-Z0-9 -]{0,48}(?:PRIVATE KEY|PRIVATE KEY BLOCK)-----"
+    rb"|PuTTY-User-Key-File-|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[a-z0-9_-]{16}"
+    rb"|(?:AKIA|ASIA)[A-Z0-9]{16}"
+    rb"|(?:authorization|proxy-authorization)[ \t]{0,32}:[ \t]{0,32}(?:basic|bearer)[ \t]"
+    rb"|(?:password|passwd|access[_-]?token|api[_-]?key|client[_-]?secret|secret[_-]?access[_-]?key)"
+    rb"""["']?\s{0,32}[:=]\s{0,32}["']?[^\s"']"""
+    rb"|https?://[^/\s:@]{1,128}:[^/\s@]{1,256}@",
+    re.IGNORECASE,
+)
+OBJECT_BATCH = 32 * 1024**2
+
+
+def _screen(data):
+    if CREDENTIAL.search(data):
+        raise ValueError("Recognizable credential material in checkout")
+
+
+def _screen_payload(payload):
+    # Inspect the exact tar bytes about to be encrypted, including untracked files.
+    overlap = b""
+    with payload.open("rb") as stream:
+        while block := stream.read(1024**2):
+            _screen(overlap + block)
+            overlap = block[-512:]
+
+
+def _screen_batch(git, fd, batch):
+    data = git.read(fd, "cat-file", "--batch", object_ids=[oid for oid, _, _ in batch])
+    offset = 0
+    for oid, kind, length in batch:
+        header = f"{oid} {kind} {length}\n".encode("ascii")
+        start = offset + len(header)
+        end = start + length
+        if not data.startswith(header, offset) or data[end : end + 1] != b"\n":
+            raise ValueError("Incomplete Git object content")
+        _screen(data[start:end])
+        offset = end + 1
+    if offset != len(data):
+        raise ValueError("Unexpected Git object data")
+
+
+def _screen_history(git, fd, objects, files):
+    """Inspect decoded local objects, including packed history and dangling work."""
+    # --batch-all-objects cannot see a loose file under an invalid name or a
+    # pack with no index. Do not silently archive unsupported object stores.
+    expected = set(objects)
+    for name in files:
+        if not name.startswith(".git/objects/"):
+            continue
+        relative = name.removeprefix(".git/objects/")
+        if re.fullmatch(r"[a-f0-9]{2}/[a-f0-9]{38}", relative) and relative.replace("/", "") in expected:
+            continue
+        if relative in {"info/packs", "info/commit-graph"}:
+            continue
+        if re.fullmatch(r"pack/pack-[a-f0-9]{40}\.(?:pack|idx|rev|bitmap|mtimes)", relative):
+            base = name.rsplit(".", 1)[0]
+            if base + ".idx" in files and base + ".pack" in files:
+                continue
+        raise ValueError("Unverified Git object store entry")
+    listing = git.read(fd, "cat-file", "--batch-all-objects", "--batch-check")
+    batch, seen = [], set()
+    size = total = 0
+    for line in listing.splitlines():
+        oid, kind, value = line.split()
+        length = int(value)
+        total += length
+        if (
+            kind not in {"blob", "commit", "tree", "tag"}
+            or oid in seen
+            or not 0 <= length <= OBJECT_BATCH
+            or total > nas.LIMIT
+        ):
+            raise ValueError("Unsupported or oversized Git object inventory")
+        if size + length > OBJECT_BATCH or len(batch) >= 1024:
+            _screen_batch(git, fd, batch)
+            batch, size = [], 0
+        batch.append((oid, kind, length))
+        seen.add(oid)
+        size += length
+    if not batch or sorted(seen) != objects:
+        raise ValueError("Incomplete Git object inventory")
+    _screen_batch(git, fd, batch)
+
+
+def _inventory(path, root=None, *, screen_history=False):
     """Capture metadata, Git proof and local identity separately. Never follow an alternate."""
     files, stamps, blobs = {}, {}, {}
     size = 0
@@ -131,6 +218,8 @@ def _inventory(path, root=None):
         watch = {"_root": {"identity": boundary}, "_stamps": {p: (s[4], s[1]) for p, s in stamps.items()}}
         evidence._recheck(fd, path, watch)
         evidence._git_evidence(row, git, fd)
+        if screen_history:
+            _screen_history(git, fd, row["objects"], blobs)
         evidence._recheck(fd, path, watch)
         if (
             not row["local"].get("independent")
@@ -146,10 +235,10 @@ def _git(row):
     return {k: row[k] for k in ("local", "refs", "reflogs", "objects", "index")}
 
 
-def _source(profile, identity):
+def _source(profile, identity, *, screen_history=False):
     row, root = queue_worker.archive_source(profile, identity)
     path = Path(row["path"])
-    files, stamps, blobs, git, mount = _inventory(path, root)
+    files, stamps, blobs, git, mount = _inventory(path, root, screen_history=screen_history)
     # Delayed filesystem allocation changes st_blocks without a file change.
     # It informs accounting only. Still bind identity, links, mode, length and digests.
     for name in blobs.keys() & row["files"].keys():
@@ -232,7 +321,8 @@ def create(profile: dict, identity: str, *, part_bytes=2**30) -> dict:
                 size // part_bytes + 1
             ):
                 raise ValueError("Archive split or capacity limit")
-            if _source(profile, identity)[0] != source:
+            _screen_payload(payload)
+            if _source(profile, identity, screen_history=True)[0] != source:
                 raise ValueError("Changed checkout before publication")
             folder = state / "checkout_archives"
             folder.mkdir(mode=0o700, exist_ok=True)
@@ -391,7 +481,7 @@ def verify(manifest: dict, parts: list, destination: Path) -> dict:
                         transport.remote(current, part["package"], part["stamp"])
                 if not os.path.samestat(parent.lstat(), os.fstat(pin)):
                     raise ValueError("Changed restore directory")
-                proof["verified"] = not proof["blockers"]
+        proof["verified"] = not proof["blockers"]
     except ERRORS:
         proof["blockers"].append("incomplete_or_unsafe_restore")
     return proof

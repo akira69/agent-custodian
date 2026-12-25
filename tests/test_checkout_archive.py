@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -323,3 +324,79 @@ class CheckoutArchive(unittest.TestCase):
         with self.assertRaises(ValueError):
             checkout_archive.create(self.profile, self.identity)
         self.assertEqual(list(self.share.iterdir()), [])
+
+    def test_private_key_marker_in_ordinary_file_never_published(self):
+        (self.source / "notes").write_bytes(b"." * (1024**2 - 12) + b"-----BEGIN OPENSSH PRIVATE KEY-----")
+        self.scan()
+        with self.assertRaisesRegex(ValueError, "credential"):
+            checkout_archive.create(self.profile, self.identity)
+        self.assertEqual(list(self.share.iterdir()), [])
+
+    def test_sensitive_history_never_published(self):
+        (self.source / "old").write_text("-----BEGIN PRIVATE KEY-----")
+        self.git("add", "old")
+        self.git("commit", "-qm", "old")
+        (self.source / "old").unlink()
+        self.git("commit", "-qam", "new")
+        self.git("repack", "-adq")
+        self.scan()
+        with self.assertRaisesRegex(ValueError, "credential"):
+            checkout_archive.create(self.profile, self.identity)
+        self.assertEqual(list(self.share.iterdir()), [])
+
+    def test_unverified_history_never_published(self):
+        original = queue_git.WorkerGit.read
+
+        def incomplete(git, fd, *args, **kwargs):
+            if "--batch" in args:
+                return b""
+            return original(git, fd, *args, **kwargs)
+
+        with patch.object(queue_git.WorkerGit, "read", incomplete), self.assertRaises(ValueError):
+            checkout_archive.create(self.profile, self.identity)
+        self.assertEqual(list(self.share.iterdir()), [])
+
+    def test_error_on_exit_revokes_verified_status(self):
+        self.archive()
+        original = queue_archive._access
+        calls = 0
+
+        @contextmanager
+        def fail_outer_exit(profile):
+            nonlocal calls
+            calls += 1
+            outer = calls == 1
+            with original(profile) as access:
+                yield access
+            if outer:
+                raise OSError("transport cleanup failed")
+
+        with patch.object(queue_archive, "_access", fail_outer_exit):
+            proof = self.verify()
+        self.assertEqual(proof["git"]["refs"], self.row["refs"])
+        self.assertTrue(proof["blockers"])
+        self.assertFalse(proof["verified"])
+
+    def test_dangling_blob_never_published(self):
+        note = self.source / "note"
+        note.write_text("Authorization: Bearer synthetic-marker")
+        self.git("hash-object", "-w", "note")
+        note.unlink()
+        self.scan()
+        with self.assertRaisesRegex(ValueError, "credential"):
+            checkout_archive.create(self.profile, self.identity)
+        self.assertEqual(list(self.share.iterdir()), [])
+
+    def test_unindexed_pack_never_published(self):
+        pack = self.source / ".git/objects/pack" / ("pack-" + "a" * 40 + ".pack")
+        pack.write_bytes(b"fixture")
+        self.scan()
+        with self.assertRaises(ValueError):
+            checkout_archive.create(self.profile, self.identity)
+        self.assertEqual(list(self.share.iterdir()), [])
+
+    def test_clean_packed_history_can_be_recovered(self):
+        self.git("repack", "-adq")
+        self.scan()
+        self.archive()
+        self.assertTrue(self.verify()["verified"])
