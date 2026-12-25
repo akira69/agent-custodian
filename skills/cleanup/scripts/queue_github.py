@@ -158,3 +158,19 @@ def compare(project, base, tip):
     state = ("diverged" if behind else "ahead") if ahead else ("behind" if behind else "identical")
     _require(result["status"] == state and (base == tip) == (state == "identical"))
     return ahead, behind
+
+
+def checkout_tips(profile, project):
+    """Reuse this scan's allowlisted API evidence. Never use local tracking refs as live tips."""
+    allowed = {name.casefold() for name in profile.get("github_repositories", [])}
+    if not profile.get("_github") or project not in allowed:
+        return None
+    cache = profile.setdefault("_scan_cache", {})
+    if "github" in cache:
+        live = cache["github"][project]
+    else:
+        fallback = cache.setdefault("worker_github", {})
+        if project not in fallback:
+            fallback[project] = inventory(project)
+        live = fallback[project]
+    return live["default"], {name: branch["tip"] for name, branch in live["branches"].items()}

@@ -11,6 +11,7 @@ import agent_cleanup
 import queue_core
 import queue_github
 import recovery
+import run_archive
 from queue_disk_policy import marked
 
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
@@ -585,6 +586,8 @@ def scan(profile, github=False):
                     _unknown(name, "Cannot verify GitHub repository, branches, PRs or policy. Check access.")
                 )
     queue_github.correlate(live)
+    if "_scan_cache" in profile:
+        profile["_scan_cache"]["github"] = live
     policy = queue_disk.dependencies(profile)
     explicit, candidates = _discover(policy)
     locals_by_id = {}
@@ -623,3 +626,36 @@ def apply(row, profile):
     from queue_git_actions import execute
 
     return execute(row, profile)
+
+
+class WorkerGit:
+    """Read plumbing only, in a pinned checkout, with no inherited Git configuration."""
+
+    def __init__(self, profile):
+        self.profile = profile
+        self.roots = profile["_worker_roots"]
+
+    def remote(self, project):
+        return queue_github.checkout_tips(self.profile, project)
+
+    def read(self, fd, *args):
+        search = run_archive.search_path(os.readlink(f"/proc/self/fd/{fd}"))
+        executable = run_archive.tool_path("git", search)
+        if not executable:
+            raise ValueError("Git unavailable")
+        # Config reads use --file and --no-includes from outside the checkout.
+        # Only enter a repository once the pointers and config have been checked.
+        anchor = f"/proc/self/fd/{fd}"
+        options = [] if args[0] == "config" else ["-C", anchor]
+        result = subprocess.run(  # noqa: S603 - approved executable, no shell, isolated Git environment
+            [executable, *options, "--no-lazy-fetch", "--no-optional-locks", "--no-replace-objects",
+             "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+             "-c", "core.untrackedCache=false", "-c", "core.excludesFile=/dev/null",
+             "-c", "protocol.allow=never", "-c", "gc.auto=0", *args],
+            env={"PATH": search, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                 "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "LC_ALL": "C"},
+            check=False, pass_fds=(fd,), stdin=subprocess.DEVNULL, timeout=120, capture_output=True,
+        )
+        if result.returncode or result.stderr:
+            raise ValueError("Incomplete Git evidence")
+        return result.stdout.decode("utf-8")
