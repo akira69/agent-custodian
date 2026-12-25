@@ -168,3 +168,24 @@ test('reject invalid new review data in imported queue snapshots',()=>{
     assert.throws(()=>dashboard.queueDashboard(JSON.stringify({...data,review})),/Invalid queue snapshot/)
   }
 })
+
+test('each review decision paginates under its own heading',()=>{
+  const el=(tag,text)=>({tag,text,children:[],
+    append(child){child.parent=this;this.children.push(child)},
+    remove(){if(this.parent)this.parent.children=this.parent.children.filter(c=>c!==this)}})
+  const target=el('div')
+  const entries=['eligible','held'].flatMap(decision=>
+    Array.from({length:7},(_,i)=>({decision,id:decision+i})))
+  api().reviewPages(target,entries,el,row=>el('details',row.id))
+  const [eligibleGroup,heldGroup]=target.children
+  assert.match(eligibleGroup.children[0].text,/Eligible/)
+  assert.match(heldGroup.children[0].text,/Held/)
+  const ids=group=>group.children.filter(child=>child.tag==='details').map(child=>child.text)
+  assert.equal(ids(eligibleGroup).length,6)
+  eligibleGroup.children.at(-1).onclick()
+  assert.deepEqual(ids(eligibleGroup),entries.slice(0,7).map(r=>r.id))
+  assert.equal(ids(heldGroup).length,6)
+  heldGroup.children.at(-1).onclick()
+  assert.deepEqual(ids(heldGroup),entries.slice(7).map(r=>r.id))
+  assert.equal(target.children.length,2)
+})

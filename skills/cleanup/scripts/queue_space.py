@@ -191,8 +191,11 @@ def profile_findings(policy, measurements, rows):
                 projects.add(root)
     # Even an untracked path may belong to a repository. No checkout
     # component is proposed independently in the absence of index proof.
-    result = [r for r in rows if r["kind"] != "duplicate"
-              or not any(projects.intersection(Path(p).parents) for p in r["paths"])]
+    result = [
+        r for r in rows
+        if r["kind"] not in {"duplicate", "unverified"}
+        or not any(projects.intersection(Path(p).parents) for p in r.get("paths", [r["path"]]))
+    ]
     for name, (_, file) in measurements.items():
         path = Path(name)
         if projects.intersection(path.parents) or any(p in policy.pins for p in path.parents):

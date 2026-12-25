@@ -63,6 +63,20 @@ class Accounting(unittest.TestCase):
         self.assertTrue(rows[1]["exclusions"])
         self.assertFalse(accounting.rank([dict(nested, tracked=True)], "one"))
 
+    def test_each_ranked_prefix_matches_its_union(self):
+        ab, bc = file(1, 90), file(2, 4)
+        candidates = [batch("a", ab, file(3, 10)), batch("b", ab, bc), batch("c", bc, file(4, 10))]
+        rows = accounting.rank(candidates, "one")
+        self.assertEqual([r["id"] for r in rows], ["a", "c", "b"])
+        inventory = {r["id"]: r["inventory"] for r in candidates}
+        union = {}
+        for count, row in enumerate(rows, 1):
+            union.update({tuple(f["identity"]): f["allocated"] for f in inventory[row["id"]]})
+            totals = accounting.summarize(rows[:count])
+            self.assertEqual(totals["eligible"], sum(union.values()))
+            self.assertEqual(totals["allocated"], sum(union.values()))
+        self.assertEqual([r["eligible"] for r in rows], [100, 14, 0])
+
     def test_same_names_hardlinks_and_unknown_extents(self):
         link = file(3, 8192, links=2)
         unknown = file(4, 4096, shared=None)
@@ -211,9 +225,14 @@ class ProfileReview(unittest.TestCase):
         cache.mkdir()
         for name in ("one.vsix", "two.vsix"):
             (cache / name).write_bytes(b"tracked")
-        with patch("queue_git.scan", return_value=[]):
-            report = self.scan()
-        self.assertFalse(any(r["kind"] in {"duplicate", "cache-review"} for r in report["review"]))
+        for budget in (1024, 0):
+            with self.subTest(budget=budget), patch("queue_git.scan", return_value=[]), patch.object(
+                queue_disk, "HASH_BUDGET", budget
+            ):
+                report = self.scan()
+                self.assertFalse(report["sources"]["disk"]["error"])
+                for rows in (report["items"], report["review"]):
+                    self.assertFalse(any(r["kind"] in {"duplicate", "unverified", "cache-review"} for r in rows))
 
     def test_worker_overlap_no_traversal(self):
         worker = self.scan_root / "worker"

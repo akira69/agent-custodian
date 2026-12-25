@@ -5,18 +5,19 @@ within a filesystem. An absent shared measurement is unknown, never zero.
 The ranked projection has no actions or approval data.
 """
 
+import heapq
 from collections import defaultdict
 
 
-def _measure(row, seen):
+def _measure(row, seen, fresh):
     logical = allocated = shared = eligible = overlap = 0
     unknown = False
     for file in row["inventory"]:
         identity = (row["filesystem_id"], *file["identity"])
-        if identity in seen:
+        if identity in seen or identity in fresh:
             overlap += 1
             continue
-        seen.add(identity)
+        fresh.add(identity)
         size = file["allocated"]
         logical += file["bytes"]
         allocated += size
@@ -58,18 +59,27 @@ def rank(rows: list, volume: str) -> list:
             },
             **source,
         )
-        row.update(_measure(row, set()))
+        row.update(_measure(row, set(), set()))
         candidates.append(row)
 
     def priority(row):
         tier = 3 if row["partial"] else 2 if row["holds"] else 0 if row["eligible"] else 1
         return tier, -row["eligible"], -row["proof"], row["id"]
 
-    # Prefer the complete enclosing selection over a nested observation. Reprice
-    # overlaps before ranking again, without quadratic rescans of disjoint rows.
-    seen = set()
-    for row in sorted(candidates, key=priority):
-        row.update(_measure(row, seen))
+    # An unselected row's eligible bytes can only decrease as the union grows.
+    # Reprice the best remaining upper bound before assigning it any identities.
+    pending = [(priority(row), i, row) for i, row in enumerate(candidates)]
+    heapq.heapify(pending)
+    seen, ranked = set(), []
+    while pending:
+        _, index, row = heapq.heappop(pending)
+        fresh = set()
+        row.update(_measure(row, seen, fresh))
+        if pending and priority(row) > pending[0][0]:
+            heapq.heappush(pending, (priority(row), index, row))
+            continue
+        seen.update(fresh)
+        ranked.append(row)
         if count := row.pop("overlap"):
             row["exclusions"] = [
                 *row["exclusions"],
@@ -90,7 +100,7 @@ def rank(rows: list, volume: str) -> list:
             else "investigate"
         )
         del row["inventory"], row["verified"]
-    return sorted(candidates, key=priority)
+    return ranked
 
 
 def summarize(rows: list) -> dict:

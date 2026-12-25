@@ -150,7 +150,29 @@ function storageReview(report,filesystem='') {
   return view
 }
 
-if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview}
+function reviewPages(target,rows,el,render) {
+  for (const [key,title] of [['eligible','Eligible'],['investigate','Investigate'],
+      ['held','Held'],['partial','Incomplete evidence']]) {
+    const batch=rows.filter(r=>r.decision===key)
+    if (!batch.length) continue
+    const group=el('section')
+    target.append(group)
+    group.append(el('h3',title+' · '+batch.length.toLocaleString()))
+    let shown=0
+    const more=el('button','Show more')
+    more.onclick=()=>{
+      more.remove()
+      for (const row of batch.slice(shown,shown+6)) {
+        group.append(render(row))
+        shown++
+      }
+      if (shown<batch.length) group.append(more)
+    }
+    more.onclick()
+  }
+}
+
+if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,reviewPages}
 else dashboard(JSON.parse(document.getElementById('report').textContent))
 
 function dashboard(report) {
@@ -197,36 +219,23 @@ function dashboard(report) {
       get('measurements').textContent=measures(view)+' · '+size(view.reclaimed)+' reclaimed'
       const target=get('ranked')
       target.replaceChildren()
-      for (const [key,title] of [['eligible','Eligible'],['investigate','Investigate'],
-          ['held','Held'],['partial','Incomplete evidence']]) {
-        const batch=view.rows.filter(r=>r.decision===key)
-        if (!batch.length) continue
-        target.append(el('h3',title+' · '+n(batch.length)))
-        let shown=0
-        const more=button('Show more',()=>{
-          more.remove()
-          for (const row of batch.slice(shown,shown+6)) {
-            const box=el('details')
-            box.append(el('summary',[row.path || row.owner,row.id,
-              size(row.eligible)+' eligible',row.holds[0] || row.next_check].join(' · ')))
-            box.ontoggle=()=>{
-              if (!box.open || box.querySelector('code')) return
-              box.append(el('code',row.filesystems.join(', ')+' · '+when(row.evidence_at)),el('p',measures(row)))
-              for (const [label,values] of [['Member',row.members],['Owner',[row.owner || 'Unverified']],['Run',[row.run_id]],
-                  ['Dependency',row.dependencies.map(d=>d.kind+' · '+d.path)],
-                  ['Hold',row.holds],['Excluded',row.exclusions],['Missing',row.missing],
-                  ['Next check',[row.next_check]],['Retained copy',[row.retained || 'Unverified']],
-                  ['Recovery',[row.recovery || 'Unverified']],['Receipt',row.receipts]]) {
-                for (const value of values) if (value) box.append(el('code',label+' · '+value))
-              }
-            }
-            target.append(box)
-            shown++
+      reviewPages(target,view.rows,el,row=>{
+        const box=el('details')
+        box.append(el('summary',[row.path || row.owner,row.id,
+          size(row.eligible)+' eligible',row.holds[0] || row.next_check].join(' · ')))
+        box.ontoggle=()=>{
+          if (!box.open || box.querySelector('code')) return
+          box.append(el('code',row.filesystems.join(', ')+' · '+when(row.evidence_at)),el('p',measures(row)))
+          for (const [label,values] of [['Member',row.members],['Owner',[row.owner || 'Unverified']],['Run',[row.run_id]],
+              ['Dependency',row.dependencies.map(d=>d.kind+' · '+d.path)],
+              ['Hold',row.holds],['Excluded',row.exclusions],['Missing',row.missing],
+              ['Next check',[row.next_check]],['Retained copy',[row.retained || 'Unverified']],
+              ['Recovery',[row.recovery || 'Unverified']],['Receipt',row.receipts]]) {
+            for (const value of values) if (value) box.append(el('code',label+' · '+value))
           }
-          if (shown<batch.length) target.append(more)
-        })
-        more.click()
-      }
+        }
+        return box
+      })
     }
     select.onchange()
   }
