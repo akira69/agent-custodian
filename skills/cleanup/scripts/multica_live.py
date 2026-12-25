@@ -23,7 +23,13 @@ FLAGS = {
     "delivered": (False, "undelivered"),
     "ownership_released": (False, "app_owned"),
 }
+ISSUE_PROJECT = ISSUE_FIELDS + ",project_id"
+ISSUE_LIFECYCLE = ISSUE_PROJECT + "," + ",".join(FLAGS)
 MAX_CAPTURE_SECONDS = 300
+
+
+class _Rejected(ValueError):
+    """Unsuccessful CLI invocation, without potentially private stderr."""
 
 
 def _id(value):
@@ -37,14 +43,23 @@ def _id(value):
 def _request(client, args):
     result = client(["multica", *args], timeout=30, cwd="/")
     if result.returncode:
-        raise ValueError
+        raise _Rejected
     data = json.loads(result.stdout, object_pairs_hook=queue_core._unique)
     return data, result.stderr.decode("utf-8").strip()
 
 
-def _pages(client, kind, agent, cursors):
+def _observe(data, observations, errors):
+    for field in ("observed_at", "captured_at"):
+        if field in data:
+            observations.append(data.pop(field))
+    if "fresh" in data and data["fresh"] is not True:
+        errors.add("stale_evidence")
+
+
+def _pages(client, kind, agent, cursors, observations, errors):
     """Use only supported list operations. Inspect actual responses for pagination."""
     offset, total, before = 0, None, None
+    projection = ISSUE_LIFECYCLE
     seen = set()
     for _ in range(1000):
         if kind == "runs":
@@ -56,9 +71,20 @@ def _pages(client, kind, agent, cursors):
             if kind == "issues" or offset:
                 args.extend(["--limit", "100", "--offset", str(offset)])
             args.extend(["--output", "json"])
-            if kind == "issues":
-                args.extend(["--fields", ISSUE_FIELDS])
-        data, warning = _request(client, args)
+        if kind == "issues":
+            # Probe on the first page only. Never silently downgrade coverage
+            # or change the projection midway through a paginated result.
+            while True:
+                try:
+                    data, warning = _request(client, [*args, "--fields", projection])
+                    break
+                except _Rejected:
+                    if offset or projection == ISSUE_FIELDS:
+                        raise
+                    errors.add("incomplete_issue_fields")
+                    projection = ISSUE_PROJECT if projection == ISSUE_LIFECYCLE else ISSUE_FIELDS
+        else:
+            data, warning = _request(client, args)
         if kind == "runs":
             match = MORE.fullmatch(warning)
             cursor = match[1] if match else None
@@ -75,6 +101,9 @@ def _pages(client, kind, agent, cursors):
             page, cursor = data, None
         else:
             if not isinstance(data, dict) or warning:
+                raise ValueError
+            _observe(data, observations, errors)
+            if "offset" in data and (type(data["offset"]) is not int or data["offset"] != offset):
                 raise ValueError
             page = data.get(kind)
             if (
@@ -113,7 +142,7 @@ def _snapshot(client, errors, observations):
         rows = {}
         trail = cursors[agent or kind] = []
         try:
-            for row in _pages(client, kind, agent, trail):
+            for row in _pages(client, kind, agent, trail, observations, errors):
                 key = row.get("id") if isinstance(row, dict) else None
                 if not _id(key):
                     errors.add("invalid_" + kind[:-1] + "_id")
@@ -121,11 +150,7 @@ def _snapshot(client, errors, observations):
                 if key in rows:
                     errors.add("ambiguous_" + kind[:-1])
                     continue
-                for field in ("observed_at", "captured_at"):
-                    if field in row:
-                        observations.append(row.pop(field))
-                if "fresh" in row and row["fresh"] is not True:
-                    errors.add("stale_evidence")
+                _observe(row, observations, errors)
                 rows[key] = row
             revision.append(queue_core._digest(rows))
         except (ValueError, OSError, subprocess.SubprocessError, RecursionError):
@@ -197,7 +222,9 @@ def _job(run, issues, roots, errors):
     issue = issues.get(job["issue_id"], {})
     if not issue:
         errors.add("unmatched_issue")
-    if "project_id" in issue and issue["project_id"] != job["project_id"]:
+    if not _id(issue.get("project_id")):
+        errors.add("missing_issue_project_id")
+    elif issue["project_id"] != job["project_id"]:
         errors.add("project_mismatch")
     if not _id(issue.get("assignee_id")):
         errors.add("missing_assignee")
@@ -242,7 +269,9 @@ def _job(run, issues, roots, errors):
         job.update(attempt=attempt, max_attempts=maximum)
     for flag, (blocking, reason) in FLAGS.items():
         value = run.get(flag)
-        if flag in issue and issue[flag] is not value:
+        if type(issue.get(flag)) is not bool:
+            errors.add("missing_issue_" + flag)
+        elif issue[flag] is not value:
             errors.add("conflicting_" + flag)
             if issue[flag] is blocking:
                 reasons.add(reason)

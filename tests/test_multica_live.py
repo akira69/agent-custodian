@@ -29,6 +29,8 @@ def response(data, stderr=""):
 class Client:
     def __init__(self, paths):
         self.calls = []
+        self.issue_meta = {}
+        self.unsupported = set()
         self.agents = [dict(id=AGENT, name="agent", status="idle")]
         self.issues = [
             dict(
@@ -39,6 +41,12 @@ class Client:
                 assignee_id=AGENT,
                 updated_at="2026-01-01",
                 project_id=PROJECT,
+                pending=False,
+                retry=False,
+                handoff=False,
+                delivered=True,
+                review_open=False,
+                ownership_released=True,
             )
         ]
         self.task = dict(
@@ -69,9 +77,14 @@ class Client:
             return response(self.agents)
         if command[:3] == ["multica", "issue", "list"]:
             offset = int(command[command.index("--offset") + 1])
+            fields = command[command.index("--fields") + 1].split(",")
+            if self.unsupported.intersection(fields):
+                return subprocess.CompletedProcess(command, 1, b"", b"private error")
+            page = self.issues[offset : offset + 1]
             return response(
                 dict(
-                    issues=self.issues[offset : offset + 1],
+                    issues=[{k: row[k] for k in fields if k in row} for row in page],
+                    **self.issue_meta,
                     total=len(self.issues),
                     has_more=offset + 1 < len(self.issues),
                 )
@@ -240,6 +253,60 @@ class Live(unittest.TestCase):
             self.assertTrue(row["incomplete"])
             self.assertFalse(row["action"])
 
+    def test_independent_issue_project(self):
+        self.client.issues[0]["project_id"] = OTHER
+        self.assertIn("project_mismatch", self.collect()["errors"])
+        del self.client.issues[0]["project_id"]
+        self.assertIn("missing_issue_project_id", self.collect()["errors"])
+
+    def test_unsupported_issue_fields_leave_partial_report(self):
+        self.client.unsupported.add("project_id")
+        report = self.collect()
+        self.assertIn("missing_issue_project_id", report["errors"])
+        self.assertNotIn("private error", json.dumps(report))
+        self.assertEqual(report["jobs"][0]["issue_state"], "completed")
+        self.assertTrue(self.rows()[0]["incomplete"])
+
+    def test_projection_fallback_preserves_project(self):
+        self.client.unsupported.add("handoff")
+        report = self.collect()
+        self.assertIn("incomplete_issue_fields", report["errors"])
+        self.assertIn("missing_issue_handoff", report["errors"])
+        self.assertNotIn("missing_issue_project_id", report["errors"])
+
+    def test_second_page_metadata(self):
+        self.client.issues.append(dict(self.client.issues[0], id=OTHER))
+        self.client.issue_meta = dict(offset=0, fresh=True, captured_at=100)
+        report = self.collect()
+        self.assertIn("incomplete_issues", report["errors"])
+        self.assertEqual(report["cursors"]["issues"], [1])
+
+    def test_independent_issue_flags(self):
+        self.client.issues[0].update(handoff=True, review_open=True, ownership_released=False)
+        (job,) = self.collect()["jobs"]
+        for reason in ("handoff", "review_open", "app_owned"):
+            self.assertIn(reason, job["reasons"])
+
+    def test_invalid_issue_envelope(self):
+        for key, value in (
+            ("fresh", False),
+            ("captured_at", -500),
+            ("observed_at", 101),
+            ("captured_at", None),
+        ):
+            with self.subTest(key=key, value=value):
+                self.client.issue_meta = {key: value}
+                self.assertIn("stale_evidence", self.collect()["errors"])
+        for offset in (False, 1):
+            self.client.issue_meta = {"offset": offset}
+            self.assertIn("incomplete_issues", self.collect()["errors"])
+
+    def test_invalid_agent_envelope(self):
+        self.client.agents = dict(agents=self.client.agents, total=1, offset=0, has_more=False, fresh=False)
+        self.assertIn("stale_evidence", self.collect()["errors"])
+        self.client.agents.update(fresh=True, offset=1)
+        self.assertIn("incomplete_agents", self.collect()["errors"])
+
     def test_valid_roster_offsets(self):
         original = self.client
 
@@ -251,6 +318,7 @@ class Live(unittest.TestCase):
                         agents=[dict(id=[AGENT, OTHER][start], status="idle")],
                         total=2,
                         has_more=not start,
+                        offset=start,
                     )
                 )
             if command[:4] == ["multica", "agent", "tasks", OTHER]:
@@ -284,6 +352,7 @@ class Live(unittest.TestCase):
         self.assertIn("review_open", report["jobs"][0]["reasons"])
 
     def test_handoff_and_app_ownership(self):
+        self.client.issues[0].update(handoff=True, delivered=False, ownership_released=False)
         self.client.task.update(handoff=True, delivered=False, ownership_released=False)
         (job,) = self.collect()["jobs"]
         self.assertEqual(set(job["reasons"]), {"handoff", "undelivered", "app_owned"})

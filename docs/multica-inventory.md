@@ -84,7 +84,12 @@ The adapter uses read-only JSON responses as its field and paging probes.
 It reads the agent list, issues in pages of up to 100, and each agent's
 task history in pages of up to 200. Roster arrays use the unpaged list
 contract. Counted roster and issue pages must agree on total, offsets and
-continuation. Run pagination follows only the recognized timestamp and UUID
+continuation. Explicit page offsets must match the request. Freshness and
+capture times are checked on both the page and individual rows. The first
+issue page requests project and lifecycle fields. If that projection fails,
+the collector retries a smaller projection for a partial report and keeps
+the accepted projection for subsequent pages. Run pagination follows only
+the recognized timestamp and UUID
 cursor on stderr. A full run page without a cursor is ambiguous and held.
 The collector repeats the complete read and reopens the bound directories
 relative to the pinned roots. A changed roster, inconsistent pages, ambiguous
@@ -92,7 +97,8 @@ ID, changed directory, explicit stale state or capture spanning more than five
 minutes makes the scan partial. These observations do not reserve the scheduler.
 
 Only full IDs join the agent, issue, project, runtime and run. The collector
-checks the attempt against its maximum. The synthetic complete-run fixture in
+checks the attempt against its maximum. Issue and run project IDs must agree.
+The synthetic complete-run fixture in
 `tests/test_multica_live.py` supplies the additional evidence below. A CLI
 that omits these fields can still return a **partial** report. The adapter
 does not assume that any particular version supplies them.
@@ -102,7 +108,8 @@ does not assume that any particular version supplies them.
   unverified in-root claims. A relative path, folder name or task prefix
   cannot bind a directory. Only directory metadata is inspected.
 - Boolean `pending`, `retry`, `handoff`, `review_open`, `delivered` and
-  `ownership_released` distinguish a known hold from missing evidence.
+  `ownership_released` on both issue and run distinguish a known hold from
+  missing evidence. Conflicting values block review.
   A queued retry on another runtime holds every run of the issue. Completing
   a run does not close an open issue or release app ownership.
 - Optional server observation times use Unix seconds. The private
