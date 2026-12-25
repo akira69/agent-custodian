@@ -124,6 +124,14 @@ class CacheEvidence(unittest.TestCase):
         self.assertEqual([r["path"] for r in rows if r.get("cache_verified")], [str(installer)])
         self.assertFalse(any(r["action"] for r in rows))
 
+    def test_matching_unsupported_platform_is_held(self):
+        self.install(self.selection, "2.0.0", platform="unknown-x64")
+        self.installer("unsupported.vsix", platform="unknown-x64")
+        (row,) = self.preview()
+        self.assertFalse(row["cache_verified"])
+        self.assertEqual(row["status"], "keep")
+        self.assertFalse(row["action"])
+
     def test_installer_identity(self):
         self.install(self.selection, "2.0.0")
         self.install(self.root / "other.json", "1.0.0")

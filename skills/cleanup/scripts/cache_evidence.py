@@ -25,6 +25,12 @@ from queue_disk_policy import ERRORS, MODELS, check_entry, in_repository, sensit
 
 METADATA = 1 << 20
 MAX_VSIX = 128 << 20
+# Only recognized, explicit VSIX targets can corroborate the profile selection.
+VSIX_TARGETS = {
+    "linux-x64", "linux-arm64", "linux-armhf", "alpine-x64", "alpine-arm64",
+    "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64", "win32-ia32",
+    "universal", "web",
+}
 
 
 def validate(records):
@@ -143,8 +149,10 @@ def _installer(path, stamp, spec):
     publisher, name, version, platform = (
         identity.attrib[k] for k in ("Publisher", "Id", "Version", "TargetPlatform")
     )
+    if platform not in VSIX_TARGETS:
+        raise ValueError("Unsupported VSIX target platform")
     if not all(
-        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", value) for value in (publisher, name, version, platform)
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", value) for value in (publisher, name, version)
     ):
         raise ValueError("Incomplete VSIX identity")
     identifier = f"{publisher}.{name}".casefold()
