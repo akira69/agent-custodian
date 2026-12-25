@@ -93,13 +93,12 @@ def _table(probe, root, boundary):
     return table
 
 
-def _volume(probe, fd, number, table, boundary):
+def _volume(probe, fd, st, number, table, boundary):
     if number not in table or table[number][0] != boundary:
         raise Hold("mount_missing")
     _, dev, origin, kind = table[number]
     if kind not in {"ext4", "xfs", "btrfs"}:
         raise Hold("unsupported_filesystem")
-    st = os.fstat(fd)
     fsid = getattr(os.fstatvfs(fd), "f_fsid", None)
     if not fsid or not st.st_ino or not st.st_dev or f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}" != dev:
         raise Hold("unknown_identity")
@@ -113,7 +112,8 @@ def _open(root, boundary, probe, expected):
     flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open("/", flags)
     try:
-        parent_id = None
+        parent_id = device = None
+        lineage = []
         for path in (*reversed(root.parents), root):
             if path.name:
                 child = os.open(path.name, flags, dir_fd=fd)
@@ -122,17 +122,22 @@ def _open(root, boundary, probe, expected):
             number = probe.mount_id(fd)
             if number not in table:
                 raise Hold("unknown_identity")
+            st = os.fstat(fd)
             if path == boundary:
-                volume = _volume(probe, fd, number, table, boundary)
+                volume = _volume(probe, fd, st, number, table, boundary)
+                device = st.st_dev
                 if expected is not None and volume != expected:
                     raise Hold("mount_changed")
             elif parent_id is not None and number != parent_id:
                 raise Hold("unexpected_mount")
+            if device is not None:
+                if st.st_dev != device:
+                    raise Hold("unexpected_mount")
+                if not st.st_ino:
+                    raise Hold("unknown_identity")
+                lineage.append(st.st_ino)
             parent_id = number
-        st = os.fstat(fd)
-        if not st.st_ino or not st.st_dev:
-            raise Hold("unknown_identity")
-        yield volume, (number, st.st_dev, st.st_ino), fd
+        yield volume, (number, device, st.st_ino), tuple(lineage), fd
     finally:
         os.close(fd)
 
@@ -144,7 +149,7 @@ def pinned(spec, probe=None):
     probe = probe or LinuxProbe()
     if probe.host() != spec["host"]:
         raise Hold("host_changed")
-    with _open(root, boundary, probe, spec["filesystem_id"]) as (volume, identity, fd):
+    with _open(root, boundary, probe, spec["filesystem_id"]) as (volume, identity, lineage, fd):
         result = {
             "host": spec["host"],
             "root": str(root),
@@ -153,12 +158,29 @@ def pinned(spec, probe=None):
             "filesystem_id": volume,
             "role": spec["role"],
             "identity": identity,
+            "lineage": lineage,
             "hold": "",
         }
         yield result, fd
-        with _open(root, boundary, probe, volume) as (_, current, _fd):
-            if current != identity:
+        with _open(root, boundary, probe, volume) as (_, current, ancestors, _fd):
+            if current != identity or ancestors != lineage:
                 raise Hold("root_changed")
+
+
+def check_disjoint(roots):
+    """Compare physical ancestors. A second mount may hide ancestors above a bind."""
+    mounts, leaves, directories = {}, set(), set()
+    for root in roots:
+        number, device, inode = root["identity"]
+        lineage = {(device, ancestor) for ancestor in root["lineage"]}
+        if (
+            mounts.setdefault(device, number) != number
+            or (device, inode) in directories
+            or leaves.intersection(lineage)
+        ):
+            raise Hold("overlapping_roots")
+        directories.update(lineage)
+        leaves.add((device, inode))
 
 
 def resolve(spec: dict, probe=None) -> dict:
@@ -191,6 +213,6 @@ def describe(path, mount, role, probe=None):
         "filesystem_id": "0" * 64,
     }
     root, boundary = _paths(spec)
-    with _open(root, boundary, probe, None) as (volume, _, _fd):
+    with _open(root, boundary, probe, None) as (volume, _, _, _fd):
         spec["filesystem_id"] = volume
     return spec

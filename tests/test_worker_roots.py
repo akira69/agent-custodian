@@ -65,6 +65,8 @@ class SyntheticLinux(wr.LinuxProbe):
         self.mount_number = 2
         self.boot = "1" * 32
         self.nested = None
+        self.alias = None
+        self.alias_origin = None
         self.ids = {mount.stat().st_ino, (mount / "worker").stat().st_ino}
 
     def host(self):
@@ -85,6 +87,8 @@ class SyntheticLinux(wr.LinuxProbe):
             rows.append(f"{self.mount_number} 1 {pair} / {self.mount} rw - {self.kind} /dev/b rw")
         if self.nested:
             rows.append(f"3 2 {pair} /data {self.nested} rw - ext4 /dev/b rw")
+        if self.alias:
+            rows.append(f"4 1 {pair} {self.alias_origin} {self.alias} rw - ext4 /dev/b rw")
         return rows
 
 
@@ -132,12 +136,91 @@ class Enrollment(unittest.TestCase):
         self.probe.nested.mkdir()
         self.assertEqual(wr.resolve(self.spec, self.probe)["hold"], "unexpected_mount")
 
+    def test_bind_aliases_block_providers(self):
+        alias = self.mount.parent / "alias"
+        alias.mkdir()
+        self.probe.alias = alias
+        original = os.fstat
+        alias_ino = alias.stat().st_ino
+        for target in (self.root, self.root / "child"):
+            target.mkdir(exist_ok=True)
+            self.probe.alias_origin = "/" + str(target.relative_to(self.mount))
+
+            def aliased_stat(fd, target=target):
+                st = original(fd)
+                return target.stat() if st.st_ino == alias_ino else st
+
+            with self.subTest(target=target), patch.object(os, "fstat", aliased_stat):
+                # Preserve the mount ID observed on the alias descriptor independently of inode.
+                def mount_id(fd):
+                    ino = original(fd).st_ino
+                    return 4 if ino == alias_ino else 2 if ino in self.probe.ids else 1
+
+                with patch.object(self.probe, "mount_id", mount_id):
+                    other = wr.describe(alias, alias, "jobs", self.probe)
+                    self.assertFalse(wr.resolve(other, self.probe)["hold"])
+                    profile = dict(
+                        worker_roots=[self.spec, other],
+                        managed_roots=[],
+                        _state=str(self.mount.parent / "state"),
+                        _multica_live=True,
+                    )
+                    with (
+                        patch.object(wr, "LinuxProbe", return_value=self.probe),
+                        patch.object(
+                            queue_core, "_providers", side_effect=AssertionError("opened overlapping roots")
+                        ),
+                    ):
+                        rows, sources = queue_core._collect(profile)
+                    self.assertEqual(rows, [])
+                    self.assertEqual(sources["worker"]["error"], "overlapping_roots")
+
+    def test_same_mount_device_change_blocks_descendants(self):
+        child = self.root / "child"
+        child.mkdir()
+        self.probe.ids.add(child.stat().st_ino)
+        self.probe.kind = "btrfs"
+        spec = wr.describe(child, self.mount, "jobs", self.probe)
+        original_stat, original_open = os.fstat, os.open
+        root_inode = self.root.stat().st_ino
+
+        def changed_device(fd):
+            st = original_stat(fd)
+            if st.st_ino == root_inode:
+                return SimpleNamespace(st_dev=st.st_dev + 1, st_ino=st.st_ino)
+            return st
+
+        def guard(name, *args, **kwargs):
+            if name == "child":
+                self.fail("opened a descendant on an unexpected device")
+            return original_open(name, *args, **kwargs)
+
+        with patch.object(os, "fstat", changed_device), patch.object(os, "open", guard):
+            self.assertEqual(wr.resolve(spec, self.probe)["hold"], "unexpected_mount")
+
     def test_undeclared_crossing(self):
         self.probe.mount_number = 1
-        spec = wr.describe(self.root, Path("/"), "jobs", self.probe)
-        self.assertEqual(wr.resolve(spec, self.probe)["volume"], "system")
-        self.probe.mount_number = 2
-        self.assertEqual(wr.resolve(spec, self.probe)["hold"], "unexpected_mount")
+        # The temporary directory may physically reside on a separate test volume.
+        original = os.fstat
+        system = Path("/").stat().st_dev
+
+        def system_device(fd):
+            return SimpleNamespace(st_dev=system, st_ino=original(fd).st_ino)
+
+        with patch.object(os, "fstat", system_device):
+            spec = wr.describe(self.root, Path("/"), "jobs", self.probe)
+            self.assertEqual(wr.resolve(spec, self.probe)["volume"], "system")
+            self.probe.mount_number = 2
+            self.assertEqual(wr.resolve(spec, self.probe)["hold"], "unexpected_mount")
+
+    def test_disjoint_siblings_share_one_mount(self):
+        sibling = self.mount / "sibling"
+        sibling.mkdir()
+        self.probe.ids.add(sibling.stat().st_ino)
+        other = wr.describe(sibling, self.mount, "jobs", self.probe)
+        with wr.pinned(self.spec, self.probe) as (one, _), wr.pinned(other, self.probe) as (two, _):
+            wr.check_disjoint([one, two])
+            self.assertNotEqual(one["identity"], two["identity"])
 
     def test_installation_reboot_and_network_filesystem(self):
         self.assertEqual(wr.resolve(dict(self.spec, host="c" * 64), self.probe)["hold"], "host_changed")

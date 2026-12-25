@@ -223,6 +223,7 @@ def _collect(profile):
                 for spec in specs:
                     root, fd = pins.enter_context(worker_roots.pinned(spec))
                     roots.append(dict(root, fd=fd))
+                worker_roots.check_disjoint(roots)
                 profile["_worker_roots"] = roots
                 items, sources = _providers(profile)
         except (OSError, ValueError, IndexError, OverflowError) as exc:
