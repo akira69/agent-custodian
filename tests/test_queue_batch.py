@@ -99,7 +99,14 @@ class Batch(unittest.TestCase):
             "scope": {"profile_digest": "profile", "multica_live": True},
             "host": "host",
             "worker": {"revision": "revision", "errors": ["missing_page"]},
+            "checkouts": {},
         }
+        with self.assertRaises(ValueError):
+            queue_batch.validate(rows, evidence, "retire")
+        evidence["worker"]["errors"] = []
+        proof = queue_batch.validate(rows, evidence, "retire")
+        self.assertEqual(proof["revision"], "revision")
+        del evidence["checkouts"]
         with self.assertRaises(ValueError):
             queue_batch.validate(rows, evidence, "retire")
 

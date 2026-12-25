@@ -127,6 +127,8 @@ def validate(rows: list, evidence: dict, action: str) -> dict:
             or len({r["id"] for r in rows}) != len(rows)
         ):
             raise ValueError("Incomplete batch evidence or duplicate selection")
+        if action == "retire" and scope.get("multica_live") and not isinstance(evidence.get("checkouts"), dict):
+            raise ValueError("Missing live checkout dependency graph")
         selected = []
         for row in rows:
             if (
