@@ -294,3 +294,39 @@ class Checkout(unittest.TestCase):
         self.activity.side_effect = replace
         with patch.object(queue_git.WorkerGit, "read", side_effect=AssertionError):
             self.assertTrue(self.scan(self.a)["A"]["incomplete"])
+
+    def test_unreported_borrower_holds_provider_without_entering_it(self):
+        git(self.root, "clone", "-q", "--shared", str(self.a), str(self.b))
+        original = os.listdir
+
+        def guarded(directory):
+            # Checking the enrolled container is allowed. B has no release.
+            self.assertFalse(Path(directory).resolve().is_relative_to(self.b))
+            return original(directory)
+
+        with patch.object(os, "listdir", side_effect=guarded):
+            rows = self.scan(self.a)
+        self.assertEqual(set(rows), {"A"})
+        self.assertTrue(rows["A"]["incomplete"])
+        self.assertIn("unreported", " ".join(rows["A"]["reasons"]))
+        self.assertIn(str(self.b.parent), " ".join(rows["A"]["reasons"]))
+
+    def test_nested_checkout_missing_git_directory_never_inherits_parent(self):
+        for name in ("objects", "refs"):
+            with self.subTest(name=name):
+                child = self.a / name
+                git(self.a, "init", "-q", "-b", "main", name)
+                (child / ".git" / name).rename(self.root / name)
+                row = self.scan(self.a)[name]
+                self.assertTrue(row["incomplete"])
+                self.assertIsNone(row["local"]["tip"])
+                self.assertEqual(row["objects"], [])
+                self.assertIn(str(child / ".git" / name), " ".join(row["reasons"]))
+
+    def test_git_plumbing_refuses_ancestor_discovery(self):
+        child = self.a / "child"
+        child.mkdir()
+        fd = os.open(child, os.O_PATH | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with self.assertRaises(ValueError):
+            queue_git.WorkerGit(self.profile).read(fd, "rev-parse", "--verify", "HEAD")

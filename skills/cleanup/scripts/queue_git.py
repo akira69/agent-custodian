@@ -646,7 +646,9 @@ class WorkerGit:
         # Config reads use --file and --no-includes from outside the checkout.
         # Only enter a repository once the pointers and config have been checked.
         anchor = f"/proc/self/fd/{fd}"
-        options = [] if args[0] == "config" else ["-C", anchor]
+        options = [] if args[0] == "config" else [
+            "-C", anchor, "--git-dir", f"{anchor}/.git", "--work-tree", anchor,
+        ]
         result = subprocess.run(  # noqa: S603 - approved executable, no shell, isolated Git environment
             [executable, *options, "--no-lazy-fetch", "--no-optional-locks", "--no-replace-objects",
              "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",

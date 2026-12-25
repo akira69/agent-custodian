@@ -211,6 +211,10 @@ def _dependencies(rows, path, git, fd):
         return
     if admin not in row["_dirs"] or admin / "commondir" in pointers:
         raise ValueError
+    for required in (admin / "objects", admin / "refs"):
+        if required not in row["_dirs"]:
+            row["reasons"].append(f"missing Git directory {required}")
+            raise ValueError
     if ".git/HEAD" not in row["files"]:
         row["reasons"].append(f"missing HEAD at {admin}")
         raise ValueError
@@ -391,6 +395,32 @@ def _compare(rows):
                         row["reasons"].append(f"local ref {name} {oid} differs from {peer['path']}")
 
 
+def _scope_gaps(roots, eligible):
+    """Compare enrolled container names with complete released subtrees only.
+
+    A binding deeper than a direct child does not release its parent or its
+    siblings. Never descend to find out what that unreported scope contains.
+    """
+    released = defaultdict(set)
+    for job, binding, base in eligible:
+        if not job.get("incomplete") and str(base.parent) == binding["root"]:
+            released[binding["root"]].add(base.name)
+    for root in roots:
+        fd, path = root["fd"], root["root"]
+        try:
+            st = os.fstat(fd)
+            identity = (worker_roots.LinuxProbe().mount_id(fd), st.st_dev, st.st_ino)
+            if identity != tuple(root["identity"]):
+                raise ValueError
+            names = set(os.listdir(f"/proc/self/fd/{fd}"))
+            if st.st_ctime_ns != os.fstat(fd).st_ctime_ns:
+                raise ValueError
+            if names != released[path]:
+                yield f"unreported or unreleased paths under {path} may depend on this checkout"
+        except (ValueError, OSError):
+            yield f"cannot verify incoming dependency coverage under {path}"
+
+
 def inspect(jobs: list, git, activity) -> dict:
     """Inspect only released bindings. Resolve the complete graph before invoking repository Git."""
     rows = {}
@@ -429,6 +459,7 @@ def inspect(jobs: list, git, activity) -> dict:
             row["local"]["independent"] = False
             row["reasons"].append(f"incomplete Git inventory or connectivity {path}")
     _compare(rows)
+    gaps = list(_scope_gaps(git.roots, eligible)) if rows else []
     partial = (len(eligible) != sum(len(job["paths"]) for job in jobs)
                or any(j.get("incomplete") for j in jobs) or any(r["incomplete"] for r in rows.values()))
     results = {}
@@ -438,6 +469,9 @@ def inspect(jobs: list, git, activity) -> dict:
         for key in list(row):
             if key.startswith("_"):
                 del row[key]
+        if gaps:
+            row["incomplete"] = True
+            row["reasons"].extend(gaps)
         if partial:
             row["reasons"].append("check incoming dependencies from held or unreadable paths")
         row["reasons"] = sorted(set(row["reasons"]))
