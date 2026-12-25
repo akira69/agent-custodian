@@ -9,12 +9,14 @@ import stat
 import tempfile
 import time
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 
 import inventory
 import recovery
 import reporting
 import run_archive
+import worker_roots
 
 ACTIONS = {
     "disk": {"quarantine", "update-agents", "restore-worktree", "restore-output"},
@@ -102,11 +104,13 @@ def _path(value):
 def load_profile(path):
     _outside_repo(path)
     profile = _read(path)
-    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive"}
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots"}
             or type(profile.get("version")) is not int or profile["version"] != 1
             or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
             or not isinstance(profile.get("multica", False), bool)):
         raise ValueError("Invalid queue profile, expected version 1 and known fields")
+    if "worker_roots" in profile:
+        worker_roots.validate(profile["worker_roots"])
     for key in LISTS:
         values = profile.setdefault(key, [])
         check = _path if key in PATH_LISTS else _text
@@ -209,6 +213,28 @@ def _expire_reviews(root, items, partial):
 def _collect(profile):
     # Reuse disk discovery only within this refresh, never across previews or into apply.
     profile = dict(profile, _scan_cache={})
+    specs = profile.get("worker_roots", [])
+    if specs:
+        profile["managed_roots"] = profile["managed_roots"] + [spec["path"] for spec in specs]
+    if specs and profile.get("_multica_live"):
+        try:
+            with ExitStack() as pins:
+                roots = []
+                for spec in specs:
+                    root, fd = pins.enter_context(worker_roots.pinned(spec))
+                    roots.append(dict(root, fd=fd))
+                profile["_worker_roots"] = roots
+                items, sources = _providers(profile)
+        except (OSError, ValueError, IndexError, OverflowError) as exc:
+            reason = str(exc) if isinstance(exc, worker_roots.Hold) else "root_unavailable_or_unsafe"
+            items, sources = [], {"worker": {"at": time.time(), "error": reason}}
+    else:
+        items, sources = _providers(profile)
+    _expire_reviews(Path(profile["_state"]), items, any(s["error"] for s in sources.values()))
+    return items, sources
+
+
+def _providers(profile):
     items, sources = [], {}
     for source in ACTIONS:
         error = ""
@@ -226,7 +252,6 @@ def _collect(profile):
         except Exception as exc:  # noqa: BLE001 - isolate provider failures and retain last good inventory.
             error = f"{type(exc).__name__}: {exc}"
         sources[source] = {"at": time.time(), "error": error}
-    _expire_reviews(Path(profile["_state"]), items, any(s["error"] for s in sources.values()))
     return items, sources
 
 

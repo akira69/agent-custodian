@@ -43,3 +43,28 @@ For a four-runner comparison, use a distinct stable alias per host in the projec
 The cleanup commands consult a separate local enrollment file at `STATE_DIR/multica/roots.json`. Here `STATE_DIR` is the installation’s agent-cleanup state directory. The fixture helper in `tests/test_multica.py` creates a nonempty JSON array of rows, each containing an absolute directory path, its device number and its inode number. Write the same rows to `STATE_DIR/multica-required.json` first. This independent enrollment anchor must match the directory record. Keep both outside the inventory roots.
 
 An enrolled root, its descendants and enclosing directories are protected from generic cleanup. If either record is lost or the records disagree, cleanup stops. Losing both records is indistinguishable from never enrolling. Back up the whole state directory. A “protected” inventory classification describes task evidence only. It does not prove that local protection is configured. The preview has no enrollment writer or scheduler reservation. Never rely on a report to make an active workspace safe to move.
+
+## Worker volumes in the private queue profile
+
+The version 1 queue profile accepts an optional `worker_roots` array. The existing `multica` boolean, offline fixture schema, enrollment files and `multica inventory --root` protections stay independent. Each entry adds managed-path protection within this queue profile. Enrollment grants no cleanup permission and never invokes Multica.
+
+On a Linux test host, first verify the intended local mount independently. This read-only command prints one proposed entry for a synthetic worker directory.
+
+```sh
+python -B skills/cleanup/scripts/agent_cleanup.py queue worker-root \
+  --mount /mnt/build --path /mnt/build/jobs --role scratch
+```
+
+Keep the output private. Review it before adding the object to `worker_roots`. The command writes no profile or enrollment file. Each object contains exactly five fields.
+
+| Field | Meaning |
+| --- | --- |
+| `host` | Installation fingerprint derived locally from the Linux machine ID |
+| `path` | Absolute canonical worker directory, disjoint from every other worker root |
+| `mount` | Exact local mount point enclosing the directory, or `/` for the system volume |
+| `filesystem_id` | Fingerprint binding this boot, mount ID, device, filesystem, mount origin and boundary inode |
+| `role` | Nonempty description of the directory's purpose, such as `scratch` |
+
+Live worker review opens each path component relative to its pinned parent. It verifies the configured mount before opening descendants and rechecks the root when the refresh finishes. A redirect, absent or replaced volume, unknown identity, intermediate mount or nested mount (including a same-device bind) blocks review. Only Linux ext4, XFS and Btrfs volumes with available descriptor mount IDs and filesystem identity are supported. Keep network storage outside this enrollment.
+
+A reboot or remount can invalidate the fingerprint. Verify the replacement independently before generating and reviewing a new entry. The displayed volume name comes from the mount basename or `system` for `/`. Use the fingerprint to distinguish volumes with the same display name. A pinned observation does not reserve a workspace against concurrent writers.

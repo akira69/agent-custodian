@@ -14,6 +14,10 @@ def register(sub):
 
     parser = sub.add_parser("queue", help="review Git and disk findings from a private profile", allow_abbrev=False)
     operations = parser.add_subparsers(dest="operation", required=True)
+    worker = operations.add_parser("worker-root", help="print one private worker_roots entry", allow_abbrev=False)
+    worker.add_argument("--path", required=True, help="canonical worker directory")
+    worker.add_argument("--mount", required=True, help="exact local mount point")
+    worker.add_argument("--role", required=True, help="worker directory role")
     space = operations.add_parser("space", help="measure caches, older packages and duplicate files", allow_abbrev=False)
     space.add_argument("--root", type=Path, action="append", default=[],
                        help="inspect only these directories instead of standard locations (repeatable)")
@@ -61,6 +65,11 @@ def _summary(report):
 
 
 def command(opts, state):
+    if opts.operation == "worker-root":
+        import worker_roots
+
+        print(json.dumps(worker_roots.describe(opts.path, opts.mount, opts.role), indent=2))
+        return 0
     if opts.operation == "space":
         import queue_space
         report = queue_space.scan(opts, state)
