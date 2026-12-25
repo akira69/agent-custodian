@@ -17,6 +17,7 @@ import queue_core
 import queue_git
 import queue_worker
 import run_archive
+import worker_roots
 from queue_disk_policy import HOLDS, sensitive
 
 ERRORS = (*queue_git.ERRORS, tarfile.TarError, IndexError, OverflowError)
@@ -73,7 +74,7 @@ def _config(git, fd, boundary):
 # Each alternative is shorter than the staged stream's overlap.
 CREDENTIAL = re.compile(
     rb"-----BEGIN [A-Z0-9 -]{0,48}(?:PRIVATE KEY|PRIVATE KEY BLOCK)-----"
-    rb"|PuTTY-User-Key-File-|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[a-z0-9_-]{16}"
+    rb"|PuTTY-User-Key-File-|(?<![a-z0-9])(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[a-z0-9_-]{16}"
     rb"|(?:AKIA|ASIA)[A-Z0-9]{16}"
     rb"|(?:authorization|proxy-authorization)[ \t]{0,32}:[ \t]{0,32}(?:basic|bearer)[ \t]"
     rb"|(?:password|passwd|access[_-]?token|api[_-]?key|client[_-]?secret|secret[_-]?access[_-]?key)"
@@ -215,7 +216,7 @@ def _inventory(path, root=None, *, screen_history=False):
         # Task 3 plumbing pins both paths to fd, disables network, hooks and
         # replacement objects, and checks all objects with git fsck --full.
         row = {"files": blobs, "reasons": [], "refs": {}, "index": {}, "local": {}, "providers": []}
-        watch = {"_root": {"identity": boundary}, "_stamps": {p: (s[4], s[1]) for p, s in stamps.items()}}
+        watch = {"_root": {"identity": boundary}, "_stamps": stamps}
         evidence._recheck(fd, path, watch)
         evidence._git_evidence(row, git, fd)
         if screen_history:
@@ -369,6 +370,8 @@ def _receive(fd, key, record, payload):
 def _retained(profile, record, destination):
     source = Path(record["source"])
     for root in map(Path, profile["archive"].get("independent_roots", ())):
+        if worker_roots.overlaps(profile, root):
+            continue
         for path in (root / source.name, root):
             if any(
                 evidence._overlap(path, other)
@@ -409,6 +412,10 @@ def _compare(profile, record, destination, proof):
             proof["blockers"].append("missing_object")
         proof["blockers"].append("git_mismatch")
     if proof["blockers"]:
+        return
+    if profile.get("_scratch_verify"):
+        # A scratch check never probes the original worker or an independent copy.
+        proof["retirement_blockers"].append("live_source_and_independent_copy_unchecked")
         return
     retained = _retained(profile, record, destination)
     try:

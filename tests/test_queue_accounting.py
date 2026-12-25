@@ -117,6 +117,11 @@ class Accounting(unittest.TestCase):
         self.assertEqual(stats["allocated"], 30)
         self.assertEqual(stats["volumes"]["7"]["allocated"], 10)
         self.assertEqual(stats["volumes"]["8"]["allocated"], 20)
+        report = {"review": rows, "totals": {}}
+        queue_cli._select_volume(report, "7")
+        self.assertEqual(list(report["totals"]["review"]["volumes"]), ["7"])
+        duplicate = next(r for r in report["review"] if r["kind"] == "duplicate")
+        self.assertEqual(duplicate["members"], ["/a", "/b"])
 
     def test_stable_proof_and_incremental_order(self):
         rows = [

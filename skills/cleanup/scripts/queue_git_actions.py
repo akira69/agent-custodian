@@ -176,6 +176,7 @@ def execute(row, profile):
                 state / "recovery",
                 queue_core._digest(row)[:24],
                 recheck=lambda: queue_git._entry(_fresh(row, profile)),
+                staging=profile.get("_staging"),
             )
             return {"quarantine": result}
         verb, side = row["action"].split("-")

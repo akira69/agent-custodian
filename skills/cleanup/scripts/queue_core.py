@@ -420,7 +420,9 @@ def _apply(root, profile, scope, opts):
         _write(receipt, data)
         return data
 
-    def stage(size):
+    def stage(size, recovery_record=None):
+        if recovery_record:
+            outcome.update(recovery_id=recovery_record["id"], files=recovery_record["files"])
         measurements.staged(size)
         persist()
 

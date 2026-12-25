@@ -322,13 +322,26 @@ The profile queue can offer `retire-cache-file` only for those exact verified fi
 
 #### Receipts and interruptions
 
-Every attempted batch has a private version 1 receipt. Its ID is the preview digest. A fresh scan shows receipt IDs, restore instructions and volume measurements even after a source disappears. The signed free-space delta includes other writers. Archive, restore and same-volume quarantine earn zero reclaimed bytes. A successful removal reports `null` when attribution is unknown. Staging measures logical payload bytes written during provider execution, excluding queue metadata and the earlier read-only discovery passes. An interrupted stage leaves its total unknown. The receipt preserves the bytes from completed stages in `staging_completed_bytes`. Unknown physical sharing contributes no eligible bytes.
+Every attempted batch has a private version 1 receipt. Its ID is the preview digest. A fresh scan shows receipt IDs, restore instructions and volume measurements even after a source disappears. The signed free-space delta includes other writers. Archive, restore and same-volume quarantine earn zero reclaimed bytes. A successful removal reports `null` when attribution is unknown. Staging measures logical payload bytes written during provider execution, excluding queue metadata and the earlier read-only discovery passes. An interrupted stage leaves its total unknown. The receipt preserves the bytes from completed stages in `staging_completed_bytes`. Quarantine records the local recovery ID and file inventory before copying, including when a later interruption leaves the outcome uncertain. Unknown physical sharing contributes no eligible bytes.
 
 Read the full private receipt with `queue receipt --profile "$PROFILE" --receipt DIGEST`. Add `--redacted` to export anonymous outcome and byte counters. Keep full receipts, profiles and snapshots private.
 
 Before each provider operation the queue saves a durable intent with the member marked `uncertain`. After a crash or partial failure, inspect the exact sources, destinations, retained copies and provider receipts for every member. Preserve all uncertain data. Only after resolving the interruption, record your inspection with `queue reconcile --profile "$PROFILE" --receipt DIGEST --inspected`. This keeps the original history and changes no reviewed files. Run a fresh scan before a new preview. No approval can be replayed.
 
 Multica currently lacks an independent, fresh ownership release bound to a particular run and checkout. The worker actions `archive-checkout`, `restore-checkout` and `retire-checkout` therefore stay unavailable. Completion flags and archive evidence cannot release a managed root. Runnable package retirement also stays held without a compatible trusted verifier.
+
+#### Verify a previous checkout upload
+
+On Linux, use an existing signed checkout receipt under `checkout_archives/ID.json` in this profile's private queue directory. Use the 32-character lowercase hexadecimal archive ID from the receipt. Worker uploads remain disabled in the queue. Generated-run receipts and standalone bundles are unsupported.
+
+```sh
+python3 -B "$S" queue checkout-check --profile "$PROFILE" --archive-id "$ID" --verify-in-scratch
+python3 -B "$S" queue scan --profile "$PROFILE" --multica-live --github --details "$ROW"
+```
+
+The first command needs the private local key, the same trusted NAS mount and destination, GnuPG, Git and room for a private scratch restore. The transport requires a writable private destination. Verification reads the encrypted parts without writing to the NAS. It compares the complete restored file inventory, refs, index and objects offline. The temporary restore is removed on normal exit. The signed result stays beside the manifest as `ID.verified.json`. After interruption, preserve any remaining scratch data for inspection. A pending or failed result gives no verification credit.
+
+For the second command, use the checkout row ID from a live scan. Allowlist the repository in `github_repositories` for current GitHub coverage. Without that access, remote coverage stays unverified. Ranked details in the terminal, offline HTML and VS Code distinguish local Git, the last verified restore, the current default branch and checkpoints. Scans read the signed result and compare the exact checkout inventory, project and run IDs, Git evidence and archive part identities. Missing or stale proof stays unverified. Scans never restore a checkout. A verified restore cannot establish a merge or release a worker. Persistent restore, upload and retirement each require separate authorization.
 
 #### Check capacity before dispatch
 

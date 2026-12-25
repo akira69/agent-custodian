@@ -35,6 +35,17 @@ def _paths(spec):
     return root, mount
 
 
+def overlaps(profile, *paths):
+    """Reject ambiguous or overlapping recovery paths before probing any descendants."""
+    for spec in profile.get("worker_roots", ()):
+        worker = Path(spec["path"])
+        for path in paths:
+            if (path.anchor != "/" or ".." in path.parts
+                    or path.is_relative_to(worker) or worker.is_relative_to(path)):
+                return True
+    return False
+
+
 def validate(specs):
     """Validate only configuration here. Probe fresh at the point of use."""
     if not isinstance(specs, list):

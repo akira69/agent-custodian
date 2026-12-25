@@ -152,6 +152,29 @@ function storageReview(report,filesystem='') {
   return view
 }
 
+function checkoutLines(row) {
+  if (row.kind!=='worker-checkout') return []
+  const {local,archive,remote_default:base,checkpoints={}}=row
+  const tip=t=>{
+    if (!t?.tip) return 'Unverified'
+    const missing=t.missing || []
+    const coverage=t.contains==null ? 'Unverified' : t.contains ? 'contains HEAD' : 'lacks HEAD'
+    return [t.name,t.tip,coverage,missing.length ? (t.missing_count || missing.length)+' missing · '+missing.join(', ') : '']
+      .filter(Boolean).join(' · ')
+  }
+  const lines=[
+    'Local Git · '+(local?.tip || 'Unverified')+' · '+(local?.independent ? 'independent store' : 'independence unverified'),
+    'Archive · '+(archive?.verified ? 'Verified restore · '+archive.archive_id+' · '+
+      new Date(archive.verified_at*1000).toISOString() : 'Unverified'),
+    'Default branch · '+tip(base)
+  ]
+  const entries=Object.values(checkpoints)
+  if (!entries.length) lines.push('Checkpoints · None verified')
+  for (const entry of entries) lines.push('Checkpoint · '+tip(entry))
+  if (row.checkpoint_count>entries.length) lines.push('Showing '+entries.length+' of '+row.checkpoint_count+' checkpoints')
+  return lines
+}
+
 function capacityLines(capacity) {
   const lines=['Limiting volume among measured filesystems · '+(capacity.limiting_volume ?? 'unknown'),
     capacity.assumption]
@@ -196,7 +219,7 @@ function reviewPages(target,rows,el,render) {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,reviewPages,capacityLines}
+if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,reviewPages,capacityLines,checkoutLines}
 else dashboard(JSON.parse(document.getElementById('report').textContent))
 
 function dashboard(report) {
@@ -262,8 +285,10 @@ function dashboard(report) {
       for (const fs of r.filesystems) if (!names.has(fs) || r.filesystem_id) names.set(fs,r.volume || fs)
     }
     for (const [id,name] of names) {
-      if (id) select.add(new Option(id===name ? id : name+' · '+id,id))
+      if (id && (!report.selected_volume || report.selected_volume===id))
+        select.add(new Option(id===name ? id : name+' · '+id,id))
     }
+    if (report.selected_volume && names.has(report.selected_volume)) select.value=report.selected_volume
     const measures=r=>[size(r.logical)+' logical',size(r.allocated)+' allocated',
       size(r.shared)+' known shared',r.sharing_unknown?'extent sharing unknown':'',
       size(r.eligible)+' eligible'].filter(Boolean).join(' · ')
@@ -279,6 +304,7 @@ function dashboard(report) {
         box.ontoggle=()=>{
           if (!box.open || box.querySelector('code')) return
           box.append(el('code',row.filesystems.join(', ')+' · '+when(row.evidence_at)),el('p',measures(row)))
+          for (const line of checkoutLines(row)) box.append(el('code',line))
           for (const [label,values] of [['Member',row.members],['Owner',[row.owner || 'Unverified']],['Run',[row.run_id]],
               ['Dependency',row.dependencies.map(d=>d.kind+' · '+d.path)],
               ['Hold',row.holds],['Excluded',row.exclusions],['Missing',row.missing],

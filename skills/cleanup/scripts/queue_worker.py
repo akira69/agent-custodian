@@ -43,6 +43,10 @@ def scan(profile: dict) -> list:
     jobs = evidence.pop("jobs")
     profile.setdefault("_scan_cache", {})["worker"] = evidence
     checkouts = {} if evidence["errors"] else checkout_evidence.inspect(jobs, queue_git.WorkerGit(profile), activity)
+    if checkouts and "archive" in profile:
+        import queue_archive
+
+        queue_archive.checkout_proofs(profile, checkouts)
     profile["_scan_cache"]["checkouts"] = checkouts
     profile["_scan_cache"]["volumes"] = {str(r["identity"][1]): r["filesystem_id"] for r in roots}
     rows = []

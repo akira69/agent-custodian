@@ -9,8 +9,10 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import multica_live
+import queue_archive_io
 import queue_core
 import queue_git
+import run_archive
 import worker_roots
 from queue_disk_policy import HOLDS, sensitive
 
@@ -94,7 +96,7 @@ def _file(fd, st, path, pointers):
 def _walk(fd, path, root, files, dirs, pointers, gaps, stamps):
     before = os.fstat(fd)
     dirs[path] = [before.st_dev, before.st_ino]
-    stamps[path] = (before.st_ino, before.st_ctime_ns)
+    stamps[path] = run_archive.stamp(before)
     for name in sorted(os.listdir(f"/proc/self/fd/{fd}")):
         child = path / name
         try:
@@ -104,7 +106,7 @@ def _walk(fd, path, root, files, dirs, pointers, gaps, stamps):
                 if stat.S_ISDIR(st.st_mode):
                     _walk(handle, child, root, files, dirs, pointers, gaps, stamps)
                 else:
-                    stamps[child] = (st.st_ino, st.st_ctime_ns)
+                    stamps[child] = run_archive.stamp(st)
                     files[child] = _file(handle, st, child, pointers)
         except (OSError, ValueError, RecursionError):
             gaps.append(child)
@@ -151,12 +153,12 @@ def _recheck(fd, path, row):
     """Revalidate the discovery snapshot before and after read-only Git plumbing."""
     st = os.fstat(fd)
     stamps = row["_stamps"]
-    if stamps[path] != (st.st_ino, st.st_ctime_ns):
+    if stamps[path] != run_archive.stamp(st):
         raise ValueError
     for name in os.listdir(f"/proc/self/fd/{fd}"):
         child = path / name
         with _opened(fd, name, *row["_root"]["identity"][:2]) as (handle, info):
-            if stamps.get(child) != (info.st_ino, info.st_ctime_ns):
+            if stamps.get(child) != run_archive.stamp(info):
                 raise ValueError
             if stat.S_ISDIR(info.st_mode):
                 _recheck(handle, child, row)
@@ -386,7 +388,8 @@ def _compare(rows):
                     continue
                 if (row["files"].get(".git/index", {}).get("sha256")
                         != peer["files"].get(".git/index", {}).get("sha256")):
-                    row["reasons"].append(f"index differs from {peer['path']}")
+                    detail = "staged entries differ" if row["index"] != peer["index"] else "metadata may differ"
+                    row["reasons"].append(f"raw index differs from {peer['path']} ({detail})")
                 for key in ("reflogs", "refs", "objects"):
                     if row.get(key) != peer.get(key):
                         row["reasons"].append(f"{key} differ from {peer['path']}")
@@ -454,6 +457,8 @@ def inspect(jobs: list, git, activity) -> dict:
                     raise ValueError
                 _git_evidence(row, git, fd)
                 _recheck(fd, path, row)
+                stamps = {str(p): s for p, s in row["_stamps"].items() if p.is_relative_to(path)}
+                row["archive_inventory"] = queue_core._digest([queue_archive_io._mount(fd), stamps])
         except queue_git.ERRORS:
             row["incomplete"] = True
             row["local"]["independent"] = False

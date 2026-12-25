@@ -1,5 +1,8 @@
 """Disposable repositories, disposable encryption keys and a local stand-in for the share."""
 
+import argparse
+import io
+import json
 import os
 import secrets
 import shutil
@@ -7,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,10 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scr
 import checkout_archive
 import checkout_evidence
 import multica_live
+import queue_accounting
 import queue_archive
 import queue_archive_io as transport
+import queue_cli
 import queue_core
 import queue_git
+import queue_html
 import queue_worker
 import worker_roots
 
@@ -113,6 +119,106 @@ class CheckoutArchive(unittest.TestCase):
 
     def verify(self):
         return queue_archive.verify_checkout(self.profile, self.record, self.restore)
+
+    def ranked_checkout(self):
+        job = {
+            "run_id": "run", "project_id": "project", "issue_id": "issue", "status": "completed",
+            "issue_state": "completed", "paths": [multica_live._bind(str(self.source), self.roots)],
+            "lifecycle": {k: not v[0] for k, v in multica_live.FLAGS.items()},
+        }
+        with (
+            patch.object(multica_live, "collect", return_value={"jobs": [job], "errors": [], "revision": "one"}),
+            patch.object(queue_git.WorkerGit, "remote", return_value=("main", {"main": self.remote, "save": self.tip})),
+            patch.object(transport, "crypt", side_effect=AssertionError("decrypted during scan")),
+            patch.object(queue_core, "_write", side_effect=AssertionError("worker scan wrote state")),
+            patch.object(checkout_archive, "verify", side_effect=AssertionError("verification during scan")),
+        ):
+            raw = queue_worker.scan(self.profile)
+        items = [dict(queue_core._finding("worker", row, self.profile), change="new") for row in raw]
+        sources = {"worker": {"at": 100, "error": ""}}
+        rows = queue_accounting.review(items, sources, self.profile["_scan_cache"], False)
+        self.assertTrue(all(not r["action"] for r in items))
+        (row,) = [r for r in rows if r["kind"] == "worker-checkout"]
+        self.assertEqual((row["decision"], row["eligible"]), ("held", 0))
+        report = {"version": 1, "partial": False, "github": True, "remote": False, "last_good": 100, "scanned_at": 100,
+                      "review": rows, "items": items, "sources": sources, "protected_paths": [], "protected_branches": [],
+                      "totals": dict(queue_core._totals(items), review=queue_accounting.summarize(rows))}
+        return report, row
+
+    def test_separate_verification_and_read_only_ranked_proof(self):
+        private = self.state
+        profile = self.base / "profile.json"
+        queue_core._write(profile, {"version": 1, "roots": [], "archive": self.profile["archive"]})
+        self.state = private / "queue" / queue_core._digest(str(profile))[:24]
+        self.state.mkdir(mode=0o700, parents=True)
+        self.profile["_state"] = str(self.state)
+        self.tip = self.row["local"]["tip"]
+        self.archive()
+        self.assertFalse(self.ranked_checkout()[1]["archive"]["verified"])
+        parser = argparse.ArgumentParser()
+        queue_cli.register(parser.add_subparsers())
+        opts = parser.parse_args(["queue", "checkout-check", "--profile", str(profile),
+                                  "--archive-id", self.record["archive_id"], "--verify-in-scratch"])
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(queue_cli.command(opts, private), 0)
+        self.assertTrue(json.loads(output.getvalue())["verified"])
+        self.assertFalse(list(self.state.rglob(".git")))
+        report, row = self.ranked_checkout()
+        self.assertTrue(row["archive"]["verified"])
+        self.assertEqual(row["local"]["tip"], self.tip)
+        self.assertEqual(row["remote_default"]["missing"], [self.tip])
+        self.assertTrue(row["checkpoints"]["save"]["contains"])
+        self.assertIn(self.record["archive_id"], row["receipts"])
+        with redirect_stdout(io.StringIO()) as terminal:
+            queue_cli._summary(report, row["id"])
+        self.assertIn(self.tip, terminal.getvalue())
+        self.assertIn(self.record["archive_id"], terminal.getvalue())
+        html = queue_html.render(report)
+        self.assertIn(self.record["archive_id"], html)
+        self.assertIn("checkoutLines(row)", html)
+        if shutil.which("node"):
+            script = r"""
+                const html=require('./vscode/dashboard').queueDashboard(require('fs').readFileSync(0,'utf8'))
+                const data=JSON.parse(html.match(/id="report">(.*?)<\/script>/s)[1])
+                const api=require('./skills/cleanup/scripts/queue')
+                console.log(JSON.stringify(api.checkoutLines(api.storageReview(data).rows[0])))
+            """
+            output = subprocess.check_output(["node", "-e", script], text=True, input=json.dumps(report),
+                                             cwd=Path(__file__).resolve().parents[1])
+            for expected in ("Local Git", "Verified restore", "Default branch", "Checkpoint", self.tip, "missing"):
+                self.assertIn(expected, output)
+        (self.share / self.parts[0]).rename(self.share / "missing")
+        self.assertFalse(self.ranked_checkout()[1]["archive"]["verified"])
+
+    def test_forged_or_stale_checkout_proof(self):
+        self.tip = self.row["local"]["tip"]
+        self.archive()
+        with patch.object(transport, "extract_members", side_effect=ValueError("broken")):
+            self.assertFalse(queue_archive.check_checkout(self.profile, self.record["archive_id"])["verified"])
+        self.assertFalse(self.ranked_checkout()[1]["archive"]["verified"])
+        result = queue_archive.check_checkout(self.profile, self.record["archive_id"])
+        self.assertTrue(result["verified"])
+        proof_path = self.state / "checkout_archives" / (self.record["archive_id"] + ".verified.json")
+        proof = queue_core._read(proof_path)
+        queue_core._write(proof_path, dict(proof, signature="forged"))
+        self.assertFalse(self.ranked_checkout()[1]["archive"]["verified"])
+        queue_core._write(proof_path, proof)
+        self.assertTrue(self.ranked_checkout()[1]["archive"]["verified"])
+        (self.source / "empty").mkdir()
+        self.assertFalse(self.ranked_checkout()[1]["archive"]["verified"])
+
+    def test_raw_index_distinguishes_metadata_from_staged_changes(self):
+        files = dict(self.row["files"])
+        files[".git/index"] = {"sha256": "other"}
+        for index, detail in ((self.row["index"], "metadata may differ"), ({}, "staged entries differ")):
+            peer = dict(self.row, path="peer", files=files, index=index, reasons=[])
+            checkout_evidence._compare({"source": self.row, "peer": peer})
+            self.assertIn(detail, " ".join(peer["reasons"]))
+
+    def test_benign_token_substring(self):
+        checkout_archive._screen(b"task-archive-verification")
+        with self.assertRaises(ValueError):
+            checkout_archive._screen(b"example sk-" + b"x"*20)
 
     def test_split_restore(self):
         self.archive(part_bytes=32768)

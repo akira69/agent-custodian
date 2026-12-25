@@ -194,9 +194,19 @@ def review(items, sources, cache, partial):
         retained = item.get("independent", {}).get("path", "")
         recovery = item.get("recovery", "")
         missing = [] if verified or item.get("cache_verified") else ["Independent recovery and verified restore required"]
+        checkout = {}
+        receipts = [item["receipt"]] if item.get("receipt") else []
         if kind == "worker-checkout":
             holds.append(item.get("release_hold", "Current run and checkout ownership release required"))
-            missing.append("Current owner release and complete checkout archive required")
+            checkout = {key: item.get(key, {}) for key in ("local", "remote_default", "checkpoints")}
+            archive = checkout["archive"] = item.get("archive", {"verified": False})
+            checkout["checkpoint_count"] = item.get("checkpoint_count", len(checkout["checkpoints"]))
+            missing = ["Current owner release and independent recovery required"]
+            if archive["verified"]:
+                receipts.append(archive["archive_id"])
+                recovery = "Keep the signed checkout manifest, key and all parts. Recheck with checkout-check."
+            else:
+                missing.append("Checkout restore unverified for this inventory and archive")
         rows.append(
             {
                 "id": item["id"],
@@ -209,7 +219,7 @@ def review(items, sources, cache, partial):
                 "exclusions": ["Allocation included in source files"] if kind == "duplicate" else [],
                 "inventory": inventory,
                 "verified": verified,
-                "proof": 2 if verified else int(bool(item.get("receipt_digest"))),
+                "proof": 2 if verified else int(bool(item.get("receipt_digest") or checkout.get("archive", {}).get("verified"))),
                 "evidence_at": source.get("captured_at", source["at"]),
                 "holds": holds,
                 "partial": bool(partial or item["status"] == "unknown" or item.get("incomplete")),
@@ -217,7 +227,8 @@ def review(items, sources, cache, partial):
                 "next_check": "Check shared extents before preview" if verified else item["reason"],
                 "retained": retained,
                 "recovery": recovery,
-                "receipts": [item["receipt"]] if item.get("receipt") else [],
+                "receipts": receipts,
+                **checkout,
                 "owner": run.get("agent_id", ""),
                 "run_id": item.get("run_id", job.get("run_id", "")),
                 "dependencies": details.get("dependencies", item.get("dependencies", [])),

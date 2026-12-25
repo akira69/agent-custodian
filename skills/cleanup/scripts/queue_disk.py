@@ -65,6 +65,8 @@ def _duplicates(policy, sizes):
             continue
         matches = defaultdict(list)
         for path, stamp, allocated in files:
+            if path in policy.cache_files:
+                continue
             key = queue_core._digest([str(path), stamp])
             sha = hints.get(key)
             if not sha:

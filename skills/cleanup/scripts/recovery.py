@@ -614,22 +614,22 @@ def _publish(root, record, state):
     write_record(root, record)
 
 
-def save_worktree(entry: dict, root: Path, plan: str, *, recheck, dry_run=False) -> str:
+def save_worktree(entry: dict, root: Path, plan: str, *, recheck, dry_run=False, staging=None) -> str:
     if not dry_run and not recheck:
         raise ValueError("Worktree requires a current reviewed plan")
     fingerprint, registration, files, stamps, permissions = worktree_snapshot(entry)
     if entry["fingerprint"] != fingerprint or "paths" in entry:
         raise ValueError("Worktree changed since review")
-    return _quarantine(entry, root, plan, recheck, dry_run, (registration, files, stamps, permissions))
+    return _quarantine(entry, root, plan, recheck, dry_run, (registration, files, stamps, permissions), staging)
 
 
-def quarantine(entry: dict, root: Path, plan: str, *, recheck=None, dry_run=False) -> str:
+def quarantine(entry: dict, root: Path, plan: str, *, recheck=None, dry_run=False, staging=None) -> str:
     if entry["kind"] == "worktree":
-        return save_worktree(entry, root, plan, recheck=recheck, dry_run=dry_run)
-    return _quarantine(entry, root, plan, recheck, dry_run)
+        return save_worktree(entry, root, plan, recheck=recheck, dry_run=dry_run, staging=staging)
+    return _quarantine(entry, root, plan, recheck, dry_run, staging=staging)
 
 
-def _quarantine(entry, root, plan, recheck, dry_run, worktree=None):
+def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None):
     from inventory import guard_multica
 
     guard_multica(root.parent, root, entry.get("repo"), *entry.get("paths", [entry["path"]]))
@@ -677,7 +677,11 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None):
                     raise ValueError("Repository changed before pinning")
                 _git(registration["repo"], "update-ref", "--no-deref", record["recovery_ref"], head, "0" * len(head))
                 _pin(record)
+            if staging:
+                staging(None, record)
             _copy(source, folder / "payload", files)
+            if staging:
+                staging(sum(f["size"] for f in files.values()))
             _publish(root, record, "verified")
         if dry_run:
             return "would quarantine"

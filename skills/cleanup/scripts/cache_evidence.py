@@ -21,6 +21,7 @@ import queue_core
 import queue_disk
 import recovery as storage
 import run_archive
+import worker_roots
 from queue_disk_policy import ERRORS, MODELS, check_entry, in_repository, sensitive
 
 METADATA = 1 << 20
@@ -164,6 +165,7 @@ def _installer(path, stamp, spec):
     selection = Path(spec["selection"])
     if selection.name != "extensions.json":
         raise ValueError("Expected profile extensions.json")
+    selection_stamp = _stamp(selection, METADATA)
     records = _json(_read(selection))
     (entry,) = (e for e in records if e["identifier"]["id"].casefold() == identifier)
     root = Path(spec["extensions"])
@@ -176,7 +178,11 @@ def _installer(path, stamp, spec):
         or entry["metadata"]["targetPlatform"] != platform
     ):
         raise ValueError("Profile selection differs")
-    installed = _json(_read(folder / "package.json"))
+    manifest_path = folder / "package.json"
+    installed_stamp = _stamp(manifest_path, METADATA)
+    installed = _json(_read(manifest_path))
+    if _stamp(selection, METADATA) != selection_stamp or _stamp(manifest_path, METADATA) != installed_stamp:
+        raise ValueError("Changed profile or installed extension")
     for data in (installed, embedded):
         if (data["publisher"], data["name"], data["version"]) != (publisher, name, version):
             raise ValueError("Extension differs")
@@ -276,7 +282,10 @@ def inspect_file(path: Path, policy, recovery: dict) -> dict:
             | policy.projects
             | set(map(Path, profile.get("managed_roots", [])))
         )
-        for item in (path, retained, *(Path(spec[k]) for k in ("selection", "extensions") if installer)):
+        targets = (path, retained, *(Path(spec[k]) for k in ("selection", "extensions") if installer))
+        if worker_roots.overlaps(profile, copy_root, *targets):
+            raise ValueError
+        for item in targets:
             if any(item.is_relative_to(p) for p in excluded):
                 raise ValueError
         hold = "Cache file is active, linked, protected or outside verified ownership"

@@ -19,6 +19,7 @@ import queue_core
 import queue_disk
 import recovery
 import run_archive
+import worker_roots
 from queue_archive_io import extract as _extract
 from queue_archive_io import publish as _publish
 from queue_archive_io import share as _share
@@ -35,6 +36,8 @@ def _access(profile):
     destination = Path(config["destination"])
     mount = Path(config["mount"])
     key_path = Path(config["key_file"])
+    if worker_roots.overlaps(profile, state, destination, key_path):
+        raise ValueError("Archive access overlaps an enrolled worker")
     if mount not in destination.parents or key_path.is_relative_to(mount) or state.is_relative_to(mount):
         raise ValueError("Expected a dedicated NAS subdirectory and separate local key and state")
     for role in ("generated_roots", "managed_roots", "task_roots", "repositories"):
@@ -116,19 +119,22 @@ def _source(path, inventory, *, hashes=True):
     return files, stamps
 
 
-def _independent(config, source, files):
+def _independent(config, source, files, *, profile=None):
     """Accept an exact copy or an actual retained rebuild, never a claimed recipe."""
     for root in map(Path, config.get("independent_roots", ())):
+        if worker_roots.overlaps(profile or {}, root):
+            continue
         for path in (root / source.name, root):
             try:
                 if (
                     path.is_relative_to(source)
                     or source.is_relative_to(path)
                     or path.is_relative_to(config["mount"])
-                    or not (path / ".archive-ready").is_file()
                 ):
                     continue
                 transport.local(path)
+                if not stat.S_ISREG((path / ".archive-ready").lstat().st_mode):
+                    continue
                 digest, _ = queue_disk._inventory(path)
                 other, stamps = _source(path, digest)
                 if (
@@ -235,7 +241,7 @@ def _review(profile, fd, key, access):
             if package_evidence.is_package(files):
                 yield row(source, "package", "keep", package_evidence.RUNNER_HOLD)
                 continue
-            independent = _independent(profile["archive"], source, files)
+            independent = _independent(profile["archive"], source, files, profile=profile)
             if independent:
                 retirement = _offer(
                     source,
@@ -408,7 +414,7 @@ def _recover(profile, item, fd, key, work):
     if package_evidence.is_package(record["files"]):
         raise ValueError(package_evidence.RUNNER_HOLD)
     _verify(fd, key, record, work, work / "comparison", profile.get("_staging"))
-    if _independent(profile["archive"], Path(item["path"]), item["files"]) != item["independent"]:
+    if _independent(profile["archive"], Path(item["path"]), item["files"], profile=profile) != item["independent"]:
         raise ValueError("Independent copy or rebuild changed")
     _, stamps = _fresh(profile, item, record["files"])
     # Both trees can change while a large readback and comparison are running.
@@ -482,3 +488,93 @@ def verify_checkout(profile, record, destination):
     except (TypeError, KeyError):
         parts = []
     return checkout_archive.verify({"profile": profile, "record": record}, parts, destination)
+
+
+def _checkout_folder(profile):
+    folder = Path(profile["_state"]) / "checkout_archives"
+    if "archive" not in profile or worker_roots.overlaps(profile, folder.parent):
+        raise ValueError("Expected private checkout archive storage outside workers")
+    queue_core._outside_repo(folder)
+    queue_core._private(folder, directory=True)
+    transport.local(folder)
+    return folder
+
+
+def _checkout_record(folder, archive_id, key, access):
+    if not re.fullmatch("[0-9a-f]{32}", archive_id):
+        raise ValueError("Invalid checkout archive ID")
+    record = queue_core._read(folder / (archive_id + ".json"))
+    signature = record.pop("signature", "")
+    if (not hmac.compare_digest(signature, _sign(record, key))
+            or record.get("kind") != "checkout" or record.get("status") != "uploaded"
+            or record.get("archive_id") != archive_id or record.get("version") != 1
+            or record.get("access") != access):
+        raise ValueError("Untrusted checkout receipt or changed archive access")
+    return record, signature
+
+
+def check_checkout(profile, archive_id):
+    """Explicit scratch verification. Publish success only after cleanup and transport checks."""
+    folder = _checkout_folder(profile)
+    with _access(profile) as (_, key, access):
+        record, signature = _checkout_record(folder, archive_id, key, access)
+    path = folder / (archive_id + ".verified.json")
+    check = {
+        "version": 1,
+        "kind": "checkout-check",
+        "archive_id": archive_id,
+        "archive_digest": queue_core._digest(record),
+    }
+    # Invalidate previous success before a new attempt, including on interruption.
+    _save(path, check, "pending", key)
+    with tempfile.TemporaryDirectory(dir=profile["_state"]) as scratch:
+        proof = verify_checkout(dict(profile, _scratch_verify=True), dict(record, signature=signature),
+                                Path(scratch) / "checkout")
+    verified = proof["verified"] and proof["archive_digest"] == check["archive_digest"]
+    _save(path, check, "verified" if verified else "failed", key)
+    return {"archive_id": archive_id, "verified": verified, "blockers": proof["blockers"], "confirmed_reclaimed": 0}
+
+
+def checkout_proofs(profile, rows):
+    """Join prior scratch checks to this live inventory without restoring or writing."""
+    import checkout_archive
+
+    matched = {}
+    try:
+        folder = _checkout_folder(profile)
+        with _access(profile) as (fd, key, access):
+            for path in folder.glob("*.verified.json"):
+                try:
+                    check = queue_core._read(path)
+                    signature = check.pop("signature")
+                    if (not hmac.compare_digest(signature, _sign(check, key))
+                            or check["kind"] != "checkout-check" or check["version"] != 1
+                            or check["status"] != "verified" or path.name != check["archive_id"] + ".verified.json"):
+                        continue
+                    record, _ = _checkout_record(folder, check["archive_id"], key, access)
+                    row = rows[record["identity"]]
+                    if (row["incomplete"] or record["source"] != row["path"]
+                            or not record["updated_ns"] <= check["updated_ns"] <= time.time_ns()
+                            or check["archive_digest"] != queue_core._digest(record)
+                            or record["inventory"] != row["archive_inventory"]
+                            or record["git"] != checkout_archive._git(row)
+                            or any(record[k] != row[k] for k in ("project_id", "issue_id", "run_id"))
+                            or {name: f["sha256"] for name, f in record["files"].items() if f["sha256"]}
+                            != {name: f["sha256"] for name, f in row["files"].items()}):
+                        continue
+                    for part in record["parts"]:
+                        transport.remote(fd, part["package"], part["stamp"])
+                    when = check["updated_ns"] / 1e9
+                    if when > matched.get(row["identity"], {}).get("verified_at", 0):
+                        matched[row["identity"]] = {
+                            "verified": True,
+                            "verified_at": when,
+                            "archive_id": record["archive_id"],
+                            "archive_digest": check["archive_digest"],
+                        }
+                except checkout_archive.ERRORS:
+                    continue
+    except checkout_archive.ERRORS:
+        return
+    for identity, proof in matched.items():
+        rows[identity]["archive"] = proof

@@ -13,11 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scr
 import queue_archive
 import queue_core
 import queue_disk
+import queue_disk_actions
 import queue_receipts
 import queue_worker
+import recovery
 import test_cache_evidence
 import test_queue_archive
 import test_queue_core
+import test_queue_disk
 import test_queue_git
 
 
@@ -64,6 +67,123 @@ class Flow(unittest.TestCase):
             f.command("apply", *approval, fails=True)
             replay_writes = len(writes) - 2
             self.assertEqual(replay_writes, 0)
+
+    def test_recovery_roots_cannot_probe_offline_worker_or_parent(self):
+        f, _ = self.archive_fixture()
+        retained = shutil.copytree(f.source, f.other / f.source.name)
+        queue_archive.apply(f.select("archive"), f.profile)
+        self.assertTrue(f.select("retire"))
+        f.profile["worker_roots"] = [{"path": str(retained)}]
+        local = queue_archive.transport.local
+        for root in (retained, f.other):
+            with self.subTest(root=root):
+                f.config["independent_roots"] = [str(root)]
+
+                def check(path):
+                    self.assertFalse(path.is_relative_to(retained), path)
+                    return local(path)
+
+                with patch.object(queue_archive.transport, "local", check):
+                    self.assertFalse(any(row["action"] == "retire" for row in f.scan()))
+
+    def test_cache_recovery_and_profile_cannot_overlap_worker(self):
+        f = self.fixture(test_cache_evidence.CacheEvidence)
+        folder = f.install(f.selection, "2.0.0")
+        f.installer("one.vsix")
+        profile = f.load()
+        for worker in (folder, f.retained, f.selection.parent):
+            with self.subTest(worker=worker):
+                active = dict(profile, worker_roots=[{"path": str(worker)}])
+                with patch("cache_evidence._stamp", side_effect=AssertionError("opened proof")):
+                    rows = queue_disk.scan(active)
+                    self.assertFalse(any(r.get("cache_verified") for r in rows))
+
+    def test_installer_switch_during_final_hash(self):
+        for target in ("selection", "installed", "retained"):
+            with self.subTest(target=target):
+                self.check_installation_change(target)
+
+    def check_installation_change(self, target):
+        f = self.fixture(test_cache_evidence.CacheEvidence)
+        folder = f.install(f.selection, "2.0.0")
+        path = f.installer("one.vsix")
+        profile = dict(f.load(), _queue_actions=True, _expires=float("inf"))
+        row = next(r for r in queue_disk.scan(profile) if r.get("cache_verified"))
+        policy = queue_disk.Policy(profile)
+        digest = queue_disk._digest
+
+        def race(item, stamp):
+            result = digest(item, stamp)
+            if item == path:
+                if target == "selection":
+                    f.install(f.selection, "1.0.0")
+                elif target == "installed":
+                    metadata = folder / "package.json"
+                    metadata.write_text(metadata.read_text().replace("demo", "changed"))
+                else:
+                    def check_reader(candidate):
+                        if candidate == f.retained / path.name:
+                            raise ValueError("new reader")
+                    recovery._idle.side_effect = check_reader
+            return result
+
+        with patch.object(queue_disk, "_digest", race), self.assertRaises(ValueError):
+            queue_disk_actions.retire_cache_file(row, policy, lambda *_: None)
+        self.assertTrue(path.is_file())
+
+    def test_disposable_quarantine_receipt(self):
+        for interruption in ("none", "mid-copy", "after-remove"):
+            with self.subTest(interruption=interruption):
+                self.check_disposable_quarantine(interruption)
+
+    def check_disposable_quarantine(self, interruption):
+        f = self.fixture(test_queue_disk.DiskQueue)
+        output = f.cache()
+        size = output.stat().st_size
+        profile = f.root / "profile.json"
+        queue_core._write(profile, {"version": 1, "roots": [], "generated_roots": [str(f.runs)], "min_bytes": 1})
+
+        def run(operation, **kwargs):
+            opts = SimpleNamespace(profile=profile, github=False, remote=False, operation=operation, **kwargs)
+            return queue_core.run(opts, f.state)
+
+        def interrupt_copy(source, destination, files):
+            destination.mkdir()
+            (destination / "partial").write_bytes(b"x")
+            raise KeyboardInterrupt
+
+        def interrupt_after_remove(*args, **kwargs):
+            remove(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        row = next(r for r in run("scan")["items"] if r["kind"] == "cache")
+        run("complete", ids=[row["id"]])
+        run("scan")
+        args = {"ids": [row["id"]], "action": "quarantine"}
+        digest = run("preview", **args)["digest"]
+        if interruption == "none":
+            self.assertFalse(run("apply", approve=digest, **args)["failed"])
+        else:
+            remove = recovery.run_archive.remove_verified
+            hook = (patch.object(recovery, "_copy", interrupt_copy) if interruption == "mid-copy"
+                    else patch.object(recovery.run_archive, "remove_verified", interrupt_after_remove))
+            with hook, self.assertRaises(KeyboardInterrupt):
+                run("apply", approve=digest, **args)
+        journal = run("receipt", receipt=digest, redacted=False)
+        self.assertEqual(output.exists(), interruption == "mid-copy")
+        self.assertEqual(journal["confirmed_reclaimed"], 0)
+        self.assertEqual(journal["outcomes"][0]["state"], "complete" if interruption == "none" else "uncertain")
+        (volume,) = journal["volumes"].values()
+        self.assertEqual(volume["staging_bytes"], None if interruption == "mid-copy" else size)
+        member = journal["members"][0]
+        record = recovery.load_record(f.state / "recovery", member["recovery_id"])
+        self.assertEqual(member["files"], record["files"])
+
+    def test_redacted_legacy(self):
+        f = self.fixture(test_queue_disk.DiskQueue)
+        queue_core._write(f.queue / "action-old.json", {"old": {"status": "started"}})
+        (legacy,) = queue_core._journals(f.queue)
+        self.assertEqual(queue_receipts.redacted(legacy)["volumes"], [])
 
     def test_same_volume_quarantine(self):
         f = self.fixture(test_queue_core.QueueTests)

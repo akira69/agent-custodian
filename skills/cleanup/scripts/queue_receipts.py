@@ -57,7 +57,8 @@ def _member(row, proof, outcome):
         "location": proof["location"],
         "restore_path": row.get("restore_path", source.name),
         "restore_steps": row["recovery"],
-        "files": files,
+        "files": outcome.get("files", files),
+        "recovery_id": outcome.get("recovery_id"),
         "retained": retained,
         "retained_copy_ids": [retained["identity"]] if retained else [],
         "archive_digest": result.get("archive_digest", row.get("archive_digest")),
@@ -101,7 +102,7 @@ def record(batch: dict, outcomes: list, volumes: dict) -> dict:
         "host": proof["host"],
         "revision": proof.get("revision"),
         "members": members,
-        "outcomes": outcomes,
+        "outcomes": [{k: v for k, v in o.items() if k != "files"} for o in outcomes],
         "volumes": measurements,
         "confirmed_reclaimed": confirmed,
     }
@@ -137,7 +138,7 @@ def redacted(receipt):
         "version": 1,
         "action": receipt["action"],
         "states": [o["state"] for o in receipt["outcomes"]],
-        "volumes": [{k: v.get(k) for k in fields} for v in receipt["volumes"].values()],
+        "volumes": [{k: v.get(k) for k in fields} for v in receipt.get("volumes", {}).values()],
         "confirmed_reclaimed": receipt["confirmed_reclaimed"],
     }
 

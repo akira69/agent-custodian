@@ -178,7 +178,8 @@ def execute(item, policy, recheck):
         if action == "quarantine":
             recovery.host_id(policy.state, create=True)
             entry = {"kind": "artifacts", "path": str(path)}
-            result = recovery.quarantine(entry, root, queue_core._digest(item)[:24], recheck=recheck)
+            result = recovery.quarantine(entry, root, queue_core._digest(item)[:24],
+                                         recheck=recheck, staging=policy.profile.get("_staging"))
             return {"quarantine": result, "freed": 0}
         record = recovery.load_record(root, item["receipt"])
         if action == "restore-worktree":
@@ -192,6 +193,7 @@ def execute(item, policy, recheck):
 
 def retire_cache_file(row, policy, recheck):
     """Allow only the coordinator's typed, enrolled, single-file action."""
+    import cache_evidence
     import queue_disk
 
     profile = policy.profile
@@ -210,10 +212,17 @@ def retire_cache_file(row, policy, recheck):
                     or queue_disk._digest(path, tuple(row["file_stamp"])) != row["sha256"]):
                 raise ValueError("Changed cache contents")
             Policy(profile).check(path, idle=True, cache_file=True)
+            inventory.guard_multica(policy.state, retained)
+            recovery._idle(retained)
+            spec = policy.cache_files[path]
+            if "selection" in spec:
+                selected = cache_evidence._installer(path, tuple(row["file_stamp"]), spec)
+                if any(row.get(key) != value for key, value in selected.items()):
+                    raise ValueError("Installer selection or installed metadata changed")
             if "marker" in row and list(run_archive.stamp(Path(row["marker"]).lstat())) != row["marker_stamp"]:
                 raise ValueError("Changed cache archive marker")
             if (not os.path.samestat(os.fstat(parent), path.parent.lstat())
-                    or list(run_archive.stamp(retained.lstat())) != row["independent"]["stamp"]
+                    or list(cache_evidence._stamp(retained)) != row["independent"]["stamp"]
                     or time.time() > profile["_expires"]):
                 raise ValueError("Changed cache parent, recovery or expired approval")
             info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)

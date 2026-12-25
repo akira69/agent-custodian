@@ -91,9 +91,20 @@ function queueDashboard(text) {
       Object.values(row.writes).every(bytes) && ['fits','unknown','insufficient'].includes(row.status) &&
       [row.reserved,row.required,row.reusable].every(bytes) && typeof row.sharing_unknown==='boolean' &&
       [row.free,row.headroom,row.available,row.shortfall,row.allocated].every(n=>n===null || bytes(n)))
+  const validTip = tip => record(tip) && (tip.contains===null || typeof tip.contains==='boolean') &&
+    (tip.tip===undefined || strings([tip.name,tip.tip])) && strings(tip.missing) && bytes(tip.missing_count)
+  const validCheckout = row => record(row.local) && typeof row.local.independent==='boolean' &&
+    (row.local.tip===null || typeof row.local.tip==='string') && record(row.archive) &&
+    typeof row.archive.verified==='boolean' && (!row.archive.verified ||
+      (/^[a-f0-9]{32}$/.test(row.archive.archive_id) && Number.isFinite(row.archive.verified_at) &&
+       Number.isFinite(new Date(row.archive.verified_at*1000).getTime()))) &&
+    validTip(row.remote_default) && record(row.checkpoints) && Object.values(row.checkpoints).every(validTip) &&
+    bytes(row.checkpoint_count)
   const validReview = row => row && /^[a-f0-9]{20}$/.test(row.id) &&
     strings([row.id,row.kind,row.path,row.volume,row.filesystem_id,row.owner,row.run_id,row.retained,row.recovery,row.next_check]) &&
     [row.holds,row.members,row.missing,row.exclusions,row.receipts,row.filesystems].every(strings) &&
+    (row.kind!=='worker-checkout' || (['local','archive','remote_default','checkpoints','checkpoint_count']
+      .every(k=>row[k]===undefined) || validCheckout(row))) &&
     Array.isArray(row.dependencies) && row.dependencies.every(d=>d && strings([d.kind,d.path])) &&
     ['eligible','investigate','held','partial'].includes(row.decision) &&
     [row.logical,row.allocated,row.shared,row.eligible,row.proof].every(bytes) &&

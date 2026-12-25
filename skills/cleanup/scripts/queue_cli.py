@@ -24,6 +24,11 @@ def register(sub):
     worker.add_argument("--path", required=True, help="canonical worker directory")
     worker.add_argument("--mount", required=True, help="exact local mount point")
     worker.add_argument("--role", required=True, help="worker directory role")
+    verify = operations.add_parser("checkout-check", help="verify one checkout archive in scratch", allow_abbrev=False)
+    verify.add_argument("--profile", type=Path, required=True)
+    verify.add_argument("--archive-id", required=True, help="private uploaded checkout receipt ID")
+    verify.add_argument("--verify-in-scratch", action="store_true", required=True,
+                        help="restore temporarily in private queue storage and save verification evidence")
     stage = operations.add_parser("package-stage", help="print the pre-packaging inventory", allow_abbrev=False)
     stage.add_argument("--root", type=Path, required=True)
     stage.add_argument("--platform", required=True)
@@ -120,7 +125,30 @@ def _summary(report, details=None):
               row["action"], "deferred" if row.get("deferred_until") else "")
 
 
+def _select_volume(report, volume):
+    import queue_accounting
+
+    rows = [r for r in report["review"] if volume in r["filesystems"]]
+    if not rows:
+        raise ValueError("No review for that filesystem ID")
+    totals = queue_accounting.summarize(rows)
+    totals["volumes"] = {volume: totals["volumes"][volume]}
+    report["selected_volume"] = volume
+    report["review"] = rows
+    report["totals"]["review"] = totals
+
+
 def command(opts, state):
+    if opts.operation == "checkout-check":
+        import queue_archive
+
+        path = opts.profile.absolute()
+        profile = queue_core.load_profile(path)
+        root = state / "queue" / queue_core._digest(str(path))[:24]
+        inventory.guard_multica(state, root)
+        result = queue_archive.check_checkout(dict(profile, _state=str(root)), opts.archive_id)
+        print(json.dumps(result, indent=2))
+        return 0 if result["verified"] else 1
     if opts.operation == "capacity":
         import queue_capacity
         profile = queue_core.load_profile(opts.profile.absolute())
@@ -154,12 +182,7 @@ def command(opts, state):
     else:
         report = queue_core.run(opts, state)
     if opts.operation == "scan" and opts.volume:
-        import queue_accounting
-        rows = [r for r in report["review"] if opts.volume in r["filesystems"]]
-        if not rows:
-            raise ValueError("No review for that filesystem ID")
-        report["review"] = rows
-        report["totals"]["review"] = queue_accounting.summarize(rows)
+        _select_volume(report, opts.volume)
     if opts.operation in {"scan", "space"} and opts.html:
         try:
             import queue_html

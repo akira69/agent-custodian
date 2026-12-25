@@ -110,6 +110,17 @@ class CacheEvidence(unittest.TestCase):
         self.enroll(path, selection=str(self.selection), extensions=str(self.extensions))
         return path
 
+    def test_unenrolled_duplicates_keep_their_group(self):
+        self.install(self.selection, "2.0.0")
+        path = self.installer("enrolled.vsix")
+        siblings = [self.installers / name for name in ("left.vsix", "right.vsix")]
+        for sibling in siblings:
+            shutil.copy2(path, sibling)
+        rows = queue_disk.scan(dict(self.load(), min_bytes=1, _review_cache={}))
+        (group,) = [row for row in rows if row["kind"] == "duplicate"]
+        self.assertEqual(set(group["paths"]), set(map(str, siblings)))
+        self.assertEqual(group["duplicate_bytes"], siblings[0].stat().st_blocks * 512)
+
     def test_enrolled_files_have_exact_proof(self):
         self.install(self.selection, "2.0.0")
         source = self.installer("cached.vsix")
