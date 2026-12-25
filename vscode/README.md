@@ -12,6 +12,8 @@ Find what takes up space in local projects and agent folders. Compare scans, pre
 
 The viewer accepts queue snapshots up to 8 MiB. For larger scans, open the CLI's `--html` output in a browser. The extension uses the bundled dashboard assets and never runs commands from a report. Use the CLI for fresh previews and approvals. **Show Report** remains available for the smaller summary format.
 
+For [capacity before dispatch](../README.md#check-capacity-before-dispatch), open the private output of `queue capacity --profile PRIVATE_JSON --request REQUEST_JSON --json` with the same command. The dashboard shows the limiting measured volume, per-volume peak writes, headroom, stale reservations and reuse options. Refresh the CLI estimate if inputs or reservations change. The view cannot dispatch jobs or authorize cleanup.
+
 ## Start on Windows
 
 1. Open a trusted local workspace in desktop VS Code. Press **Ctrl+Shift+P** and run **Agent Custodian · Scan Folder**.

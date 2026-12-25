@@ -84,25 +84,36 @@ def _table(probe, root, boundary):
         fields = line.split(" ")
         number, dev, origin, point = int(fields[0]), fields[2], fields[3], fields[4]
         mount = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), point))
-        kind = fields[fields.index("-", 6) + 1]
+        separator = fields.index("-", 6)
+        if len(fields) < separator + 4:
+            raise Hold("unknown_identity")
+        kind, source = fields[separator + 1:separator + 3]
         if number <= 0 or number in table or not mount.is_absolute():
             raise Hold("unknown_identity")
         if mount != boundary and (mount.is_relative_to(root) or mount in root.parents and mount != Path("/")):
             raise Hold("unexpected_mount")
-        table[number] = (mount, dev, origin, kind)
+        table[number] = (mount, dev, origin, kind, source)
     return table
 
 
 def _volume(probe, fd, st, number, table, boundary):
     if number not in table or table[number][0] != boundary:
         raise Hold("mount_missing")
-    _, dev, origin, kind = table[number]
-    if kind not in {"ext4", "xfs", "btrfs"}:
+    _, dev, origin, kind, source = table[number]
+    # Bind the dataset only on ZFS. Preserve existing v1 fingerprints.
+    extra = ()
+    if kind == "zfs":
+        if (origin != "/" or source in {"none", "unknown"} or len(source) > 255
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]*(?:/[A-Za-z0-9_.:-]+)*", source)
+                or any(part in {".", ".."} for part in source.split("/"))):
+            raise Hold("unknown_identity")
+        extra = (source,)
+    elif kind not in {"ext4", "xfs", "btrfs"}:
         raise Hold("unsupported_filesystem")
     fsid = getattr(os.fstatvfs(fd), "f_fsid", None)
     if not fsid or not st.st_ino or not st.st_dev or f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}" != dev:
         raise Hold("unknown_identity")
-    return _digest(probe.boot_id(), number, dev, origin, kind, fsid, st.st_ino)
+    return _digest(probe.boot_id(), number, dev, origin, kind, fsid, st.st_ino, *extra)
 
 
 @contextmanager
@@ -137,7 +148,9 @@ def _open(root, boundary, probe, expected):
                     raise Hold("unknown_identity")
                 lineage.append(st.st_ino)
             parent_id = number
-        yield volume, (number, device, st.st_ino), tuple(lineage), fd
+        kind, source = table[number][-2:]
+        pool = _digest("zfs-pool", source.partition("/")[0]) if kind == "zfs" else None
+        yield volume, (number, device, st.st_ino), tuple(lineage), fd, pool
     finally:
         os.close(fd)
 
@@ -149,7 +162,7 @@ def pinned(spec, probe=None):
     probe = probe or LinuxProbe()
     if probe.host() != spec["host"]:
         raise Hold("host_changed")
-    with _open(root, boundary, probe, spec["filesystem_id"]) as (volume, identity, lineage, fd):
+    with _open(root, boundary, probe, spec["filesystem_id"]) as (volume, identity, lineage, fd, pool):
         result = {
             "host": spec["host"],
             "root": str(root),
@@ -161,8 +174,10 @@ def pinned(spec, probe=None):
             "lineage": lineage,
             "hold": "",
         }
+        if pool:
+            result["pool_id"] = pool
         yield result, fd
-        with _open(root, boundary, probe, volume) as (_, current, ancestors, _fd):
+        with _open(root, boundary, probe, volume) as (_, current, ancestors, _fd, _pool):
             if current != identity or ancestors != lineage:
                 raise Hold("root_changed")
 
@@ -213,6 +228,6 @@ def describe(path, mount, role, probe=None):
         "filesystem_id": "0" * 64,
     }
     root, boundary = _paths(spec)
-    with _open(root, boundary, probe, None) as (volume, _, _, _fd):
+    with _open(root, boundary, probe, None) as (volume, _, _, _fd, _pool):
         spec["filesystem_id"] = volume
     return spec

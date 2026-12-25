@@ -330,6 +330,31 @@ Before each provider operation the queue saves a durable intent with the member 
 
 Multica currently lacks an independent, fresh ownership release bound to a particular run and checkout. The worker actions `archive-checkout`, `restore-checkout` and `retire-checkout` therefore stay unavailable. Completion flags and archive evidence cannot release a managed root. Runnable package retirement also stays held without a compatible trusted verifier.
 
+#### Check capacity before dispatch
+
+Run `python3 -B "$S" queue capacity --profile "$PROFILE" --request "$REQUEST" --json`. This reads the profile, request and [enrolled worker volumes](docs/multica-inventory.md#worker-volumes-in-the-private-queue-profile). It writes only to standard output. Replace `--json` with `--html` for the offline dashboard on standard output. Keep either snapshot private. The command creates no queue state, makes no scheduler calls and never dispatches, reserves space or approves cleanup.
+
+Use a private JSON request outside Git with the same permissions as the profile. Replace each `WORK` with the enrolled `filesystem_id`. Use whole bytes for peak **additional** writes. Omitted categories count as zero. You can copy `totals.review.volumes` from a current scan into `volumes` and add `headroom` for each requested filesystem. Reviewed allocations provide context only. The CLI reads current free space from pinned directory handles.
+
+```json
+{
+  "volumes": {"WORK": {"headroom": 200}},
+  "writes": {"WORK": {"input": 100, "checkout": 100, "build": 200, "scratch": 50, "staging": 30, "restore": 20}},
+  "reservations": [{"id": "other-job", "volume": "WORK", "bytes": 400, "expires_at": 4102444800}],
+  "revision": "revision-A",
+  "owner": "team-A",
+  "milestone": "demo",
+  "reusable_input": {"revision": "revision-A", "verified": true, "read_only": true},
+  "checkouts": [{"revision": "revision-A", "owner": "team-A", "milestone": "demo"}]
+}
+```
+
+Include every concurrent job's remaining writes once per volume. Use `[]` for no reservations. Identical records with the same job ID and volume count once. Conflicting duplicates fail validation. Set `expires_at` to the actual expiry in Unix seconds. Expired reservations remain charged and make the estimate uncertain until the owner checks them.
+
+The example assumes every write overlaps. With 1,000 free bytes, headroom leaves 800 available. The request and reservation need 900, a shortfall of 100. The limiting measured volume has the smallest margin. Unknown space, missing headroom or multiple participating ZFS datasets on one pool require a separate check. Check `capacity.volumes` and `partial` before dispatch. Exit zero means the report ran successfully.
+
+The last five fields are optional. Provide a verified read-only store for the exact revision only after checking its contents and access. The estimate trusts this declaration for a reuse suggestion and keeps the full baseline cost. Matching checkouts flag a possible redundant clone. Isolate writable checkouts by owner and milestone, keep incremental build outputs outside source and offer completed outputs for archive review only after confirmed delivery and writer exit.
+
 #### Optional daily scan
 
 To opt in manually, add one entry like this to your own crontab after testing the same local profile and paths. Match your usual PATH and state directory. Omit GitHub flags and NAS configuration for a local-only job.

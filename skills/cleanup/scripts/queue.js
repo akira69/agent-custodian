@@ -152,6 +152,28 @@ function storageReview(report,filesystem='') {
   return view
 }
 
+function capacityLines(capacity) {
+  const lines=['Limiting volume among measured filesystems · '+(capacity.limiting_volume ?? 'unknown'),
+    capacity.assumption]
+  for (const [fs,row] of Object.entries(capacity.volumes)) {
+    lines.push(fs+' · '+row.status,
+      (row.free ?? 'unknown')+' free · '+(row.headroom ?? 'unknown')+' headroom · '+
+      (row.available ?? 'unknown')+' available · '+row.reserved+' reserved · '+row.required+
+      ' required · '+(row.shortfall ?? 'unknown')+' shortfall',
+      Object.entries(row.writes).map(([kind,value])=>kind+' '+value).join(' · '))
+    if (row.allocated!==null) lines.push(row.allocated+' allocated at review'+
+      (row.sharing_unknown?' · extent sharing unknown':''))
+    if (row.status==='unknown') lines.push('Check current free space, headroom and reservations before dispatch.')
+    if (row.stale.length) lines.push('Stale reservations still counted · '+row.stale.join(', '))
+    if (row.reusable) lines.push('Could avoid '+row.reusable+' bytes with the verified read-only input for this revision.')
+  }
+  if (capacity.redundant_clone) lines.push('Possible redundant clone for the same owner, milestone and revision.')
+  lines.push('Share verified read-only inputs by revision. Isolate writable checkouts by owner and milestone.',
+    'Keep incremental build outputs outside source. Review archives only after confirmed delivery and all writers stop.',
+    'No dispatch, reservation or cleanup is authorized.')
+  return lines
+}
+
 function reviewPages(target,rows,el,render) {
   for (const [key,title] of [['eligible','Eligible'],['investigate','Investigate'],
       ['held','Held'],['partial','Incomplete evidence']]) {
@@ -174,7 +196,7 @@ function reviewPages(target,rows,el,render) {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,reviewPages}
+if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,reviewPages,capacityLines}
 else dashboard(JSON.parse(document.getElementById('report').textContent))
 
 function dashboard(report) {
@@ -202,6 +224,15 @@ function dashboard(report) {
     const node = el('button',title)
     node.onclick = onclick
     return node
+  }
+  if (report.capacity) {
+    get('scope').textContent='Advisory · '+when(report.scanned_at)
+    const section=el('section')
+    section.append(el('h2','Peak storage before dispatch · bytes'))
+    for (const line of capacityLines(report.capacity)) section.append(el('p',line))
+    get('overview').replaceWith(section)
+    for (const id of ['coverage','filters','groups','more']) get(id).remove()
+    return
   }
   if (report.receipts?.length) {
     const receipts=el('section')

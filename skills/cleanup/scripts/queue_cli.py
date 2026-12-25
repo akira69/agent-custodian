@@ -14,6 +14,12 @@ def register(sub):
 
     parser = sub.add_parser("queue", help="review Git and disk findings from a private profile", allow_abbrev=False)
     operations = parser.add_subparsers(dest="operation", required=True)
+    capacity = operations.add_parser("capacity", help="estimate peak writes without dispatch", allow_abbrev=False)
+    capacity.add_argument("--profile", type=Path, required=True, help="private version 1 JSON profile")
+    capacity.add_argument("--request", type=Path, required=True, help="private estimates and reservations")
+    fmt = capacity.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true", help="emit an advisory JSON snapshot (default)")
+    fmt.add_argument("--html", action="store_true", help="emit an offline dashboard to standard output")
     worker = operations.add_parser("worker-root", help="print one private worker_roots entry", allow_abbrev=False)
     worker.add_argument("--path", required=True, help="canonical worker directory")
     worker.add_argument("--mount", required=True, help="exact local mount point")
@@ -115,6 +121,18 @@ def _summary(report, details=None):
 
 
 def command(opts, state):
+    if opts.operation == "capacity":
+        import queue_capacity
+        profile = queue_core.load_profile(opts.profile.absolute())
+        request = opts.request.absolute()
+        queue_core._outside_repo(request)
+        report = queue_capacity.snapshot(profile, queue_core._read(request))
+        if opts.html:
+            import queue_html
+            print(queue_html.render(report))
+        else:
+            print(json.dumps(report, indent=2, allow_nan=False))
+        return 0
     if opts.operation in {"package-stage", "package-check"}:
         import package_evidence
         if opts.operation == "package-stage":

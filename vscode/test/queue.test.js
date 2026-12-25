@@ -208,3 +208,18 @@ test('cache previews retain live evidence and reject untyped offers',()=>{
   assert.equal(select.eligible({...typed,kind:'cache'}),false)
   assert.equal(select.eligible({...typed,cache_verified:false}),false)
 })
+
+test('capacity dashboard shows the limiting volume, baseline and reuse without any action',()=>{
+  const dashboard=require('../dashboard')
+  const capacity={assumption:'All writes overlap',limiting_volume:'work',redundant_clone:true,
+    volumes:{work:{writes:{build:500},free:1000,headroom:200,available:800,reserved:400,
+      required:900,shortfall:100,status:'insufficient',stale:['job'],reusable:500,allocated:null,sharing_unknown:true}}}
+  const lines=api().capacityLines(capacity).join(' ')
+  for (const part of [/Limiting volume.*work/,/overlap/,/900 required/,/100 shortfall/,/build 500/,
+    /500.*read-only/,/stale.*job/i,/redundant clone/i,/owner.*milestone/,/outside source/,/delivery.*writers/])
+    assert.match(lines,part)
+  const data={...report,version:1,items:[],scanned_at:1,protected_paths:[],protected_branches:[],sources:{},capacity}
+  assert.match(dashboard.queueDashboard(JSON.stringify(data)),/All writes overlap/)
+  assert.throws(()=>dashboard.queueDashboard(JSON.stringify({...data,capacity:{...capacity,volumes:{work:null}}})),
+    /Invalid queue snapshot/)
+})

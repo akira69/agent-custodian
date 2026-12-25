@@ -62,6 +62,7 @@ class SyntheticLinux(wr.LinuxProbe):
     def __init__(self, mount):
         self.mount = mount
         self.kind = "ext4"
+        self.source = "/dev/b"
         self.mount_number = 2
         self.boot = "1" * 32
         self.nested = None
@@ -84,7 +85,7 @@ class SyntheticLinux(wr.LinuxProbe):
         system = Path("/").stat().st_dev
         rows = [f"1 0 {os.major(system)}:{os.minor(system)} / / rw - ext4 /dev/a rw"]
         if self.mount_number != 1:
-            rows.append(f"{self.mount_number} 1 {pair} / {self.mount} rw - {self.kind} /dev/b rw")
+            rows.append(f"{self.mount_number} 1 {pair} / {self.mount} rw - {self.kind} {self.source} rw")
         if self.nested:
             rows.append(f"3 2 {pair} /data {self.nested} rw - ext4 /dev/b rw")
         if self.alias:
@@ -228,6 +229,32 @@ class Enrollment(unittest.TestCase):
         self.assertEqual(wr.resolve(self.spec, self.probe)["hold"], "mount_changed")
         self.probe.kind = "nfs4"
         self.assertEqual(wr.resolve(self.spec, self.probe)["hold"], "unsupported_filesystem")
+
+    def test_zfs_missing_mount_source(self):
+        self.probe.kind = "zfs"
+        lines = [line.replace("zfs /dev/b rw", "zfs rw") for line in self.probe.mountinfo()]
+        with patch.object(self.probe, "mountinfo", return_value=lines), self.assertRaises(wr.Hold):
+            wr.describe(self.root, self.mount, "scratch", self.probe)
+
+    def test_zfs_dataset_identity_and_recheck(self):
+        self.probe.kind = "zfs"
+        self.probe.source = "pool/worker-1"
+        spec = wr.describe(self.root, self.mount, "scratch", self.probe)
+        result = wr.resolve(spec, self.probe)
+        self.assertFalse(result["hold"])
+        self.assertNotIn(self.probe.source, json.dumps([spec, result]))
+        self.assertTrue(result.get("pool_id"))
+        with self.assertRaisesRegex(wr.Hold, "mount_changed"), wr.pinned(spec, self.probe):
+            self.probe.source = "pool/worker-2"
+        other = wr.describe(self.root, self.mount, "scratch", self.probe)
+        self.assertEqual(result["pool_id"], wr.resolve(other, self.probe)["pool_id"])
+        self.assertEqual(wr.resolve(spec, self.probe)["hold"], "mount_changed")
+        for source in ("", "-", "none", "/dev/b", "pool//x", "pool/..", "pool/job@snapshot"):
+            self.probe.source = source
+            with self.subTest(source=source), self.assertRaises(wr.Hold):
+                wr.describe(self.root, self.mount, "scratch", self.probe)
+        self.probe.kind = "fuse.zfs"
+        self.assertEqual(wr.resolve(spec, self.probe)["hold"], "unsupported_filesystem")
 
     def test_root_stays_pinned_and_replacement_invalidates_observation(self):
         before = self.root.stat().st_ino

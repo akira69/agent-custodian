@@ -83,6 +83,14 @@ function queueDashboard(text) {
     (row.volumes===undefined || validMeasurements(row.volumes)) &&
     strings(row.restore_steps) && strings(row.states) && row.states.every(v=>['complete','untouched','uncertain'].includes(v)) &&
     (row.confirmed_reclaimed===null || bytes(row.confirmed_reclaimed))
+  const record = value => value && typeof value==='object' && !Array.isArray(value)
+  const validCapacity = c => record(c) && typeof c.assumption==='string' && typeof c.redundant_clone==='boolean' &&
+    record(c.volumes) && Object.keys(c.volumes).length>0 &&
+    (c.limiting_volume===null || (typeof c.limiting_volume==='string' && Object.hasOwn(c.volumes,c.limiting_volume))) &&
+    Object.values(c.volumes).every(row=>record(row) && strings(row.stale) && record(row.writes) &&
+      Object.values(row.writes).every(bytes) && ['fits','unknown','insufficient'].includes(row.status) &&
+      [row.reserved,row.required,row.reusable].every(bytes) && typeof row.sharing_unknown==='boolean' &&
+      [row.free,row.headroom,row.available,row.shortfall,row.allocated].every(n=>n===null || bytes(n)))
   const validReview = row => row && /^[a-f0-9]{20}$/.test(row.id) &&
     strings([row.id,row.kind,row.path,row.volume,row.filesystem_id,row.owner,row.run_id,row.retained,row.recovery,row.next_check]) &&
     [row.holds,row.members,row.missing,row.exclusions,row.receipts,row.filesystems].every(strings) &&
@@ -95,6 +103,7 @@ function queueDashboard(text) {
   if (data?.version!==1 || typeof data.partial!=='boolean' || !Number.isFinite(data.scanned_at) ||
       typeof data.github!=='boolean' || typeof data.remote!=='boolean' ||
       !Array.isArray(data.items) || !data.items.every(validRow) ||
+      (data.capacity!==undefined && (data.items.length || !validCapacity(data.capacity))) ||
       (data.receipts!==undefined && (!Array.isArray(data.receipts) || !data.receipts.every(validReceipt))) ||
       (data.review!==undefined && (!Array.isArray(data.review) || !data.review.every(validReview))) ||
       !strings(data.protected_paths) || !strings(data.protected_branches) ||
