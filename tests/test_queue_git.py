@@ -43,7 +43,8 @@ class GitQueue(unittest.TestCase):
         self.repo = self.root / "repo"
         self.state = self.root / "private"
         self.queue = self.state / "queue" / "profile"
-        self.queue.mkdir(mode=0o700, parents=True)
+        for directory in (self.state, self.queue.parent, self.queue):
+            directory.mkdir(mode=0o700)
         for hook in (
             patch.dict(os.environ, HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1"),
             patch.object(agent_cleanup, "STATE_DIR", self.state),

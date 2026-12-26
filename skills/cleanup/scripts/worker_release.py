@@ -59,7 +59,9 @@ def validate(profile):
 
 def _batch(profile, rows, evidence):
     members = []
-    for spec, row in zip(profile["worker_reviews"], rows, strict=True):
+    if len(profile["worker_reviews"]) != len(rows):
+        raise ValueError("Worker review count differs from release batch")
+    for spec, row in zip(profile["worker_reviews"], rows):
         result = row["comparison"]
         if (
             not result["matches"]

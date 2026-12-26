@@ -236,6 +236,9 @@ class Confirm(unittest.TestCase):
                 wc.recovery(profile, cfg, batch, None)
 
             verify()
+            for reviews in ([], profile["worker_reviews"] * 2):
+                with patch.dict(profile, worker_reviews=reviews), self.assertRaises(ValueError):
+                    verify()
             for field in ("inventory", "fsck", "catalog_sha256", "run_id", "source"):
                 with (
                     patch.dict(entry, {field: False}),

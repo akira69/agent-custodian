@@ -279,7 +279,8 @@ def recovery(profile, config, batch, activity):
         and all(isinstance(c, dict) for c in checks)
     )
     records = {c["source"]: c for c in checks}
-    for m, spec in zip(batch["members"], profile["worker_reviews"], strict=True):
+    require(len(batch["members"]) == len(profile["worker_reviews"]))
+    for m, spec in zip(batch["members"], profile["worker_reviews"]):
         r = records[m["checkout"]["path"]]
         receipt = worker_review._private_json(
             Path(spec["receipt"]), m["receipt_sha256"]

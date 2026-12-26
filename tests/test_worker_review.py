@@ -271,6 +271,8 @@ class Review(unittest.TestCase):
             self.assertTrue(row["incomplete"])
             return row
 
+        with self.assertRaises(ValueError):
+            worker_release._batch(self.profile, [], {})
         check("requested")
         request = json.loads(target.read_bytes())
         self.assertEqual(request["members"][0]["run_id"], live.RUN)

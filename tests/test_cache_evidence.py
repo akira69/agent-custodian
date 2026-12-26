@@ -34,7 +34,8 @@ class CacheEvidence(unittest.TestCase):
         self.retained = self.root / "retained"
         self.extensions = self.root / "extensions"
         self.selection = self.root / "personal/extensions.json"
-        for directory in (self.state, self.installers, self.retained, self.extensions, self.selection.parent):
+        for directory in (self.state.parent.parent, self.state.parent, self.state,
+                          self.installers, self.retained, self.extensions, self.selection.parent):
             directory.mkdir(mode=0o700, parents=True)
         self.profile = {"version": 1, "roots": [str(self.cache)], "cache_files": []}
         for hook in (

@@ -37,7 +37,7 @@ class Archive(unittest.TestCase):
         self.key.chmod(0o600)
         self.other = self.root / "retained"
         self.runs = self.root / "runs"
-        for p in (self.queue, self.target, self.other, self.runs):
+        for p in (self.state, self.queue.parent, self.queue, self.target, self.other, self.runs):
             p.mkdir(parents=True, mode=0o700)
         self.config = {
             "mount": str(self.mount),

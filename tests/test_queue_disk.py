@@ -49,7 +49,8 @@ class DiskQueue(unittest.TestCase):
         self.runs.mkdir()
         self.state = self.root / "private"
         self.queue = self.state / "queue" / "profile"
-        self.queue.mkdir(parents=True, mode=0o700)
+        for directory in (self.state, self.queue.parent, self.queue):
+            directory.mkdir(mode=0o700)
         self.profile = {key: [] for key in queue_core.LISTS}
         self.profile.update(_state=str(self.queue), generated_roots=[str(self.runs)], min_bytes=1)
         for hook in (
