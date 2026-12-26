@@ -1,0 +1,23 @@
+name: Stable VSIX release
+on:
+  release:
+    types: [published]
+
+# The release event runs on a tag. Keep this job unprivileged and run the
+# publisher separately from main, which owns the reviewed package digest.
+permissions: {}
+jobs:
+  stable:
+    if: github.repository == 'akira69/agent-custodian' && !github.event.release.draft && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require a version tag and the attached VSIX
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          test "$GITHUB_REF" = "refs/tags/$TAG"
+          jq -e --arg asset "agent-custodian-${TAG#v}.vsix" \
+            'any(.release.assets[]; .name == $asset and .state == "uploaded")' "$GITHUB_EVENT_PATH"

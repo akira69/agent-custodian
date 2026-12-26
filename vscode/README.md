@@ -1,4 +1,4 @@
-# Agent Custodian 1.3.0
+# Agent Custodian 1.3.1
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
@@ -12,7 +12,7 @@ This optional command needs Python 3.9+ (`python3` or Windows `python.exe`) and 
 2. Verify your account, choose a workspace and select an online runtime you own. On its Linux host, add local worker folders for a live checkout review. Skip folders to check the connection only.
 3. Choose a new private JSON file outside your projects. Review the account, workspace, runtime and folders, then select **Save Profile**. You can cancel before saving. Custodian saves IDs and folder identities without credentials and leaves Multica defaults unchanged.
 
-Use the [CLI connection check](../docs/multica-inventory.md#check-the-connection) with the saved profile. Run the live scan on the Linux worker and open its private JSON report below. Connecting does not start a scan or approve cleanup.
+Use the [CLI connection check](https://github.com/akira69/agent-custodian/blob/main/docs/multica-inventory.md#check-the-connection) with the saved profile. Run the live scan on the Linux worker and open its private JSON report below. Connecting does not start a scan or approve cleanup.
 
 ## Open a cleanup review
 
@@ -22,7 +22,7 @@ Use the [CLI connection check](../docs/multica-inventory.md#check-the-connection
 
 The viewer accepts queue snapshots up to 8 MiB. For larger scans, open the CLI's `--html` output in a browser. The extension uses the bundled dashboard assets and never runs commands from a report. Use the CLI for fresh previews and approvals. **Show Report** remains available for the smaller summary format.
 
-For [capacity before dispatch](../README.md#check-capacity-before-dispatch), open the private output of `queue capacity --profile PRIVATE_JSON --request REQUEST_JSON --json` with the same command. The dashboard shows the limiting measured volume, per-volume peak writes, headroom, stale reservations and reuse options. Refresh the CLI estimate if inputs or reservations change. The view cannot dispatch jobs or authorize cleanup.
+For [capacity before dispatch](https://github.com/akira69/agent-custodian/blob/main/README.md#check-capacity-before-dispatch), open the private output of `queue capacity --profile PRIVATE_JSON --request REQUEST_JSON --json` with the same command. The dashboard shows the limiting measured volume, per-volume peak writes, headroom, stale reservations and reuse options. Refresh the CLI estimate if inputs or reservations change. The view cannot dispatch jobs or authorize cleanup.
 
 ## Start on Windows
 
@@ -102,7 +102,7 @@ The ordinary folder preview excludes Git trees and local artifact collections. U
 
 ## Installation
 
-Use **Extensions → … → Install from VSIX** in desktop VS Code 1.85 or later. Run **Developer: Reload Window** after upgrading. The TypeScript scanner runs inside VS Code without Python or external executables. Only the separate Git cleanup commands call installed Git.
+Install **Agent Custodian** by **Finch13** in desktop VS Code 1.85 or later, or use **Extensions → … → Install from VSIX** with a verified GitHub release. If you used the old `agent-custodian-local.agent-custodian` preview, disable that copy first to avoid duplicate command registrations. The new publisher ID gives the extension its own storage. Keep any history or reports you need. Run **Developer: Reload Window** after upgrading. The TypeScript scanner runs inside VS Code without Python or external executables. Only the separate Git cleanup commands call installed Git.
 
 ## Explorer → Agent Custodian
 

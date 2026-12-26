@@ -1,4 +1,4 @@
-# Building and checking Agent Custodian 1.3.0
+# Building and checking Agent Custodian 1.3.1
 
 Set the test temp directory to a disposable local folder outside protected paths, agent roots and Git trees. A protected ancestor will correctly block even the mock provider positive controls.
 
@@ -12,7 +12,7 @@ python3 -I -B vscode/test/packaged.py
 python3 -I -B vscode/package_vsix.py
 ```
 
-The Python script writes an exclusive, deterministic agent-custodian-1.3.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising both report viewers. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
+The Python script writes an exclusive, deterministic agent-custodian-1.3.1.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising both report viewers. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
 
 ## Desktop acceptance
 
@@ -55,3 +55,12 @@ With the same synthetic manifest active, run Review Active History File. Check m
 ## 1.0 acceptance
 
 Use the public 0.9.0 VSIX as the upgrade baseline and an empty second profile for each desktop. Confirm the same candidate checksum on every host. In each profile exercise keyboard navigation, current scan and saved reports, multiple roots, storage trends, cancellation and inactivity, verified and mismatched recovery payloads, stale results, privacy, offline inventory and run receipts. Expand selected items to read blocked prerequisites. Never infer successful cleanup or recovery from a blocked preview. Record omissions and simulated checks separately from native evidence. File-changing operations are unsupported by this candidate.
+
+## Marketplace release
+
+Use the Finch13 [Trusted Publishing policy](https://marketplace.visualstudio.com/manage) for owner `akira69`, repository `agent-custodian`, workflow `publish.yml` and environment `marketplace`. Restrict that GitHub environment to the main branch. The publisher uses OIDC with a read-only repository token. No personal access token is needed.
+
+1. Match the extension and CLI versions. Run the checks above and the Python suite. Test a clean installation and an upgrade. Older `agent-custodian-local` installations have a different extension identity, so disable the local preview and retain its data.
+2. Record the tested VSIX version and SHA-256 in `.github/workflows/publish.yml` before merging. Retain that exact tested file. Review the checksum change together with the version change.
+3. Tag the tested main commit as `vX.Y.Z`. Create a draft GitHub release and attach `agent-custodian-X.Y.Z.vsix` and `SHA256SUMS` before publishing. Publishing a stable release triggers **Stable VSIX release**. The tag job checks the attachment without repository permissions. Only **Publish VS Code Marketplace** runs with the main branch deployment environment. It checks the release commit, version, extension identity and SHA-256, then submits the unchanged VSIX. Pushes, merges and prereleases do not publish.
+4. Check [Actions](https://github.com/akira69/agent-custodian/actions/workflows/publish.yml) and [the Marketplace listing](https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian). To verify an existing release manually, select **Run workflow** on main with **Publish** unchecked. Only check **Publish** to recover a missed submission after confirming it is neither pending nor already listed. Release a new version for corrections.

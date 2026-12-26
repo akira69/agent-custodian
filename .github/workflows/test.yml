@@ -43,3 +43,20 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m unittest discover -s tests -v
+
+  vscode:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --prefix vscode/build --ignore-scripts --no-audit --no-fund
+      - run: vscode/build/node_modules/.bin/tsc -p vscode/build
+      - run: node --test vscode/test/*.test.js
+      - run: python3 -I -B vscode/test/packaged.py

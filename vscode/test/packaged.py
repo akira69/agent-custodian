@@ -5,6 +5,7 @@ Run only in a disposable local extraction.
 """
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -87,6 +88,13 @@ def check(base, modes):
             if b"<!DOCTYPE" in data or b"\0" in data:
                 raise AssertionError("Unexpected DTD or non-UTF-8 XML")
             expat.ParserCreate("UTF-8").Parse(data, True)
+        manifest = archive.read("extension.vsixmanifest")
+        metadata = json.loads(archive.read("extension/package.json"))
+        if (metadata["publisher"] != "Finch13" or metadata["name"] != "agent-custodian"
+                or metadata.get("private") or b"<GalleryFlags>Public</GalleryFlags>" not in manifest
+                or b'Publisher="Finch13"' not in manifest
+                or f'Version="{metadata["version"]}"'.encode() not in manifest):
+            raise AssertionError("Unexpected Marketplace identity")
         expected.update("extension/" + name for name in (
             "LICENSE.txt", "README.md", "dashboard.html", "queue.html", "queue.css", "queue.js",
             "icon.png", "package.json", "extension.js", "multica.js", "multica_bridge.py",
