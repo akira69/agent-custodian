@@ -198,6 +198,11 @@ def review(items, sources, cache, partial):
         missing = [] if verified or item.get("cache_verified") else ["Independent recovery and verified restore required"]
         checkout = {}
         receipts = [item["receipt"]] if item.get("receipt") else []
+        if kind == "worker-review" and item.get("comparison", {}).get("release") in ("reviewed", "confirmed"):
+            missing = ["Current dependency checks and separate removal approval required"]
+            if item["comparison"]["release"] == "reviewed":
+                missing.append("Runtime owner confirmation required")
+            recovery = "Keep the verified reconstruction archive and its retained peer."
         if kind == "worker-checkout":
             holds.append(item.get("release_hold", "Current run and checkout ownership release required"))
             checkout = {key: item.get(key, {}) for key in ("local", "remote_default", "checkpoints")}

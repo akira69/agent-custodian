@@ -90,7 +90,7 @@ function queueDashboard(text) {
       w.shallow<=w.matching && w.matching<=w.nominated))
   const validRelease = r => record(r) && (
     ['absent','invalid','blocked'].includes(r.state) ||
-    (['requested','verified'].includes(r.state) && bytes(r.issued) && bytes(r.expires) &&
+    (['requested','verified','reviewed','confirmed'].includes(r.state) && bytes(r.issued) && bytes(r.expires) &&
       r.expires===r.issued+900 && typeof r.batch==='string' && /^[0-9a-f]{64}$/.test(r.batch)))
   const validCapacity = c => record(c) && typeof c.assumption==='string' && typeof c.redundant_clone==='boolean' &&
     record(c.volumes) && Object.keys(c.volumes).length>0 &&

@@ -319,8 +319,36 @@ def _job(run, issues, roots, errors):
     return job
 
 
-def collect(roots: list, client, clock) -> dict:
-    """Double-read all pages. Scope any uncertainty to this entire live inventory."""
+def confirmation_scope(reviews, runs, issues, errors):
+    """Fingerprint nominated histories and cross-issue claims on every complete roster."""
+    issue_ids = {s["issue_id"] for s in reviews}
+    runtime_ids = {s["runtime_id"] for s in reviews}
+    target_runs = {s["run_id"] for s in reviews}
+    paths = [Path(s["path"]) for s in reviews]
+    relevant = {}
+    for key, run in runs.items():
+        selected = key in target_runs or run.get("issue_id") in issue_ids
+        scratch = run.get("scratch_dirs")
+        dirs = [run.get("work_dir"), *(scratch if isinstance(scratch, list) else [])]
+        claims = [Path(x) for x in dirs if isinstance(x, str) and x.startswith("/")]
+        shared = any(p.is_relative_to(q) or q.is_relative_to(p) for p in paths for q in claims)
+        if selected or shared:
+            relevant[key] = run
+        if run.get("status") in {"completed", "cancelled", "canceled", "failed"} and not any(
+            run.get(flag) is True for flag in ("retry", "pending", "handoff", "review_open")
+        ):
+            continue
+        runtime = run.get("runtime_id")
+        if (selected or shared or not _id(runtime)
+                or run.get("status") not in {"queued", "pending", "scheduled", "running", "started", "in_progress"}
+                or any(".." in q.parts for q in claims)
+                or (runtime in runtime_ids and (not isinstance(scratch, list) or len(claims) != len(dirs)))):
+            errors.add("unresolved_writer")
+    return queue_core._digest([relevant, {key: issues.get(key) for key in issue_ids}])
+
+
+def collect(roots: list, client, clock, *, confirmations=None) -> dict:
+    """For confirmations the caller brackets hashing with two complete roster reads."""
     start = clock()
     errors = set()
     observations = [start]
@@ -338,9 +366,12 @@ def collect(roots: list, client, clock) -> dict:
             holds[job["issue_id"] or key].add("unknown_run_state")
         job["reasons"].update(local)
         jobs.append(job)
-    _, _, _, confirmed = _snapshot(client, errors, observations)
-    if confirmed != revision:
-        errors.add("changed_roster")
+    if confirmations:
+        revision = confirmation_scope(confirmations, runs, issues, errors)
+    else:
+        _, _, _, confirmed = _snapshot(client, errors, observations)
+        if confirmed != revision:
+            errors.add("changed_roster")
     for job in jobs:
         for binding in job["paths"]:
             try:
@@ -365,7 +396,7 @@ def collect(roots: list, client, clock) -> dict:
                                      if all(b["path"] != p for b in j["paths"])}),
             "field_gaps": dict(gaps),
         },
-        "revision": queue_core._digest([revision, jobs, sorted(errors)]),
+        "revision": revision if confirmations else queue_core._digest([revision, jobs, sorted(errors)]),
         "started_at": start,
         "captured_at": end,
         "cursors": cursors,

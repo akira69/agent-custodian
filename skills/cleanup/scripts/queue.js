@@ -288,7 +288,9 @@ function dashboard(report) {
     if (release) {
       const labels={
         requested:'Unsigned request created. Awaiting the worker owner.',
-        absent:'No signed worker release supplied.',
+        absent:'No worker release supplied.',
+        reviewed:'Worker replies and reconstruction verified. Awaiting owner confirmation.',
+        confirmed:'Owner confirmed the worker release at scan. Check dependencies and obtain separate removal approval.',
         verified:'Worker owner signature verified at scan. Separate recovery checks and deletion approval required.',
         blocked:'Release blocked. Check the entire batch for changes, writers and incomplete evidence.',
         invalid:'Release unavailable. Check the private paths, signature, expiration and current batch.'

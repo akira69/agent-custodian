@@ -248,6 +248,10 @@ test('Multica summary keeps unknown evidence visible and rejects impossible matc
   assert.match(view(),/missing_runtime_host/)
   data.sources.worker.release={state:'verified',issued:1,expires:901,batch:'a'.repeat(64)}
   assert.match(view(),/Worker owner signature verified at scan/)
+  data.sources.worker.release.state='reviewed'
+  assert.match(view(),/Awaiting owner confirmation/)
+  data.sources.worker.release.state='confirmed'
+  assert.match(view(),/Owner confirmed the worker release/)
   data.sources.worker.release.expires=902
   assert.throws(view,/Invalid queue snapshot/)
   delete data.sources.worker.release

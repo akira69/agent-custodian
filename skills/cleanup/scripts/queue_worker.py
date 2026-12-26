@@ -41,7 +41,8 @@ def scan(profile: dict) -> list:
     roots = profile.get("_worker_roots")
     if not roots:
         raise ValueError("missing_worker_roots")
-    evidence = multica_live.collect(roots, run_archive.run_tool, time.time)
+    scope = {"confirmations": profile["worker_reviews"]} if profile.get("_confirmations") else {}
+    evidence = multica_live.collect(roots, run_archive.run_tool, time.time, **scope)
     jobs = evidence.pop("jobs")
     profile.setdefault("_scan_cache", {})["worker"] = evidence
     checkouts = {} if evidence["errors"] or profile.get("worker_reviews") else checkout_evidence.inspect(jobs, queue_git.WorkerGit(profile), activity)
@@ -56,21 +57,31 @@ def scan(profile: dict) -> list:
         # Long comparisons can outlast the scheduler observation. Re-read
         # after hashing and discard the entire comparison on lifecycle drift.
         if any(r["comparison"]["matches"] for r in rows):
-            final = multica_live.collect(roots, run_archive.run_tool, time.time)
+            final = multica_live.collect(roots, run_archive.run_tool, time.time, **scope)
+            if scope:
+                evidence["summary"] = final["summary"]
+                evidence["coverage"] = sorted(set(evidence["coverage"]) | set(final["coverage"]))
+                evidence["errors"] = sorted(set(evidence["errors"]) | set(final["errors"]))
             evidence["captured_at"] = final["captured_at"]
             expired = final["captured_at"] - evidence["started_at"] > multica_live.MAX_CAPTURE_SECONDS
-            if final["revision"] != evidence["revision"] or expired:
+            if (final["revision"] != evidence["revision"] or expired
+                    or (scope and set(final["coverage"]) - {"incomplete_issue_fields"})):
                 reason = "stale_evidence" if expired else "changed_roster"
                 for field in ("coverage", "errors"):
                     evidence[field] = sorted(set(evidence[field]) | {reason})
                 for job in jobs:
                     job["reasons"] = sorted(set(job["reasons"]) | {reason})
                 rows = list(worker_review.nominated(profile, jobs, evidence, activity, time.time))
-        release = evidence["release"] = worker_release.assess(profile, rows, evidence, time.time)
+        release = evidence["release"] = worker_release.assess(profile, rows, evidence, time.time, run_archive.run_tool, activity)
         for row in rows:
             row["comparison"]["release"] = release["state"]
-            if release["state"] == "verified":
-                decision = "Worker owner release verified at scan. Independent recovery and removal approval still required"
+            decisions = {
+                "verified": "Worker owner release verified at scan. Independent recovery and removal approval still required",
+                "reviewed": "Agent replies and reconstruction verified. Review the batch with the runtime owner",
+                "confirmed": "Worker release confirmed. Separate removal approval and dependency checks required",
+            }
+            if release["state"] in decisions:
+                decision = decisions[release["state"]]
                 row["reasons"][1] = decision
                 row["reason"] = f'{row["name"]} · {row["comparison"]["state"]}. {decision}'
         evidence["summary"].update(nominated=len(rows), matching=sum(r["comparison"]["matches"] for r in rows),

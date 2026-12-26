@@ -328,6 +328,8 @@ Read the full private receipt with `queue receipt --profile "$PROFILE" --receipt
 
 Before each provider operation the queue saves a durable intent with the member marked `uncertain`. After a crash or partial failure, inspect the exact sources, destinations, retained copies and provider receipts for every member. Preserve all uncertain data. Only after resolving the interruption, record your inspection with `queue reconcile --profile "$PROFILE" --receipt DIGEST --inspected`. This keeps the original history and changes no reviewed files. Run a fresh scan before a new preview. No approval can be replayed.
 
+Multica is optional. On a Linux worker, run `python3 -B "$S" queue multica-check` to [check your own connection](docs/multica-inventory.md#check-the-connection). The runtime owner can [confirm reviewed agent replies and recovery evidence](docs/multica-inventory.md#verify-agent-replies-with-the-runtime-owner).
+
 For nominated Multica checkouts, use the [worker owner release workflow](docs/multica-inventory.md#request-and-verify-a-worker-owner-release) to request and verify a signed 15-minute handoff. The CLI and dashboard show its state at scan time. A handoff cannot stop scheduler activity or authorize removal. The worker actions `archive-checkout`, `restore-checkout` and `retire-checkout` stay unavailable. Completion flags and archive evidence cannot release a managed root. Runnable package retirement also stays held without a compatible trusted verifier.
 
 #### Verify a previous checkout upload

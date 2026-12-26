@@ -20,6 +20,8 @@ def register(sub):
     fmt = capacity.add_mutually_exclusive_group()
     fmt.add_argument("--json", action="store_true", help="emit an advisory JSON snapshot (default)")
     fmt.add_argument("--html", action="store_true", help="emit an offline dashboard to standard output")
+    connection = operations.add_parser("multica-check", help="check the Multica account and workspace read-only", allow_abbrev=False)
+    connection.add_argument("--discussion", help="show candidate reply digests for manual review on a closed issue UUID")
     worker = operations.add_parser("worker-root", help="print one private worker_roots entry", allow_abbrev=False)
     worker.add_argument("--path", required=True, help="canonical worker directory")
     worker.add_argument("--mount", required=True, help="exact local mount point")
@@ -70,6 +72,8 @@ def register(sub):
         if name in {"scan", "preview", "apply"}:
             cmd.add_argument("--multica-live", action="store_true", help="refresh read-only worker evidence")
         if name == "scan":
+            cmd.add_argument("--confirmations", type=Path, help="verify pinned worker replies and recovery for a nominated batch")
+            cmd.add_argument("--approve-release", help="confirm worker release with a fresh ISSUED.DIGEST from --confirmations")
             cmd.add_argument("--release-request", type=Path, help="write a new unsigned Multica worker handoff for all nominated checkouts")
             cmd.add_argument("--volume", help="filter the ranked storage review by filesystem ID")
             cmd.add_argument("--details", metavar="ID", help="expand one storage review in terminal output")
@@ -147,6 +151,20 @@ def _select_volume(report, volume):
 
 
 def command(opts, state):
+    if opts.operation == "multica-check":
+        import subprocess
+
+        import run_archive
+        import worker_confirmation
+        try:
+            result = worker_confirmation.connection(run_archive.run_tool)
+            if opts.discussion:
+                result.update(worker_confirmation.candidates(run_archive.run_tool, opts.discussion, result))
+        except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError, RecursionError):
+            print("Check Multica CLI access, multica login, your default workspace and any discussion ID.", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2))
+        return 0
     if opts.operation == "checkout-check":
         import queue_archive
 
@@ -206,6 +224,13 @@ def command(opts, state):
         _summary(report, opts.details)
     else:
         print(json.dumps(report, indent=2, allow_nan=False))
+    if getattr(opts, "confirmations", None):
+        release = report["sources"].get("worker", {}).get("release", {})
+        if release.get("state") != ("confirmed" if opts.approve_release is not None else "reviewed"):
+            print("Hold all checkouts. Recheck confirmations, workspace, recovery and batch freshness.", file=sys.stderr)
+            return 1
+        if not opts.json and opts.approve_release is None:
+            print("Worker release review", str(release["issued"]) + "." + release["batch"])
     if getattr(opts, "release_request", None):
         release = report["sources"].get("worker", {}).get("release", {})
         if release.get("state") != "requested":

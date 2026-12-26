@@ -205,3 +205,95 @@ No archive, restore, local deletion, worktree operation or remote change is
 approved. Keep independent recovery evidence, check external dependencies,
 and obtain separate approval before any removal. If the runtime cannot stay
 idle or the owner cannot be independently identified, keep the checkouts.
+
+### Check the connection
+
+Multica is optional. The disk, cache and Git reviews work without it. The live
+checkout review runs on the Linux worker with access to its own mounts and
+processes. A Mac or Windows user can open the resulting private report in
+VS Code without connecting to the worker.
+
+Install the Multica CLI on the worker, put it on a trusted PATH, and run
+`multica login` as the account doing the review. Select your workspace in
+Multica. Custodian uses the CLI's current account and default workspace.
+Never paste tokens into a queue profile.
+
+```sh
+S=skills/cleanup/scripts/agent_cleanup.py
+python3 -B "$S" queue multica-check
+```
+
+Check the returned account (`owner_id`), workspace and online runtime IDs
+against your own Multica settings. The command only reads Multica. A successful
+connection does not certify permissions to every project. An empty runtime list
+means the current account has no visible online runtime it owns in that
+workspace. Run the checkout review only on the matching host. Use your own
+enrolled roots, restore receipts and worker review list as described above.
+
+### Verify agent replies with the runtime owner
+
+This optional alternative to a signing key requires authenticated workspace
+access and independent reconstruction evidence. The release applies to one
+ordered batch. It never enables a delete action. The owner must read the
+answers and check that every agent explicitly disclaims use and pending work
+for every nominated checkout. Silence, ambiguous answers and exceptions mean
+keep the batch.
+
+1. The runtime owner opens a separate Multica discussion. List each issue
+   identifier with its full run UUID on the same line. Ask every agent in the
+   source histories about writers, reviews, handoffs, dependencies, retries and
+   reuse. Get one unedited reply per agent from its completed discussion run.
+   Close the discussion. Leave project work and the original issues alone.
+2. Inspect the messages in Multica. Run the following commands with private
+   output files. Use the discussion's full UUID and new request filenames.
+
+   ```sh
+   umask 077
+   python3 -B "$S" queue multica-check --discussion "$DISCUSSION" > "$PRIVATE/candidates.json"
+   python3 -B "$S" queue scan --profile "$PROFILE" --multica-live \
+     --release-request "$PRIVATE/request.json" --json > "$PRIVATE/scan.json"
+   ```
+
+3. In a new private JSON file outside repositories and managed roots, copy
+   `workspace_id`, `owner_id`, `discussion_id` and `question_sha256` from
+   the connection output. After reviewing the original messages, put the
+   approved comment records from `unreviewed_replies` into `replies`. Do not
+   include the unreviewed field. Custodian checks the exact bytes, authors,
+   runs and timestamps. It cannot infer consent from prose.
+4. Add `members_sha256` from `sources.worker.release` in the scan JSON,
+   `retained` containing the retained peer's worker review entry, and
+   `receipt` and `sha256` for the trusted private reconstruction receipt.
+   This mode supports a version 1 receipt with an absolute `archive` path,
+   archive `sha256`, `retained_peer` path, `keeper_receipt_sha256` and a
+   `checkouts` array. Each entry records `source`, `run_id`, `issue`,
+   `catalog_sha256`, `files` and successful `inventory` and `fsck` booleans
+   from an actual reconstruction. Preserve the reconstruction instructions
+   and independent archive. If the evidence is unavailable, stop.
+5. Preview with the new file and inspect the complete list.
+
+   ```sh
+   python3 -B "$S" queue scan --profile "$PROFILE" --multica-live --confirmations "$REVIEW"
+   ```
+
+6. Only the authenticated runtime owner should confirm the reviewed batch.
+   Use the displayed `ISSUED.DIGEST` within 15 minutes. The CLI rechecks the
+   workspace, roster, comments, wakeups, files, archive and retained peer.
+
+   ```sh
+   python3 -B "$S" queue scan --profile "$PROFILE" --multica-live \
+     --confirmations "$REVIEW" --approve-release "$TOKEN"
+   ```
+
+The confirmations scan reads the entire roster before and after comparison.
+It tracks the nominated histories and overlapping claims across issues.
+A writer with no known runtime or an unlocated writer on the same runtime
+blocks confirmation. A remote job unrelated to the batch can finish while
+the checks run. Read the general coverage warnings even if the exact checks pass.
+
+Replies expire after 24 hours. A changed target history, edited comment, new writer,
+incomplete history or mismatched identity requires another review. A
+`confirmed` result records the authenticated operator's confirmation at scan
+time. It cannot lock the scheduler. Keep any general inventory gaps visible.
+Check external dependencies and current activity, then obtain separate
+permission for the precise local removal. The earlier signing workflow remains
+available independently.

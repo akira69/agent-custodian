@@ -161,10 +161,10 @@ def _verify(profile, batch, clock):
     return issued
 
 
-def assess(profile, rows, evidence, clock):
+def assess(profile, rows, evidence, clock, client=None, activity=None):
     """Fail the entire handoff if any member or any byte of the request changed."""
     output = profile.get("_release_request")
-    if not output and "worker_release" not in profile:
+    if not output and "worker_release" not in profile and "_confirmations" not in profile:
         return {"state": "absent"}
     try:
         batch = _batch(profile, rows, evidence)
@@ -175,6 +175,9 @@ def assess(profile, rows, evidence, clock):
             <= multica_live.MAX_CAPTURE_SECONDS
         ):
             return {"state": "blocked"}
+        if "_confirmations" in profile:
+            import worker_confirmation
+            return worker_confirmation.assess(profile, batch, evidence, clock, client, activity)
         if output:
             path, signature = _paths(profile, output)
             if signature.exists() or "worker_release" in profile:
@@ -190,6 +193,7 @@ def assess(profile, rows, evidence, clock):
             "issued": issued,
             "expires": issued + LIFETIME,
             "batch": queue_core._digest(batch),
+            "members_sha256": queue_core._digest(batch["members"]),
         }
     except (
         OSError,
@@ -197,6 +201,9 @@ def assess(profile, rows, evidence, clock):
         TypeError,
         KeyError,
         RecursionError,
+        AttributeError,
+        IndexError,
+        OverflowError,
         subprocess.SubprocessError,
     ):
         return {"state": "invalid"}

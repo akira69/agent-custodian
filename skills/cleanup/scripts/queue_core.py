@@ -528,6 +528,15 @@ def run(opts, state):
     profile["_multica_live"] = getattr(opts, "multica_live", False)
     if profile["_multica_live"]:
         scope["multica_live"] = True
+    if getattr(opts, "approve_release", None) is not None and not getattr(opts, "confirmations", None):
+        raise ValueError("--approve-release requires --confirmations")
+    if getattr(opts, "confirmations", None):
+        if (not profile["_multica_live"] or not profile.get("worker_reviews") or opts.volume or opts.details
+                or opts.release_request or "worker_release" in profile):
+            raise ValueError("Use --confirmations alone with a full nominated live scan")
+        profile["_confirmations"] = opts.confirmations.absolute()
+        profile["_approve_release"] = opts.approve_release
+        inventory.guard_multica(state, profile["_confirmations"])
     if getattr(opts, "release_request", None):
         if (not profile["_multica_live"] or not profile.get("worker_reviews")
                 or "worker_release" in profile or opts.volume or opts.details):
