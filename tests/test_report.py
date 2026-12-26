@@ -150,7 +150,7 @@ class ReportTests(Fixture):
             (self.repo / ".git", "excluded-v1", None, False),
             (empty, "diagnostics-v1", 0, False),
             (self.home / "missing", "unavailable-v1", None, True),
-            (self.repo, "diagnostics-v1", 6, False),
+            (self.repo, "diagnostics-v1", (self.repo / "README.md").stat().st_size, False),
         ):
             with self.subTest(scope=scope, size=size):
                 args = ("--root", str(root)) if root else ()
@@ -171,4 +171,4 @@ class ReportTests(Fixture):
                  "--root", str(self.tmp / "missing"))
         data = json.loads(target.read_bytes())
         self.assertEqual((data["scope"], data["logical_bytes"], data["incomplete"]),
-                         ("diagnostics-v1", 6, True))
+                         ("diagnostics-v1", (self.repo / "README.md").stat().st_size, True))

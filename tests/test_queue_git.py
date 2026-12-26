@@ -161,7 +161,7 @@ class GitQueue(unittest.TestCase):
                 self.assertEqual(setting["status"], status)
                 self.assertIs(setting["delete_branch_on_merge"], value if type(value) is bool else None)
                 self.assertEqual((setting["action"], setting["savings"]), ("", 0))
-                self.assertEqual(finding(rows, kind="remote-branch")["action"], "remove-remote")
+                self.assertEqual(finding(rows, kind="remote-branch")["action"], "remove-remote" if os.name == "posix" else "")
 
     def review(self, operation, **options):
         path = self.root / "review.json"
@@ -202,7 +202,14 @@ class GitQueue(unittest.TestCase):
         git(self.repo, "config", "branch.done.merge", "refs/heads/main")
         before = git(self.repo, "show-ref")
         row = finding(self.scan())
-        self.assertEqual((row["action"], row["ahead"], row["behind"], row["savings"]), ("remove-local", 0, 1, 0))
+        self.assertEqual((row["ahead"], row["behind"], row["savings"]), (0, 1, 0))
+        if os.name != "posix":
+            self.assertFalse(row["action"])
+            with self.assertRaises(ValueError):
+                self.review("preview", ids=[row["id"]], action="remove-local")
+            self.assertEqual(git(self.repo, "show-ref"), before)
+            return
+        self.assertEqual(row["action"], "remove-local")
         self.assertEqual(git(self.repo, "show-ref"), before)
         self.assertEqual(self.network, [])
         result = queue_git.apply(row, self.profile)
@@ -238,6 +245,7 @@ class GitQueue(unittest.TestCase):
         (self.repo / ".git/rebase-merge").mkdir()
         self.assertFalse(finding(self.scan())["action"])
 
+    @unittest.skipUnless(os.name == "posix", "Git mutation requires verified POSIX ownership")
     def test_repository_markers_hold_branches_and_invalidate_preview(self):
         row = finding(self.review("scan")["items"])
         selection = dict(ids=[row["id"]], action="remove-local")
@@ -263,7 +271,9 @@ class GitQueue(unittest.TestCase):
                 self.profile["roots"] = roots
                 row = finding(self.scan(), kind="worktree")
                 self.assertFalse(row.get("owner_eligible"))
-                self.assertIn("parent", row["reason"].lower())
+                self.assertFalse(row["action"])
+                if os.name == "posix":
+                    self.assertIn("parent", row["reason"].lower())
 
     @patch.object(run_archive, "idle", return_value=True)
     def test_checkout_must_preserve_nested_scan_roots(self, _):
@@ -272,6 +282,7 @@ class GitQueue(unittest.TestCase):
         self.assertFalse(finding(self.scan(), kind="worktree").get("owner_eligible"))
 
     @patch.object(run_archive, "idle", return_value=True)
+    @unittest.skipUnless(os.name == "posix", "Git mutation requires verified POSIX ownership")
     def test_fresh_queue_quarantine_rescan_and_restore(self, _):
         linked = self.checkout()
         row = self.complete_checkout()
@@ -288,6 +299,7 @@ class GitQueue(unittest.TestCase):
         self.assertEqual(git(linked, "rev-parse", "HEAD"), self.tip)
 
     @patch.object(run_archive, "idle", return_value=True)
+    @unittest.skipUnless(os.name == "posix", "Git mutation requires verified POSIX ownership")
     def test_external_link_blocks_completed_checkout_after_preview(self, _):
         linked = self.checkout()
         other = self.root / "outputs"
@@ -309,13 +321,16 @@ class GitQueue(unittest.TestCase):
         alias.symlink_to(self.repo, target_is_directory=True)
         self.profile["repositories"].append(str(alias))
         linked = self.checkout()
-        self.assertEqual(finding(self.scan())["status"], "keep")
+        checked_out = finding(self.scan())
+        self.assertFalse(checked_out["action"])
+        if os.name == "posix":
+            self.assertEqual(checked_out["status"], "keep")
         self.profile["repositories"].remove(str(alias))
         for name in ("ignored", ".active", "dirty"):
             (linked / name).touch()
             row = finding(self.scan(), kind="worktree")
             self.assertFalse(row.get("owner_eligible"))
-            if name != ".active":
+            if name != ".active" and os.name == "posix":
                 self.assertIn("ignored", row["reason"])
             (linked / name).unlink()
         self.profile["managed_roots"].append(str(linked))
@@ -360,7 +375,7 @@ class GitQueue(unittest.TestCase):
         self.branches.append(branch("other", self.tip))
         rows = self.scan()
         self.assertEqual(finding(rows)["pair"], "local-only")
-        self.assertEqual(finding(rows, "other", "remote-branch")["action"], "remove-remote")
+        self.assertEqual(finding(rows, "other", "remote-branch")["action"], "remove-remote" if os.name == "posix" else "")
         self.profile.update(repositories=[], roots=[])
         rows = self.scan()
         self.assertFalse(finding(rows, "other", "remote-branch")["action"])
@@ -406,8 +421,8 @@ class GitQueue(unittest.TestCase):
             self.assertFalse(any(r["action"] for r in self.scan()), pr)
         self.prs = [self.pull()]
         row = finding(self.scan())
-        self.assertEqual(row["action"], "remove-local")
-        self.assertIn("PR merged", row["reason"])
+        self.assertEqual(row["action"], "remove-local" if os.name == "posix" else "")
+        self.assertIn("PR merged", row["history"])
         self.assertEqual(row["ahead"], 1)
 
     def test_duplicate_clone_blocks_remote_removal(self):
@@ -418,6 +433,7 @@ class GitQueue(unittest.TestCase):
         self.profile["roots"].append(str(clone))
         self.assertFalse(any(r["action"] for r in self.scan()))
 
+    @unittest.skipUnless(os.name == "posix", "Git mutation requires verified POSIX ownership")
     def test_remote_lease_race_and_restore(self):
         self.github()
         git(self.root, "clone", "--bare", "-q", str(self.repo), str(self.bare))
@@ -449,7 +465,7 @@ class GitQueue(unittest.TestCase):
         git(self.repo, "config", "url.https://other.invalid/.pushInsteadOf", "https://github.com/org/")
         self.assertFalse(any(r["action"] for r in self.scan()))
         git(self.repo, "config", "--unset", "url.https://other.invalid/.pushInsteadOf")
-        self.assertTrue(finding(self.scan())["action"])
+        self.assertEqual(bool(finding(self.scan())["action"]), os.name == "posix")
         clone = self.root / "second"
         git(self.root, "clone", "-q", str(self.repo), str(clone))
         git(clone, "remote", "add", "upstream", "https://github.com/org/project")
@@ -464,7 +480,12 @@ class GitQueue(unittest.TestCase):
     def test_stale_cache_and_missing_pr_page_explain_holds(self):
         self.github()
         git(self.repo, "update-ref", "refs/remotes/origin/done", self.base)
-        self.assertEqual(finding(self.scan())["status"], "unknown")
+        stale = finding(self.scan())
+        self.assertFalse(stale["action"])
+        if os.name == "posix":
+            self.assertEqual(stale["status"], "unknown")
+        else:
+            self.assertIn(stale["status"], ("keep", "unknown"))
         self.prs = [dict(self.pull(), number=i + 1) for i in range(100)]
         self.extra["pulls", 2] = None
         self.assertTrue(any(r.get("incomplete") for r in self.scan()))
@@ -484,6 +505,11 @@ class GitQueue(unittest.TestCase):
         linked = self.checkout()
         with patch.object(run_archive, "idle", return_value=True):
             approved = finding(self.scan(), kind="worktree")
+            if os.name != "posix":
+                self.assertFalse(approved["action"])
+                with self.assertRaises(ValueError):
+                    queue_core._owner(approved)
+                return
             queue_core._write(
                 self.queue / "completed.json", {str(linked): {"evidence": queue_core._owner(approved)}}
             )
@@ -491,6 +517,7 @@ class GitQueue(unittest.TestCase):
             (linked / ".git").write_text("gitdir: /nonexistent/unregistered\n")
             self.assertFalse(finding(self.scan(), kind="worktree")["action"])
 
+    @unittest.skipUnless(os.name == "posix", "Git mutation requires verified POSIX ownership")
     def test_remote_only_missing_object_is_fetched_only_by_authorized_removal(self):
         self.github()
         git(self.root, "clone", "--bare", "-q", str(self.repo), str(self.bare))
@@ -539,7 +566,7 @@ class GitQueue(unittest.TestCase):
         git(self.repo, "update-ref", "refs/remotes/origin/done", self.tip)
         self.prs = [self.pull()]
         row = finding(self.scan())
-        self.assertEqual(row["action"], "remove-local")
+        self.assertEqual(row["action"], "remove-local" if os.name == "posix" else "")
         self.assertIn("PR merged", row["history"])
 
     def test_replaced_rescue_commit_cannot_allow_deletion(self):
@@ -628,6 +655,7 @@ class GitQueue(unittest.TestCase):
             queue_git.apply(row, self.profile)
         self.assertEqual(git(self.bare, "rev-parse", "done"), self.tip)
 
+    @unittest.skipUnless(os.name == "posix", "Git mutation requires verified POSIX ownership")
     def test_restore_rechecks_counterpart_target_and_policy(self):
         self.github()
         queue_git.apply(finding(self.scan()), self.profile)

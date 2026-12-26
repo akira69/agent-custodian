@@ -415,7 +415,9 @@ class _Storage:
             try:
                 # A sensitive name can still reference a disposable output. Inspect
                 # the link itself, never its target or the contents of a secret.
-                st = entry.stat(follow_symlinks=False)
+                # Windows DirEntry metadata can omit device, file ID and link count.
+                # Fetch those from the path without following the final link.
+                st = child.lstat() if os.name == "nt" else entry.stat(follow_symlinks=False)
                 if entry.name == ".git" and (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
                     self.policy.git_markers.add(child)
                 if stat.S_ISLNK(st.st_mode):
