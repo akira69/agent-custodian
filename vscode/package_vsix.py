@@ -12,12 +12,19 @@ manifest = f"""<?xml version="1.0" encoding="utf-8"?>
     <DisplayName>{package['displayName']}</DisplayName>
     <Description xml:space="preserve">{package['description']}</Description>
     <Categories>Other</Categories>
-    <GalleryFlags>Private</GalleryFlags>
+    <Tags>{",".join(package["keywords"])}</Tags>
+    <GalleryFlags>Public</GalleryFlags>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{package['engines']['vscode']}"/>
       <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="ui"/>
+      <Property Id="Microsoft.VisualStudio.Code.ExecutesCode" Value="true"/>
+      <Property Id="Microsoft.VisualStudio.Services.Links.Source" Value="{package['repository']['url']}"/>
+      <Property Id="Microsoft.VisualStudio.Services.Links.GitHub" Value="{package['repository']['url']}"/>
+      <Property Id="Microsoft.VisualStudio.Services.Links.Support" Value="{package['bugs']['url']}"/>
+      <Property Id="Microsoft.VisualStudio.Services.Links.Learn" Value="{package['homepage']}"/>
     </Properties>
     <License>extension/LICENSE.txt</License>
+    <Icon>extension/icon.png</Icon>
   </Metadata>
   <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
   <Dependencies/>
