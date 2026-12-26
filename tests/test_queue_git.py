@@ -205,8 +205,10 @@ class GitQueue(unittest.TestCase):
         self.assertEqual((row["ahead"], row["behind"], row["savings"]), (0, 1, 0))
         if os.name != "posix":
             self.assertFalse(row["action"])
+            queued = finding(self.review("scan")["items"])
+            self.assertFalse(queued["action"])
             with self.assertRaises(ValueError):
-                self.review("preview", ids=[row["id"]], action="remove-local")
+                self.review("preview", ids=[queued["id"]], action="remove-local")
             self.assertEqual(git(self.repo, "show-ref"), before)
             return
         self.assertEqual(row["action"], "remove-local")
