@@ -55,7 +55,8 @@ class Flow(unittest.TestCase):
             self.assertEqual(states, ["complete", "uncertain", "untouched"])
             self.assertEqual(receipt["approval_digest"], digest)
             self.assertEqual(receipt["version"], 1)
-            self.assertEqual(file.stat().st_mode & 0o077, 0)
+            if os.name == "posix":
+                self.assertEqual(file.stat().st_mode & 0o077, 0)
             f.command("apply", *approval, fails=True)
             f.command("scan")
             f.command("preview", *args, fails=True)
@@ -108,7 +109,11 @@ class Flow(unittest.TestCase):
         folder = f.install(f.selection, "2.0.0")
         path = f.installer("one.vsix")
         profile = dict(f.load(), _queue_actions=True, _expires=float("inf"))
-        row = next(r for r in queue_disk.scan(profile) if r.get("cache_verified"))
+        rows = queue_disk.scan(profile)
+        if not sys.platform.startswith("linux"):
+            self.assertFalse(any(r.get("cache_verified") for r in rows))
+            return
+        row = next(r for r in rows if r.get("cache_verified"))
         policy = queue_disk.Policy(profile)
         digest = queue_disk._digest
 
@@ -131,6 +136,7 @@ class Flow(unittest.TestCase):
             queue_disk_actions.retire_cache_file(row, policy, lambda *_: None)
         self.assertTrue(path.is_file())
 
+    @unittest.skipUnless(os.name == "posix", "Quarantine requires POSIX file ownership")
     def test_disposable_quarantine_receipt(self):
         for interruption in ("none", "mid-copy", "after-remove"):
             with self.subTest(interruption=interruption):
@@ -203,6 +209,8 @@ class Flow(unittest.TestCase):
         return hook.start()
 
     def archive_fixture(self):
+        if not sys.platform.startswith("linux"):
+            self.skipTest("Archive verification requires Linux mount and file identities")
         f = self.fixture(test_queue_archive.Archive)
         path = f.root / "profile.json"
         queue_core._write(
@@ -513,6 +521,7 @@ class Flow(unittest.TestCase):
             f.command("apply", *ids, *action, "--approve", digest)
             self.assertEqual(calls, ["archive-checkout"])
 
+    @unittest.skipUnless(os.name == "posix", "Local branch removal requires POSIX ownership")
     def test_live_git_revision(self):
         f = self.fixture(test_queue_git.GitQueue)
         revision = "one"

@@ -81,7 +81,7 @@ class SpaceReview(unittest.TestCase):
         first = self.put("a/vm.qcow2")
         self.put("b/vm.qcow2")
         os.link(first, self.home / "a/alias.qcow2")
-        self.put("a/.ssh/private")
+        self.put("a/.ssh/excluded-key-fixture")
         (self.home / "a/link").symlink_to(self.home / "b")
         args = [
             "--root",
@@ -96,7 +96,7 @@ class SpaceReview(unittest.TestCase):
         self.assertEqual(len(dup["paths"]), 2)
         self.assertIn("VM", dup["reason"])
         self.assertEqual(dup["status"], "keep")
-        self.assertNotIn("private", json.dumps(report))
+        self.assertNotIn("excluded-key-fixture", json.dumps(report))
         self.assertEqual(
             report["totals"]["duplicate_bytes"], first.stat().st_blocks * 512
         )
