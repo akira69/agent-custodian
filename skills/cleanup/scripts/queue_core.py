@@ -108,7 +108,7 @@ def _path(value):
 def load_profile(path):
     _outside_repo(path)
     profile = _read(path)
-    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "worker_reviews", "worker_release"}
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "worker_reviews", "worker_release", "multica_connection"}
             or type(profile.get("version")) is not int or profile["version"] != 1
             or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
             or not isinstance(profile.get("multica", False), bool)):
@@ -116,11 +116,17 @@ def load_profile(path):
     if "cache_files" in profile:
         import cache_evidence
         cache_evidence.validate(profile["cache_files"])
+    if "multica_connection" in profile:
+        import multica_setup
+        multica_setup.validate(profile["multica_connection"])
     if "worker_roots" in profile:
         worker_roots.validate(profile["worker_roots"])
     if "worker_reviews" in profile:
         import worker_review
         worker_review.validate(profile)
+        if "multica_connection" in profile and any(
+                r["runtime_id"] != profile["multica_connection"]["runtime_id"] for r in profile["worker_reviews"]):
+            raise ValueError("Nominated runs must match the connected runtime")
     if "worker_release" in profile:
         import worker_release
         worker_release.validate(profile)

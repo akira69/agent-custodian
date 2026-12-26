@@ -21,7 +21,7 @@ def require(ok):
 
 
 def timestamp(value):
-    dt = datetime.fromisoformat(value)
+    dt = datetime.fromisoformat(value.removesuffix("Z") + "+00:00" if value.endswith("Z") else value)
     require(dt.tzinfo is not None)
     return dt.timestamp()
 
@@ -252,7 +252,10 @@ def recovery(profile, config, batch, activity):
     queue_core._outside_repo(archive)
     queue_core._private(archive)
     with archive.open("rb") as f:
-        require(hashlib.file_digest(f, "sha256").hexdigest() == proof["sha256"])
+        archive_hash = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            archive_hash.update(chunk)
+        require(archive_hash.hexdigest() == proof["sha256"])
     peer = config["retained"]
     require(isinstance(peer, dict))
     worker_review.validate(

@@ -36,13 +36,32 @@ def require_release(action, row, job, worker, release_provider, now):
 
 
 def scan(profile: dict) -> list:
+    if not profile.get("_multica_live") or "multica_connection" not in profile:
+        return _scan(profile, run_archive.run_tool)
+    import multica_setup
+    pin = profile["multica_connection"]
+    client = multica_setup.checked(run_archive.run_tool, pin)
+    if not profile.get("_worker_roots"):
+        raise ValueError("Connection only. Set up worker folders on the selected Linux host for a live scan.")
+    # Only publish findings once the same owner and runtime are still online.
+    cache = profile.setdefault("_scan_cache", {})
+    for key in ("worker", "checkouts", "volumes"):
+        cache.pop(key, None)
+    pending = {}
+    rows = _scan(dict(profile, _scan_cache=pending), client)
+    multica_setup.checked(run_archive.run_tool, pin)
+    cache.update(pending)
+    return rows
+
+
+def _scan(profile, client):
     if not profile.get("_multica_live"):
         return []
     roots = profile.get("_worker_roots")
     if not roots:
         raise ValueError("missing_worker_roots")
     scope = {"confirmations": profile["worker_reviews"]} if profile.get("_confirmations") else {}
-    evidence = multica_live.collect(roots, run_archive.run_tool, time.time, **scope)
+    evidence = multica_live.collect(roots, client, time.time, **scope)
     jobs = evidence.pop("jobs")
     profile.setdefault("_scan_cache", {})["worker"] = evidence
     checkouts = {} if evidence["errors"] or profile.get("worker_reviews") else checkout_evidence.inspect(jobs, queue_git.WorkerGit(profile), activity)
@@ -57,7 +76,7 @@ def scan(profile: dict) -> list:
         # Long comparisons can outlast the scheduler observation. Re-read
         # after hashing and discard the entire comparison on lifecycle drift.
         if any(r["comparison"]["matches"] for r in rows):
-            final = multica_live.collect(roots, run_archive.run_tool, time.time, **scope)
+            final = multica_live.collect(roots, client, time.time, **scope)
             if scope:
                 evidence["summary"] = final["summary"]
                 evidence["coverage"] = sorted(set(evidence["coverage"]) | set(final["coverage"]))
@@ -72,7 +91,7 @@ def scan(profile: dict) -> list:
                 for job in jobs:
                     job["reasons"] = sorted(set(job["reasons"]) | {reason})
                 rows = list(worker_review.nominated(profile, jobs, evidence, activity, time.time))
-        release = evidence["release"] = worker_release.assess(profile, rows, evidence, time.time, run_archive.run_tool, activity)
+        release = evidence["release"] = worker_release.assess(profile, rows, evidence, time.time, client, activity)
         for row in rows:
             row["comparison"]["release"] = release["state"]
             decisions = {

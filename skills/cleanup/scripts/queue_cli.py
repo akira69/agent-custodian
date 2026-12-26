@@ -21,6 +21,9 @@ def register(sub):
     fmt.add_argument("--json", action="store_true", help="emit an advisory JSON snapshot (default)")
     fmt.add_argument("--html", action="store_true", help="emit an offline dashboard to standard output")
     connection = operations.add_parser("multica-check", help="check the Multica account and workspace read-only", allow_abbrev=False)
+    connection.add_argument("--profile", type=Path, help="recheck a saved account, workspace and runtime")
+    wizard = operations.add_parser("multica-setup", help="connect a workspace and save a new private profile", allow_abbrev=False)
+    wizard.add_argument("--profile", type=Path, help="new profile destination (prompt if omitted)")
     connection.add_argument("--discussion", help="show candidate reply digests for manual review on a closed issue UUID")
     worker = operations.add_parser("worker-root", help="print one private worker_roots entry", allow_abbrev=False)
     worker.add_argument("--path", required=True, help="canonical worker directory")
@@ -151,15 +154,34 @@ def _select_volume(report, volume):
 
 
 def command(opts, state):
+    if opts.operation == "multica-setup":
+        import multica_setup
+        import run_archive
+        return multica_setup.interactive(run_archive.run_tool, opts.profile)
     if opts.operation == "multica-check":
         import subprocess
 
         import run_archive
         import worker_confirmation
+        client = run_archive.run_tool
+        if getattr(opts, "profile", None):
+            import multica_setup
+            profile = queue_core.load_profile(opts.profile.absolute())
+            if "multica_connection" not in profile:
+                raise ValueError("Missing connection. Run queue multica-setup.")
+            pin = profile["multica_connection"]
+            client = multica_setup.scoped(client, pin["workspace_id"])
         try:
-            result = worker_confirmation.connection(run_archive.run_tool)
+            result = worker_confirmation.connection(client)
+            if getattr(opts, "profile", None):
+                if (result["owner_id"] != pin["account_id"] or result["workspace_id"] != pin["workspace_id"]
+                        or pin["runtime_id"] not in result["owned_online_runtimes"]):
+                    print("Account, workspace or online runtime no longer matches. Run queue multica-setup.", file=sys.stderr)
+                    return 1
+                result["runtime_id"] = pin["runtime_id"]
+                result["worker_folder_count"] = len(profile.get("worker_roots", []))
             if opts.discussion:
-                result.update(worker_confirmation.candidates(run_archive.run_tool, opts.discussion, result))
+                result.update(worker_confirmation.candidates(client, opts.discussion, result))
         except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError, RecursionError):
             print("Check Multica CLI access, multica login, your default workspace and any discussion ID.", file=sys.stderr)
             return 1

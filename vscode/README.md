@@ -1,8 +1,18 @@
-# Agent Custodian 1.2.0
+# Agent Custodian 1.3.0
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
-**Preview before you act.** Scans are read-only. Windows has separate confirmation steps for Git worktree removal and Recycle Bin moves. Git worktree removal is permanent. macOS and Linux remain read-only.
+**Preview before you act.** Scans are read-only. Windows has separate confirmation steps for Git worktree removal and Recycle Bin moves. Git worktree removal is permanent. Cleanup on macOS and Linux remains read-only.
+
+## Connect Multica
+
+This optional command needs Python 3.9+ (`python3` or Windows `python.exe`) and the Multica CLI on the desktop PATH. Run `multica login` in a terminal. Restart VS Code after installing the tools.
+
+1. In a trusted local desktop window, open the Command Palette and choose **Agent Custodian · Connect Multica**.
+2. Verify your account, choose a workspace and select an online runtime you own. On its Linux host, add local worker folders for a live checkout review. Skip folders to check the connection only.
+3. Choose a new private JSON file outside your projects. Review the account, workspace, runtime and folders, then select **Save Profile**. You can cancel before saving. Custodian saves IDs and folder identities without credentials and leaves Multica defaults unchanged.
+
+Use the [CLI connection check](../docs/multica-inventory.md#check-the-connection) with the saved profile. Run the live scan on the Linux worker and open its private JSON report below. Connecting does not start a scan or approve cleanup.
 
 ## Open a cleanup review
 

@@ -177,6 +177,7 @@ function register(api, context, refresh) {
     }),
     commands.registerCommand('agentCustodian.showReport', showReport),
     commands.registerCommand('agentCustodian.showQueue', showQueue),
+    commands.registerCommand('agentCustodian.connectMultica', () => require('./multica').connect(api)),
     commands.registerCommand('agentCustodian.importReceipt', () => importRecords('receipt')),
     commands.registerCommand('agentCustodian.importHistory', () => importRecords('history')),
     commands.registerCommand('agentCustodian.importInventory', () => importRecords('inventory')),

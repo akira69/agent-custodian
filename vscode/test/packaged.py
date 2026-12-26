@@ -89,7 +89,8 @@ def check(base, modes):
             expat.ParserCreate("UTF-8").Parse(data, True)
         expected.update("extension/" + name for name in (
             "LICENSE.txt", "README.md", "dashboard.html", "queue.html", "queue.css", "queue.js",
-            "icon.png", "package.json", "extension.js",
+            "icon.png", "package.json", "extension.js", "multica.js", "multica_bridge.py",
+            "setup/worker_roots.py", "setup/multica_setup.py",
             "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
         ))
         if sorted(archive.namelist()) != sorted(expected):
@@ -102,6 +103,11 @@ def check(base, modes):
                 if entry.filename == "extension/gitChecks.js":
                     if source.count(b"require('node:child_process').execFile") != 1 or b"shell:false" not in source:
                         raise AssertionError("Unexpected Git process boundary")
+                elif entry.filename == "extension/multica.js":
+                    if source.count(b"require('node:child_process').execFile") != 1 or not all(
+                        flag in source for flag in (b"shell:false", b"'-I', '-B', '-S'", b"'multica_bridge.py'")
+                    ):
+                        raise AssertionError("Unexpected setup process boundary")
                 elif b"child_process" in source:
                     raise AssertionError("Only the explicit Git cleanup check may launch Git")
                 if any(marker in source for marker in ( b"list.exe", b"process.dlopen", b".node'")):
@@ -110,7 +116,7 @@ def check(base, modes):
     # Run the recovery host double against the extracted modules with an empty tool path.
     harness = base / "extension" / "test"
     harness.mkdir()
-    suites = ("dashboard.test.js", "queueView.test.js", "approval.test.js", "receipt.test.js",
+    suites = ("multica.test.js", "dashboard.test.js", "queueView.test.js", "approval.test.js", "receipt.test.js",
               "verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js")
     for name in ("host.js", "sample.json", *suites):
         shutil.copyfile(TEST / name, harness / name)

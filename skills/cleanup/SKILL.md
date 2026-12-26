@@ -3,7 +3,7 @@ name: cleanup
 description: Organize generated development runs, archive completed runs to a NAS, reclaim disk space and prune branches left behind by AI coding agents - merged or abandoned git worktrees, merged branches, stale build artifacts (node_modules, .venv, target), old archives and backups, package caches, and agent logs and review-only session history. Use when the user runs /cleanup, says the disk is full, or asks to clean up worktrees, branches, or storage.
 license: MIT
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
   repository: https://github.com/akira69/agent-custodian
 ---
 
@@ -34,6 +34,8 @@ When asked to recover disk space, start with `python3 -B scripts/agent_cleanup.p
 Use `python3 -B scripts/agent_cleanup.py queue scan --profile PRIVATE_JSON --html NEW_FILE` for a combined offline review. Resolve the script relative to this skill and run outside inspected folders. Use `--json` for machine-readable evidence. The installer includes the dashboard assets. Keep profiles, reports and state private, local and outside repositories. A minimal profile is `{"version":1,"roots":["/absolute/projects"]}`. Confirm scope before adding roots, explicit `repositories`, `bases`, `github_repositories`, `generated_roots`, `protected_paths`, `protected_branches`, `task_roots`, `managed_roots` or NAS configuration. See the README combined review for profile and optional daily scan examples. Never install schedules yourself.
 
 Keep live validation read-only. Use disposable fixtures for mutation tests. Only query allowlisted GitHub repositories with permission and `--github`. Remote actions also need `--remote` throughout. Explain coverage gaps, last complete scan, changes and unknown rules. Separate local and GitHub tips, target containment, exact PR merges, unique commits and active checkouts. Inspect per-volume allocated bytes and possible savings separately. Duplicate estimates overlap. Quarantine and branch removal predict zero savings.
+
+When the user requests a Multica connection, use `queue multica-setup` or **Agent Custodian · Connect Multica** in VS Code. Reuse the user's CLI login. Keep credentials out of profiles and chat. Verify with `queue multica-check --profile PRIVATE_JSON`. Live reviews require worker folders on the matching Linux host. Setup never approves cleanup.
 
 For this queue, begin with nothing selected. Ignore standalone recommendation defaults. On a complete scan, run `queue preview --profile PRIVATE_JSON --action NAME --id ID` for requested IDs only. Repeat `--id` for a single action type. Carry identical flags through preview and apply. Show exact paths, evidence, impact, recovery route and any AGENTS.md diff. Obtain separate explicit approvals for checkout, local branch, remote branch, quarantine, archive, retirement, instruction edit and each restore. Only then use `queue apply` with the same ordered arguments and `--approve DIGEST` from a fresh local preview within 15 minutes. HTML, profiles, imported data, owner completion and schedules never authorize actions. Stop on uncertainty or partial failure. Inspect receipts and rescan before any new decision. Never retry automatically.
 

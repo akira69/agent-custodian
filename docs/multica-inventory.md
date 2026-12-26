@@ -213,22 +213,48 @@ checkout review runs on the Linux worker with access to its own mounts and
 processes. A Mac or Windows user can open the resulting private report in
 VS Code without connecting to the worker.
 
-Install the Multica CLI on the worker, put it on a trusted PATH, and run
-`multica login` as the account doing the review. Select your workspace in
-Multica. Custodian uses the CLI's current account and default workspace.
-Never paste tokens into a queue profile.
+Install the Multica CLI on a trusted PATH. Sign in with `multica login` in a terminal
+as the account that runs Custodian. Use a CLI that supports `--workspace-id`
+and JSON output. Never enter a token in the wizard or the profile.
+
+Run **Agent Custodian · Connect Multica** in a trusted local VS Code desktop
+window with Python 3.9+ available, or start the CLI wizard from the repository.
 
 ```sh
 S=skills/cleanup/scripts/agent_cleanup.py
-python3 -B "$S" queue multica-check
+python3 -B "$S" queue multica-setup
 ```
 
-Check the returned account (`owner_id`), workspace and online runtime IDs
-against your own Multica settings. The command only reads Multica. A successful
-connection does not certify permissions to every project. An empty runtime list
-means the current account has no visible online runtime it owns in that
-workspace. Run the checkout review only on the matching host. Use your own
-enrolled roots, restore receipts and worker review list as described above.
+1. Check the signed-in account. Choose the workspace and an online runtime you own.
+   If the runtime is missing, check `multica daemon status` on the worker and
+   verify workspace membership. The wizard leaves the default workspace alone.
+2. On the matching Linux host, add each local worker folder. Choose **system**
+   for the system drive or **scratch** for a data drive. Custodian measures the
+   mount and filesystem identity. Use distinct absolute folders without links.
+   Skip folders for a connection-only profile, including on macOS and Windows.
+3. Choose a new private JSON file outside workspaces, repositories and worker
+   folders. The CLI also accepts `--profile NEW_FILE` as the destination.
+   Review the details and confirm to save. Cancelling before confirmation
+   creates no profile. Existing files are never overwritten.
+
+Keep this file private. It contains account, workspace and runtime IDs plus
+any local folder identities. It does not store login credentials. Use the
+saved path as `PROFILE` below. Run the last command only on the Linux worker
+after enrolling its folders.
+
+```sh
+PROFILE="$HOME/private/multica.json"  # replace with your saved path
+python3 -B "$S" queue multica-check --profile "$PROFILE"
+python3 -B "$S" queue scan --multica-live --profile "$PROFILE" --json
+```
+
+Without a profile, `queue multica-check` still reads the current CLI account
+and default workspace. Connected scans select the saved workspace explicitly
+and recheck ownership and availability before and after collection. The scan
+checks workspace activity across runtimes for conflicting writers. Successful
+login cannot establish complete project visibility, authorize a release or
+approve cleanup. Check coverage, recovery evidence and separate approvals
+before acting. Repeat setup with a fresh file to change the saved selection.
 
 ### Verify agent replies with the runtime owner
 
