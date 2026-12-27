@@ -108,6 +108,17 @@ def inventory(cache, owner):
 
 
 def busy_paths(owner, var):
+    # Linux can deny /proc/PID/fd briefly as a process exits. Never skip
+    # an unreadable process or accept a partial scan.
+    for delay in (0.05, 0.15):
+        try:
+            return _scan_busy_paths(owner, var)
+        except PermissionError:
+            time.sleep(delay)
+    return _scan_busy_paths(owner, var)
+
+
+def _scan_busy_paths(owner, var):
     """One proc pass covers handles, mapped files, working directories and other readers."""
     busy = set()
     prefix = str(var) + "/"

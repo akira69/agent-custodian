@@ -256,3 +256,18 @@ class SelectiveOrbit(unittest.TestCase):
             orbit.time, "time", return_value=int(token.split(".")[0]) + 900
         ):
             self.assertEqual(self.scan("--apply", token)["removed"], ["123"])
+
+    def test_transient_process_access_retries_then_detects_reader(self):
+        with patch.object(
+            orbit, "_scan_busy_paths", side_effect=[PermissionError(), {"123"}]
+        ) as scan:
+            self.assertFalse(self.scan()["eligible"])
+            self.assertEqual(scan.call_count, 2)
+
+    def test_persistent_process_access_failure_aborts_apply(self):
+        token = self.scan()["approval"]
+        with patch.object(
+            orbit, "_scan_busy_paths", side_effect=PermissionError()
+        ) as scan:
+            self.rejected(token)
+            self.assertEqual(scan.call_count, 3)
