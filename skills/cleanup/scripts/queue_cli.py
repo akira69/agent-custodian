@@ -14,6 +14,13 @@ def register(sub):
 
     parser = sub.add_parser("queue", help="review Git and disk findings from a private profile", allow_abbrev=False)
     operations = parser.add_subparsers(dest="operation", required=True)
+    orbit = operations.add_parser("orbit", help="review missing checkout graph caches on Linux", allow_abbrev=False)
+    orbit.add_argument("--home", type=Path, default=Path.home(), help="Orbit account home")
+    orbit.add_argument("--root", type=Path, action="append", required=True, help="existing checkout parent (repeatable)")
+    orbit.add_argument("--exclude", action="append", default=[], help="protect paths containing this text (repeatable)")
+    orbit.add_argument("--only", action="append", default=[], help="select one listed graph ID (repeatable)")
+    orbit.add_argument("--json", action="store_true", help="print private evidence and eligible paths")
+    orbit.add_argument("--apply", metavar="APPROVAL", help="recheck and remove only the exact approved graph batch")
     capacity = operations.add_parser("capacity", help="estimate peak writes without dispatch", allow_abbrev=False)
     capacity.add_argument("--profile", type=Path, required=True, help="private version 1 JSON profile")
     capacity.add_argument("--request", type=Path, required=True, help="private estimates and reservations")
@@ -154,6 +161,9 @@ def _select_volume(report, volume):
 
 
 def command(opts, state):
+    if opts.operation == "orbit":
+        import queue_orbit
+        return queue_orbit.command(opts)
     if opts.operation == "multica-setup":
         import multica_setup
         import run_archive

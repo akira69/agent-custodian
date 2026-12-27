@@ -224,6 +224,21 @@ python3 -B "$S" queue space --root "$HOME/Downloads" --min-size 50M --hash-budge
 
 The scan compares same-size files of at least 100 MiB by fresh SHA-256, with a 32 GiB read budget by default. Unverified candidates are reported separately. The walker skips sensitive names, symlinks and nested filesystem boundaries. A root must be a real directory. Each inode counts once. Cache estimates and extra copies can overlap, and shared blocks or snapshots can reduce the physical space recovered. Keep virtual disks and Git packs intact. Equal contents alone cannot establish whether a file is needed. Space reports never generate removal commands.
 
+### Selective Orbit cache cleanup on Linux
+
+Run the preview as the account that owns the indexes. Give it existing checkout parents and exclude protected project names. Use one or more `--only` flags to narrow a second preview to specific IDs.
+
+```sh
+python3 -B "$S" queue orbit --root "$HOME/projects" --exclude current-project
+python3 -B "$S" queue orbit --root "$HOME/projects" --exclude current-project --only 123 --json
+```
+
+The command uses `orbit workspace list` to map revision records to generated graphs in `~/.gitlab/orbit/var`. Each graph ID is counted once. The preview ranks missing checkouts by allocated bytes. It omits excluded, ambiguous and out-of-scope IDs. It holds existing checkouts, pending refreshes, open or locked graphs, uncertain paths and unrecognized files. Check that the expected volume is mounted before reviewing a missing checkout. An explicitly given parent can be a stable directory alias. Links below it block cleanup.
+
+After reviewing the paths and obtaining approval, repeat the same preview command with `--apply APPROVAL`, substituting its 15-minute token. Save the private JSON result for removed IDs and the observed change in free space. A changed selection requires a fresh preview. A filesystem error during removal can leave a partial batch. Inspect the reported ID and rescan before retrying.
+
+Custodian preserves the manifest, revision databases, locks and source files. A restored checkout can use its existing database and regenerate graph files during indexing after changes. No global reset is needed. This standalone CLI report contains private paths.
+
 ### Combined review
 
 From a trusted checkout use Python 3.9+ and Git. The [skill installer](#choose-a-client) includes all providers and offline dashboard files. An installed skill works from outside this repository. Keep its entire `scripts` directory together.

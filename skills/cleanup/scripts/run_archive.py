@@ -15,7 +15,7 @@ import zlib
 from contextlib import nullcontext
 from pathlib import Path
 
-TOOLS = {"multica", "git", "gh", "du", "lsof", "docker", "npm", "pnpm", "yarn", "bun", "pip3", "uv", "go", "brew"}
+TOOLS = {"orbit", "multica", "git", "gh", "du", "lsof", "docker", "npm", "pnpm", "yarn", "bun", "pip3", "uv", "go", "brew"}
 
 
 def search_path(cwd=None):
