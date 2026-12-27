@@ -203,3 +203,56 @@ class SelectiveOrbit(unittest.TestCase):
         self.assertFalse(self.scan()["eligible"])
         self.rows[0]["database_path"] = "/other/unknown"
         self.assertIsNone(self.scan()["approval"])
+
+    def test_reader_during_final_inventory_stops_batch(self):
+        token = self.scan()["approval"]
+        inventory = orbit.inventory
+        calls = 0
+        with contextlib.ExitStack() as readers:
+
+            def late_reader(cache, owner):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    readers.enter_context((cache / "graph.python.bin").open("rb"))
+                return inventory(cache, owner)
+
+            with patch.object(orbit, "inventory", late_reader):
+                self.rejected(token)
+
+    def test_manifest_change_during_final_inventory_stops_batch(self):
+        token = self.scan()["approval"]
+        inventory = orbit.inventory
+        calls = 0
+
+        def late_update(cache, owner):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                (self.base / "local/manifest.duckdb").write_bytes(b"new mapping")
+            return inventory(cache, owner)
+
+        with patch.object(orbit, "inventory", late_update):
+            self.rejected(token)
+
+    def test_preview_releases_each_lock_before_next_graph(self):
+        self.index("456", self.root / "second")
+        inventory = orbit.inventory
+
+        def probe(cache, owner):
+            if cache.name == "456":
+                with (self.base / "var/123.lock").open("rb") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return inventory(cache, owner)
+
+        with patch.object(orbit, "inventory", probe):
+            self.assertEqual(len(self.scan()["eligible"]), 2)
+            (self.cache / ".keep").touch()
+            self.assertEqual([r["id"] for r in self.scan()["eligible"]], ["456"])
+
+    def test_exact_expiry_boundary(self):
+        token = self.scan()["approval"]
+        with patch.object(
+            orbit.time, "time", return_value=int(token.split(".")[0]) + 900
+        ):
+            self.assertEqual(self.scan("--apply", token)["removed"], ["123"])

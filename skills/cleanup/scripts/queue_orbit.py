@@ -235,13 +235,18 @@ def review(opts, stack):
             for _, db, _ in entries:
                 normal(db, owner)
             lock_stat = normal(lock, owner)
-            handle = stack.enter_context(
-                os.fdopen(os.open(lock, os.O_RDONLY | os.O_NOFOLLOW), "rb")
-            )
-            if stamp(os.fstat(handle.fileno())) != stamp(lock_stat):
-                raise ValueError("lock changed")
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            files, allocated = inventory(cache, owner)
+            with ExitStack() as graph:
+                handle = graph.enter_context(
+                    os.fdopen(os.open(lock, os.O_RDONLY | os.O_NOFOLLOW), "rb")
+                )
+                if stamp(os.fstat(handle.fileno())) != stamp(lock_stat):
+                    raise ValueError("lock changed")
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                files, allocated = inventory(cache, owner)
+                # Only an apply needs the locks and file lists across graphs.
+                if opts.apply is not None:
+                    stack.enter_context(graph.pop_all())
+                    plans[number] = (repo, root, missing, files, stamp(lock_stat))
             evidence = [
                 missing,
                 stamp(lock_stat),
@@ -249,7 +254,6 @@ def review(opts, stack):
                 files,
             ]
             row.update(allocated_bytes=allocated, evidence=digest(evidence))
-            plans[number] = (repo, root, missing, files, stamp(lock_stat))
             eligible.append(row)
         except (OSError, ValueError) as exc:
             row["reason"] = exc.strerror if isinstance(exc, OSError) else str(exc)
@@ -328,7 +332,11 @@ def command(opts):
             opts.exclude,
             opts.only,
         ]
-        approval = f"{issued}." + digest([scope, result["eligible"]]) if plans else None
+        approval = (
+            f"{issued}." + digest([scope, result["eligible"]])
+            if result["eligible"]
+            else None
+        )
         result.update(approval=approval, removed=[], free_change_bytes=0)
         if opts.apply is not None:
             if not plans or approval != opts.apply:
@@ -339,11 +347,7 @@ def command(opts):
             fd = os.open(var, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, fd)
             owner = os.fstat(fd).st_uid
-            if busy_paths(owner, var).intersection(plans):
-                raise ValueError("graph now in use")
             manifest = var.parent / "local/manifest.duckdb"
-            if version != stamp(manifest.stat()) or int(time.time()) - issued > TTL:
-                raise ValueError("Orbit manifest changed or preview expired")
             # Check the entire batch under the locks before the first unlink.
             for number, (repo, root, proof, files, lock) in plans.items():
                 if (
@@ -352,9 +356,15 @@ def command(opts):
                     or stamp(normal(var / (number + ".lock"), owner)) != lock
                 ):
                     raise ValueError("Orbit graph changed during approval")
+            if busy_paths(owner, var).intersection(plans):
+                raise ValueError("graph now in use")
+            if not 0 <= int(time.time()) - issued <= TTL:
+                raise ValueError("expired Orbit preview")
             before = available(var)
             for number, plan in plans.items():
                 try:
+                    if version != stamp(manifest.stat()):
+                        raise ValueError("Orbit manifest changed")
                     remove_graph(fd, number, plan)
                 except (OSError, ValueError) as exc:
                     raise ValueError(
