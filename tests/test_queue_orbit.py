@@ -1,5 +1,4 @@
 import contextlib
-import fcntl
 import io
 import json
 import os
@@ -13,6 +12,9 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import agent_cleanup
 import queue_orbit as orbit
+
+if sys.platform.startswith("linux"):
+    import fcntl
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux handle checks")
@@ -31,6 +33,15 @@ class SelectiveOrbit(unittest.TestCase):
         manifest = patch.object(orbit, "manifest_rows", return_value=self.rows)
         manifest.start()
         self.addCleanup(manifest.stop)
+        # Inspect real open files in this fixture's process. Other jobs on a
+        # shared runner can have unreadable /proc entries unrelated to the test.
+        processes = patch.object(
+            orbit,
+            "process_directories",
+            return_value=[Path("/proc") / str(os.getpid())],
+        )
+        processes.start()
+        self.addCleanup(processes.stop)
         self.args = [
             "queue",
             "orbit",
@@ -80,6 +91,8 @@ class SelectiveOrbit(unittest.TestCase):
         protected = self.index("456", live)
         unrelated = self.index("789", self.home / "outside")
         result = self.scan()
+        self.assertEqual((result["kind"], result["version"]), ("orbit", 1))
+        self.assertGreater(result["scanned_at"], 0)
         self.assertEqual([r["id"] for r in result["eligible"]], ["123"])
         self.assertGreater(result["allocated_bytes"], 0)
         self.assertTrue(self.cache.is_dir())

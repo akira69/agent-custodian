@@ -32,6 +32,7 @@ manifest = f"""<?xml version="1.0" encoding="utf-8"?>
     <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/icon.png" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Changelog" Path="extension/CHANGELOG.md" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true"/>
   </Assets>
 </PackageManifest>"""
@@ -48,7 +49,8 @@ types = """<?xml version="1.0" encoding="utf-8"?>
   <Default Extension="py" ContentType="text/x-python"/>
 </Types>"""
 files = {"extension.vsixmanifest": manifest.encode(), "[Content_Types].xml": types.encode(),
-         "extension/LICENSE.txt": (folder.parent / "LICENSE").read_bytes()}
+         "extension/LICENSE.txt": (folder.parent / "LICENSE").read_bytes(),
+         "extension/CHANGELOG.md": (folder.parent / "CHANGELOG.md").read_bytes()}
 for name in ("dashboard.html", "queue.html", "queue.css", "queue.js"):
     files["extension/" + name] = (folder.parent / "skills/cleanup/scripts" / name).read_bytes()
 for name in ("worker_roots.py", "multica_setup.py"):

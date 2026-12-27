@@ -1,6 +1,5 @@
 """Selective review of disposable Orbit graph files. Never edit a revision database."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -15,6 +14,9 @@ from pathlib import Path
 
 import queue_batch
 import run_archive
+
+if sys.platform.startswith("linux"):
+    import fcntl
 
 GRAPH = re.compile(r"graph\.[A-Za-z0-9_+-]+\.(bin|blocks)")
 BLOCK = re.compile(r"[a-f0-9]{32}\.bin")
@@ -122,7 +124,7 @@ def _scan_busy_paths(owner, var):
     """One proc pass covers handles, mapped files, working directories and other readers."""
     busy = set()
     prefix = str(var) + "/"
-    for proc in Path("/proc").glob("[0-9]*"):
+    for proc in process_directories():
         try:
             if os.geteuid() and proc.stat().st_uid != owner:
                 continue
@@ -155,6 +157,10 @@ def _scan_busy_paths(owner, var):
             if target.startswith(prefix):
                 busy.add(target[len(prefix) :].split("/", 1)[0])
     return busy
+
+
+def process_directories():
+    return Path("/proc").glob("[0-9]*")
 
 
 def groups(base, rows, roots, exclusions, selected):
@@ -348,7 +354,14 @@ def command(opts):
             if result["eligible"]
             else None
         )
-        result.update(approval=approval, removed=[], free_change_bytes=0)
+        result.update(
+            kind="orbit",
+            version=1,
+            scanned_at=now,
+            approval=approval,
+            removed=[],
+            free_change_bytes=0,
+        )
         if opts.apply is not None:
             if not plans or approval != opts.apply:
                 raise ValueError(

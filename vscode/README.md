@@ -1,8 +1,23 @@
-# Agent Custodian 1.3.1
+# Agent Custodian 1.4.0
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
 **Preview before you act.** Scans are read-only. Windows has separate confirmation steps for Git worktree removal and Recycle Bin moves. Git worktree removal is permanent. Cleanup on macOS and Linux remains read-only.
+
+## New in 1.4.0 · Review Orbit caches
+
+When a checkout is gone, Orbit may still have a generated graph for it. [Download the Agent Custodian CLI](https://github.com/akira69/agent-custodian/releases/tag/v1.4.0) and run this from the extracted folder on the Linux host with Orbit installed. Replace the example parent and protected project with your own.
+
+```sh
+umask 077
+report=$(mktemp "$HOME/orbit-review.XXXXXXXX.json")
+python3 -B skills/cleanup/scripts/agent_cleanup.py queue orbit --root "$HOME/projects" --exclude current-project --json > "$report"
+printf '%s\n' "$report"
+```
+
+Open the saved preview in a trusted local desktop window and run **Agent Custodian · Show Cleanup Review**. The tables show the checkout and graph paths, graph IDs, eligible bytes and reasons for holds. Editing or closing the file closes the review.
+
+Keep the JSON private. It can contain an approval code. The view is read-only. Use the [Linux CLI](https://github.com/akira69/agent-custodian/blob/v1.4.0/README.md#selective-orbit-cache-cleanup-on-linux) for a fresh preview, selection and approval. For reports over 8 MiB, narrow the scope with `--only ID`.
 
 ## Connect Multica
 

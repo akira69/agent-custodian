@@ -57,3 +57,18 @@ test('queue viewer refuses untrusted, remote, oversized and invalid snapshots',(
   assert.equal(h.warnings.length,6)
   assert.equal(h.reads(),3)
 })
+
+test('Orbit review shows only escaped display fields and never offers removal',()=>{
+  const {queueDashboard} = require('../dashboard')
+  const row = {id:'18446744073709551610',cache:'/graphs/one',checkout:'/work/<script>demo</script>',allocated_bytes:4096}
+  const preview = {kind:'orbit',version:1,scanned_at:1750000000,approval:'private-approval',
+    eligible:[{...row,evidence:'private-digest'}],allocated_bytes:4096,
+    held:[{id:'456',cache:'/graphs/two',checkout:'/work/live',reason:'<pending>'}],removed:[]}
+  const html = queueDashboard(JSON.stringify(preview))
+  for (const label of ['Orbit cache review','4 KiB',row.id,'&lt;script&gt;demo','&lt;pending&gt;','/graphs/one'])
+    assert.ok(html.includes(label),label)
+  assert.doesNotMatch(html,/private-approval|private-digest|<script>demo|<button/)
+  for (const bad of [{version:2},{removed:[row.id]},{allocated_bytes:7},{eligible:[row,row]},
+    {eligible:[{...row,allocated_bytes:-1}]},{held:[{...row,reason:'busy'}]}])
+    assert.throws(()=>queueDashboard(JSON.stringify({...preview,...bad})))
+})

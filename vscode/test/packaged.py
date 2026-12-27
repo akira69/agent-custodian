@@ -96,7 +96,7 @@ def check(base, modes):
                 or f'Version="{metadata["version"]}"'.encode() not in manifest):
             raise AssertionError("Unexpected Marketplace identity")
         expected.update("extension/" + name for name in (
-            "LICENSE.txt", "README.md", "dashboard.html", "queue.html", "queue.css", "queue.js",
+            "LICENSE.txt", "README.md", "CHANGELOG.md", "dashboard.html", "queue.html", "queue.css", "queue.js",
             "icon.png", "package.json", "extension.js", "multica.js", "multica_bridge.py",
             "setup/worker_roots.py", "setup/multica_setup.py",
             "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",

@@ -63,9 +63,45 @@ function render(fields) {
   return asset('dashboard.html').replace(/\{\{(\w+)\}\}/g, (_,name)=>fields[name])
 }
 
-// Load only packaged markup and scripts. The active buffer contributes inert JSON.
+const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+
+// Render only the reviewed fields. Never forward approval tokens or evidence.
+function orbitDashboard(data) {
+  const valid = n => Number.isSafeInteger(n) && n>=0
+  const ids = new Set()
+  let total = 0
+  function table(rows, held) {
+    if (!Array.isArray(rows)) throw new Error('Invalid Orbit list')
+    if (!rows.length) return '<p>None</p>'
+    const body = rows.map(row=>{
+      if (!row || typeof row.id!=='string' || !/^[0-9]{1,20}$/.test(row.id) || ids.has(row.id) ||
+          typeof row.checkout!=='string' || typeof row.cache!=='string' ||
+          (held ? typeof row.reason!=='string' : !valid(row.allocated_bytes))) {
+        throw new Error('Invalid Orbit graph')
+      }
+      ids.add(row.id)
+      if (!held) total += row.allocated_bytes
+      return '<tr><td><strong>'+esc(row.checkout)+'</strong><br><code>'+esc(row.cache)+
+        '</code></td><td>'+row.id+'</td><td>'+(held ? esc(row.reason) : size(row.allocated_bytes))+'</td></tr>'
+    }).join('')
+    return '<table><thead><tr><th>Checkout and cache</th><th>Graph ID</th><th>'+
+      (held ? 'Reason' : 'Allocated')+'</th></tr></thead><tbody>'+body+'</tbody></table>'
+  }
+  if (data.version!==1 || !valid(data.scanned_at) || !Array.isArray(data.removed) || data.removed.length)
+    throw new Error('Expected an Orbit preview')
+  const eligible = table(data.eligible, false)
+  const held = table(data.held, true)
+  if (!valid(total) || data.allocated_bytes!==total) throw new Error('Invalid Orbit total')
+  return render({title:'Orbit cache review',timestamp:new Date(data.scanned_at*1000).toISOString(),
+    styles:'td,th{vertical-align:top} code{color:var(--vscode-descriptionForeground)}',script:'',
+    body:'<h1>Orbit cache review</h1><p>Saved preview. Recheck on the original Linux host before removal.</p>'+
+      '<h2>Eligible · '+data.eligible.length+' graphs · '+size(total)+'</h2>'+eligible+
+      '<h2>Held · '+data.held.length+'</h2>'+held})
+}
+
 function queueDashboard(text) {
   const data = JSON.parse(text)
+  if (data?.kind==='orbit') return orbitDashboard(data)
   const strings = values => Array.isArray(values) && values.every(v=>typeof v==='string')
   const bytes = value => Number.isSafeInteger(value) && value>=0
   const validRow = row => row && strings([row.kind,row.name,row.path,row.group,row.volume,row.reason,row.action]) &&
@@ -145,7 +181,6 @@ function queueDashboard(text) {
 }
 
 function dashboard(index,values,samples) {
-  const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
   const {kinds,ages,olderGenerated}=require('./artifacts').artifactTables(index)
   const total = Number(index.root.bytes)
   const rows = (id,data,base) => data.map(([label,n],i)=>{

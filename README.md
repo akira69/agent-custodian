@@ -14,6 +14,8 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#selective-orbit-cache-cleanup-on-linux">Orbit caches</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
   <a href="#inspect-storage">Diagnostics</a> ·
   <a href="#search-cleanup-history">History</a> ·
   <a href="#limit-a-scan-to-selected-clients">Select agents</a> ·
@@ -32,7 +34,9 @@ This independent project builds on [luchasarie/agent-cleanup](https://github.com
 
 **Upgrading from the fork?** Use this repository for future updates. The skill remains `/cleanup` and the CLI remains `agent_cleanup.py`. Use the same installer destination, review any local changes and run a fresh scan. The two installations share the same skill name and state directory.
 
-**Agent Custodian 1.3.1** adds [guided Multica setup](docs/multica-inventory.md#check-the-connection) in the CLI and VS Code. Custodian brings local Git, GitHub, worktree and storage findings together in a [combined review](#combined-review). Explore the same charts in the offline CLI report or the [VS Code extension](vscode/README.md#open-a-cleanup-review). Cleanup and recovery stay local to the originating installation. [Inventory reports](#opt-in-inventory-reports) are advisory only. They can be stale or incomplete and never authorize changes. Direct report publication, moving shared runs and restoring another installation’s archives are disabled. The earlier 2.x numbers belong to the original project.
+**New in 1.4.0** — Find [Orbit graph caches left by missing checkouts](#selective-orbit-cache-cleanup-on-linux). Preview them on Linux, then open the saved report in [VS Code](https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian) to see which graphs are eligible and why others are held. [Release notes and downloads](https://github.com/akira69/agent-custodian/releases/tag/v1.4.0).
+
+[Guided Multica setup](docs/multica-inventory.md#check-the-connection) is available in the CLI and VS Code. Custodian brings local Git, GitHub, worktree and storage findings together in a [combined review](#combined-review). Explore the same charts in the offline CLI report or the [VS Code extension](vscode/README.md#open-a-cleanup-review). Cleanup and recovery stay local to the originating installation. [Inventory reports](#opt-in-inventory-reports) are advisory only. They can be stale or incomplete and never authorize changes. Direct report publication, moving shared runs and restoring another installation’s archives are disabled. The earlier 2.x numbers belong to the original project.
 
 **Ordinary apply can permanently delete files.** Use [quarantine and restore](#quarantine-and-restore) for supported local files and clean linked Git worktrees. [Interactive review](#review-in-a-terminal) previews specific IDs before confirmation.
 
@@ -229,15 +233,21 @@ The scan compares same-size files of at least 100 MiB by fresh SHA-256, with a 3
 Run the preview as the account that owns the indexes. Give it existing checkout parents and exclude protected project names. Use one or more `--only` flags to narrow a second preview to specific IDs.
 
 ```sh
+umask 077
+S=skills/cleanup/scripts/agent_cleanup.py
 python3 -B "$S" queue orbit --root "$HOME/projects" --exclude current-project
-python3 -B "$S" queue orbit --root "$HOME/projects" --exclude current-project --only 123 --json
+report=$(mktemp "$HOME/orbit-review.XXXXXXXX.json")
+python3 -B "$S" queue orbit --root "$HOME/projects" --exclude current-project --json > "$report"
+printf '%s\n' "$report"
 ```
+
+Open the JSON file in a trusted local VS Code window and run **Agent Custodian · Show Cleanup Review**. Keep this file private. It includes paths and may contain a short-lived approval code. The viewer displays graph IDs, sizes and hold reasons. To select fewer graphs, repeat the preview with `--only ID` for each one.
 
 The command uses `orbit workspace list` to map revision records to generated graphs in `~/.gitlab/orbit/var`. Each graph ID is counted once. The preview ranks missing checkouts by allocated bytes. It omits excluded, ambiguous and out-of-scope IDs. It holds existing checkouts, pending refreshes, open or locked graphs, uncertain paths and unrecognized files. Check that the expected volume is mounted before reviewing a missing checkout. An explicitly given parent can be a stable directory alias. Links below it block cleanup.
 
 After reviewing the paths and obtaining approval, repeat the same preview command with `--apply APPROVAL`, substituting its 15-minute token. Save the private JSON result for removed IDs and the observed change in free space. A changed selection requires a fresh preview. A filesystem error during removal can leave a partial batch. Inspect the reported ID and rescan before retrying.
 
-Custodian preserves the manifest, revision databases, locks and source files. A restored checkout can use its existing database and regenerate graph files during indexing after changes. No global reset is needed. This standalone CLI report contains private paths.
+Custodian preserves the manifest, revision databases, locks and source files. A restored checkout can use its existing database and regenerate graph files during indexing after changes. No global reset is needed. If Linux prevents inspection of open files, the scan stops. Resolve the access issue before retrying.
 
 ### Combined review
 
