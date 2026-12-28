@@ -8,7 +8,9 @@ import tempfile
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "skills/cleanup"
-FILES = ("SKILL.md", "scripts/run_archive.py", "scripts/recovery.py",
+FILES = ("SKILL.md", "scripts/storage_space.py", "scripts/run_archive.py", "scripts/recovery.py",
+         "scripts/storage_cli.py", "scripts/storage_dependencies.py", "scripts/storage_transfer.py",
+         "scripts/storage_qcow.py", "scripts/storage_unreal.py",
          "scripts/diagnostics.py", "scripts/inventory.py", "scripts/multica_inventory.py", "scripts/reporting.py",
          "scripts/review.py", "scripts/agent_cleanup.py", "scripts/worker_roots.py",
          "scripts/multica_setup.py", "scripts/multica_live.py", "scripts/worker_review.py", "scripts/worker_release.py", "scripts/worker_confirmation.py", "scripts/queue_worker.py", "scripts/checkout_evidence.py",

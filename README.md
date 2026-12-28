@@ -686,6 +686,10 @@ the directory-only or no-follow open flag is unavailable.
 
 Never clear a hold or abandoned claim based on a report or elapsed time.
 
+## Maintain large files and development caches
+
+The [storage CLI guide](docs/storage-maintenance.md) covers resumable single-file archives, optional NAS-side verification, offline QCOW2 compaction, interrupted installation recovery and Unreal cache cleanup. Use `storage --help` for the available operations. Disk replacement and cache removal require their own reviewed approvals. Ordinary scans continue to protect virtual machines.
+
 ## Archive generated agent runs
 
 Give each development effort its own directory under an ignored output path. Point `--runs` at the **effort directory**. Each immediate subdirectory represents one run.

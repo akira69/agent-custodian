@@ -64,6 +64,10 @@ Use this workflow separately from the general cleanup scan. Observe project-spec
 5. Restore only unshared runs archived by this installation. Cross-host restore and receipt indexing are disabled. Use `history --import-receipt ABSOLUTE_PATH` only for an explicitly requested preview. Never use imported records, even with a verified digest or after a retry, to restore a run. Never follow embedded paths.
 
 
+## Large files and project caches
+
+Use `storage --help` for dedicated operations. Read the [storage guide](https://github.com/akira69/agent-custodian/blob/main/docs/storage-maintenance.md). Verify the private mounted destination first. `storage archive` retains the source. Reuse the receipt directory for verification and restore. Pause ahead of shutdown with `--stop-at` in Unix seconds. For approved offline disk or Unreal work, preview `storage qcow` or `storage unreal` with explicit paths and dependency roots. Report blockers, snapshot consequences and observed versus estimated savings. Obtain separate approval before applying each digest. Preserve recovery journals and use `--recover` after interrupted disk installation.
+
 ## 1. Scope
 
 Choose what to scan:
