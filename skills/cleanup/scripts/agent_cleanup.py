@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Agent Custodian helps reclaim the disk space that AI coding agents leave behind.
 
+  storage   Archive large files, compact offline QCOW2 images or review Unreal caches.
   multica   Inventory explicitly selected local workspace roots from offline metadata.
   report    Summarize storage and retention reminders as private JSON.
   diagnose  Report storage and Git checkpoints without creating an apply plan.
@@ -2225,9 +2226,11 @@ def main(argv=None):
 
     import multica_inventory
     import queue_cli
+    import storage_cli
 
     multica_inventory.register(sub)
     queue_cli.register(sub)
+    storage_cli.register(sub)
 
     inv = sub.add_parser("inventory", help="advisory reports only", description=inventory.WARNING,
                          allow_abbrev=False)
@@ -2343,6 +2346,14 @@ def main(argv=None):
     if argv[:2] == ["inventory", "export"] and any(arg.partition("=")[0] == "--to" for arg in argv[2:]):
         export.error("--to is disabled. Export writes only to stdout.")
     opts = ap.parse_args(argv)
+    if opts.cmd == "storage":
+        try:
+            return storage_cli.command(opts, protected_paths)
+        except TimeoutError as error:
+            print(review.safe(str(error)), file=sys.stderr)
+            return 75
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            ap.error(review.safe(str(error)))
     if opts.cmd == "queue":
         try:
             return queue_cli.command(opts, STATE_DIR)
