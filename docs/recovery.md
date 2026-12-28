@@ -1,0 +1,105 @@
+# Recover files and review cleanup history
+
+[All guides](README.md) · [Agent Custodian](../README.md)
+
+## Quarantine and restore
+
+Use a private local state directory with space for a second copy. Stop writers first. On macOS, Linux and WSL install `lsof` for open-file checks. Windows uses native file and stream checks. Set `ROOT` to the project directory you want to inspect.
+
+```bash
+S=skills/cleanup/scripts/agent_cleanup.py
+python3 "$S" scan --root "$ROOT" --only archives,artifacts --quarantine
+```
+
+Use the printed plan ID and substitute your reviewed item numbers for `3 5`. The second command removes originals after verification.
+
+```bash
+python3 "$S" apply --plan "$PLAN" --quarantine --dry-run 3 5
+python3 "$S" apply --plan "$PLAN" --quarantine 3 5
+python3 "$S" history --json
+```
+
+Quarantine supports ordinary archives, backups, build outputs, regenerable folders and clean linked Git worktrees. `scan --quarantine` hashes regenerable files and worktree contents, including ignored outputs, and binds the plan to reversible cleanup. A normal scan suffices for the first three kinds. Use explicit IDs. Branch deletion, caches, logs and trash need separate review. A mixed unsupported selection stops before any removal. Busy files, links, nested repositories, recognized sensitive files, named streams and unsupported permissions or extended metadata can block a transfer. Keep independent backups of unique work.
+
+Each path gets a recovery ID. Quarantine verifies SHA-256 hashes, rechecks the source and keeps the copy under `$XDG_STATE_HOME/agent-cleanup/recovery` (default `~/.local/state/agent-cleanup/recovery`). A move on the same disk can free zero bytes or use additional space. Measured disk changes can include unrelated activity. [Retention and holds](#retention-and-holds) control when file copies become eligible for manual purge.
+
+Set `RECORD` to a recovery ID. The first command previews restoration to the original location. The second restores to a different, unused absolute path. Omit `--to` to restore at the original location. Existing files and directories are never overwritten or merged. The parent must exist. Windows requires compatible inherited permissions.
+
+```bash
+python3 "$S" restore "$RECORD"
+python3 "$S" restore "$RECORD" --to "$NEW_PATH" --apply
+```
+
+Restore keeps the recovery copy. If an operation stops, inspect `history --json` and `history --claims`. For `needs-review`, check both the original and recovery folder. Preview into an unused location to verify that the payload is complete. Leave partial output intact until you reconcile the copies. A failed restore can leave a partially written destination.
+
+### Recover a Git worktree
+
+Use a trusted repository. Close editors and stop builds. Run the scan below and review the worktree ID. Set `PLAN` and `ITEM` from that scan, then preview and apply. Set `RECORD` from the result or `history --kind worktree`.
+
+```sh
+python3 "$S" scan --repo "$REPO" --only git --quarantine --all
+python3 "$S" apply --plan "$PLAN" --quarantine --dry-run "$ITEM"
+python3 "$S" apply --plan "$PLAN" --quarantine "$ITEM"
+python3 "$S" restore "$RECORD"
+python3 "$S" restore "$RECORD" --apply
+```
+
+Quarantine pins the exact commit under `refs/agent-cleanup/recovery/RECORD` in the original repository. It verifies the files, including safe ignored outputs, before asking Git to remove the checkout. It keeps the branch. Main checkouts, dirty, locked or busy worktrees, uncertain ownership, active sessions, submodules, private worktree refs and unsupported layouts are excluded. Keep both the original repository and local recovery data. Keep writers stopped throughout removal. Another process can still write between the final check and Git removing the directory.
+
+Restore asks Git to register the worktree again, rebuilds the index and verifies the recovered files and HEAD. A detached checkout returns detached. If the original branch moved, disappeared or is checked out elsewhere, use a different, unused absolute path for detached recovery. Existing branches and other checkouts stay unchanged.
+
+```sh
+python3 "$S" restore "$RECORD" --detached --to "$NEW_PATH"
+python3 "$S" restore "$RECORD" --detached --to "$NEW_PATH" --apply
+```
+
+If restore stops, inspect `git worktree list` and the recorded `destination` in `history --json` before retrying. A partial checkout can still own the branch. Keep the recovery ref and payload while you reconcile it.
+
+## Retention and holds
+
+**Purge is always manual.** Local file copies become eligible for review 30 days after quarantine by default. Restoring a file keeps the copy, its deadline and any hold. For a different policy, create `retention.json` beside `host-id` in your private local state directory. For example, keep backups for 90 days and other file copies for 30 days.
+
+```json
+{"days": 30, "by_kind": {"backup": 90}}
+```
+
+Use positive whole days. Supported overrides are `archive`, `backup`, `artifacts` and `build-output`. Each new copy records its minimum retention period. A longer current policy extends protection while in effect. Reducing or removing that policy cannot move the deadline earlier than the original minimum. Invalid settings block new file quarantines and purges. Use a hold for indefinite protection.
+
+```bash
+python3 "$S" history --json
+python3 "$S" hold "$RECORD"
+```
+
+Use `unhold "$RECORD"` only to release an intentional hold. This changes eligibility and invalidates old approvals. To preview eligible copies, run the following command.
+
+```bash
+python3 "$S" purge --expired
+```
+
+Review each original path, size and recovery ID. `--json` also lists skipped record IDs. **Purge permanently removes the selected recovery copies**, including the last copy if you have never restored it. It keeps the manifest. Git worktrees, recovery refs and NAS archives are excluded. Do not proceed if you need any selected copy.
+
+Only after review, set `PURGE_PLAN` to the purge preview ID and replace `2 4` with the numbered items from that preview.
+
+```bash
+python3 "$S" purge --plan "$PURGE_PLAN" 2 4 --apply
+```
+
+The plan is local and valid for up to 24 hours. Purge checks the whole selection before removal and each item again before acting. Changes, holds, open files and unverified copies block removal. A failure after removal starts can leave a partial batch. Inspect `history --json` and records marked `needs-review` before retrying.
+
+## Search cleanup history
+
+```sh
+S=skills/cleanup/scripts/agent_cleanup.py
+python3 "$S" history --query my-project --kind worktree
+python3 "$S" history --agent copilot --since 2026-01-01 --until 2026-01-31 --json
+python3 "$S" history --id RECORD_ID
+python3 "$S" history --claims
+```
+
+History reads local action summaries and versioned recovery manifests. It shows applied and unsuccessful attempts, including older logs. A history entry alone cannot restore a deleted file. Events appear newest first. Timestamps without an offset are treated as UTC. Filters use inclusive calendar dates as recorded. Agent filtering only finds labeled rows. Damaged records appear as `unavailable` in unfiltered results.
+
+During apply, a claim reserves the target against another client using the same local state. Parent and child paths conflict. An interrupted process can leave a claim behind. Inspect `history --claims`, check for active clients and reconcile the filesystem with the log before retiring an abandoned claim. Use `history --claims --json` for machine-readable output. The listing includes regular and queue claims, registration locks and their exact paths. New queue claim names identify the operation. Claim listings reject history filters. Claims never expire automatically. Keep history private because paths can reveal project names.
+
+---
+
+[Review a new plan](cleanup.md) · [Restore an archived run](archives.md#restore-a-run)
