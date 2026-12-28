@@ -14,6 +14,7 @@ import queue_core
 import queue_git
 import recovery
 import run_archive
+import storage_space
 from queue_disk_policy import (
     ERRORS,
     HOLDS,
@@ -347,9 +348,11 @@ class _Storage:
         self.files.add(key)
         allocated = getattr(info, "st_blocks", 0) * 512
         if self.measurements is not None:
-            self.measurements[str(path)] = (
-                owner["path"], {"identity": key, "bytes": info.st_size, "allocated": allocated, "links": info.st_nlink}
-            )
+            observation = {"identity": key, "bytes": info.st_size, "allocated": allocated, "links": info.st_nlink}
+            private = storage_space.measure(path, info)["private_bytes"]
+            if private is not None:
+                observation["shared"] = allocated - private
+            self.measurements[str(path)] = owner["path"], observation
         if allocated < info.st_size:
             owner["sparse_or_unknown"] = True
         owner["bytes"] += allocated
