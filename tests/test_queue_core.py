@@ -99,7 +99,7 @@ class QueueTests(unittest.TestCase):
         last = self.command("scan")
         self.assertEqual(last["items"][0]["change"], "changed")
         self.assertEqual(first["items"][0]["id"], last["items"][0]["id"])
-        saved = [p for p in self.state.rglob("*.json") if json.loads(p.read_bytes()) == first]
+        saved = [p for p in self.state.rglob("*.json") if json.loads(p.read_bytes()) == last]
         self.assertTrue(saved)
         if os.name == "posix":
             self.assertEqual(saved[0].stat().st_mode & 0o077, 0)
@@ -154,6 +154,30 @@ class QueueTests(unittest.TestCase):
                 with patch.dict(self.row, change):
                     self.assertFalse(self.command("scan")["items"][0]["completed"])
         self.assertFalse(self.output.exists())
+
+    def test_scans_keep_only_current_and_last_good_without_touching_old_snapshots(self):
+        first = self.command("scan")
+        root = next(self.state.rglob("current.json")).parent
+        self.assertFalse(list(root.glob("scan-*.json")))
+        old = root / "scan-legacy.json"
+        old.write_text("existing")
+        second = self.command("scan")
+        self.assertNotEqual(first["scan_id"], second["scan_id"])
+        self.assertEqual(list(root.glob("scan-*.json")), [old])
+        self.assertEqual(old.read_text(), "existing")
+        for name in ("current", "last-good"):
+            self.assertEqual(json.loads((root / f"{name}.json").read_text()), second)
+
+    @unittest.skipUnless(os.name == "posix", "local UID required")
+    @patch.dict(sys.modules, queue_worker=SimpleNamespace(scan=lambda profile: []))
+    def test_live_owner_actions_require_matching_flags(self):
+        self.row.update(owner_uid=os.getuid(), owner_eligible=True, checkout=str(self.root),
+                        status="investigate", action="", inventory="A")
+        item = self.selection("--multica-live")[-1]
+        for op, args in (("defer", ["--days", "1"]), ("complete", [])):
+            self.command(op, "--id", item, *args, fails=True)
+            result = self.command(op, "--multica-live", "--id", item, *args)
+            self.assertEqual(result["recorded"], [item])
 
     def test_preview_requires_current_scan_and_same_evidence(self):
         selection = self.selection()

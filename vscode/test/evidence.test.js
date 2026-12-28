@@ -8,7 +8,7 @@ const {Inventory}=require('../dist/inventory')
 const {scan}=require('../dist/scanner')
 const {analyze,describe}=require('../evidence')
 
-async function fixture(t,files) {
+async function fixture(t,files,options) {
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ac-doc-')))
   t.after(()=>fs.rm(root,{recursive:true,force:true}))
   for(const [name,text] of Object.entries(files)){
@@ -16,7 +16,7 @@ async function fixture(t,files) {
     await fs.mkdir(path.dirname(f),{recursive:true})
     await fs.writeFile(f,text)
   }
-  const index=new Inventory(root)
+  const index=new Inventory(root,undefined,options)
   await scan(root,async()=>true,new AbortController().signal,30000,undefined,index)
   return index
 }
@@ -53,6 +53,21 @@ test('paths are project-scoped. Parent traversal and absolute paths give no dire
     assert.match(describe(result,child).label,d.parent.name==='a'?/Unknown/:/changed after plan/)
   }
 })
+test('a filtered open plan suppresses completion and leftover suggestions',async t=>{
+  for(const minimum of [100,0]){
+    const index=await fixture(t,{
+      'local_artifacts/trace.log':'x'.repeat(120),
+      'docs/superpowers/plans/open.md':'- [ ] local_artifacts/trace.log',
+      'docs/superpowers/plans/done.md':'- [x] local_artifacts/trace.log\n'+'x'.repeat(120)
+    },{minimum,depth:64,staleDays:0,exclusions:minimum?[]:['open.md']})
+    index.evidence=await check(index)
+    assert.equal(index.evidence.readCount,1)
+    assert.equal(index.evidence.skipped,1)
+    assert.equal(index.evidence.finished.size,0)
+    assert.deepEqual(require('../evidence').leftovers(index),[])
+  }
+})
+
 test('oversized and changed docs are skipped, cancellation does not publish partial results',async t=>{
   const index=await fixture(t,{'docs/superpowers/plans/big.md':'x'.repeat(262145),
     'docs/superpowers/plans/change.md':'before','local_artifacts/folder/data':'a'})

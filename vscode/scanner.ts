@@ -98,12 +98,18 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   }
 
   const excluded = new Set(inventory?.options.exclusions)
+  function skip(path: string) {
+    skipped++
+    // A filtered document or its missing parent makes completion evidence incomplete.
+    if (inventory && /(?:^|\/)docs(?:\/superpowers(?:\/(?:plans|specs)(?:\/[^/]+\.md)?)?)?$/i.test(path.split(sep).join('/')))
+      inventory.omittedDocuments++
+  }
   function denied(error: unknown, path: string) {
     const code = (error as NodeJS.ErrnoException)?.code
     // Root access and cleanup verification must still fail closed.
     if (path === folder || fingerprint || (code !== 'EPERM' && code !== 'EACCES')) throw error
     check()
-    skipped++
+    skip(path)
     inventory?.inaccessible.push(relative(folder, path))
   }
   async function visit(path: string, before: BigIntStats, depth: number, group: number, parent?: Directory, inheritDigest = false) {
@@ -145,20 +151,20 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         }
         if (detail && key === '.git') inventory!.repositories.push(detail)
         if (excluded.has(key) || key === '.git' || item.isSymbolicLink() || !validName(item.name)) {
-          skipped++
+          skip(join(path,item.name))
         } else {
           const child = join(path, item.name)
           const stat = await lstat(child, {bigint: true}).catch(error => denied(error, child))
           if (!stat) continue
           check()
           if (stat.isSymbolicLink() || stat.dev !== before.dev) {
-            skipped++
+            skip(child)
           } else if (stat.isFile()) {
             const size = Number(stat.size)
             if (size < 0 || !Number.isSafeInteger(bytes + size)) throw new Error('overflow')
             if (detail && item.name === '.archive-ready' && size === 0 && stat.nlink === 1n) detail.ready = true
             if (size < (inventory?.options.minimum ?? 0)) {
-              skipped++
+              skip(child)
               if (count() === 1) report()
               continue
             }
@@ -175,7 +181,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
               digest.update(detail.children[detail.children.length-1].fingerprint!)
             }
           } else {
-            skipped++
+            skip(child)
           }
         }
         if (count() === 1) report()

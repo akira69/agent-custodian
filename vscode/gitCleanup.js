@@ -75,7 +75,7 @@ async function snapshot(index,item,tree,signal) {
     check(stat.mtimeNs===item.mtimeNs && stat.ctimeNs===item.ctimeNs,'File changed since scan. Scan again')
     const root=fresh.enter(target,stat,3)
     fresh.file(root,item.name,item.bytes,stat)
-    check(!root.containsProtected && !item.name.startsWith('.') && !/\.(?:md|rst|docx?|xlsx?|pptx?|pdf)$/i.test(item.name),'Sensitive or document file')
+    check(!root.containsProtected,'Sensitive or document file')
     return [stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':')
   }
   await scan(target,async()=>true,signal,30000,undefined,fresh,true)

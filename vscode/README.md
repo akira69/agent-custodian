@@ -1,8 +1,13 @@
-# Agent Custodian 1.4.1
+# Agent Custodian 1.4.2
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
-## New in 1.4.1 · Local cleanup on Linux and macOS
+## New in 1.4.2
+
+- Artifact cleanup protects hidden files and common documents inside ignored subfolders. For example, a PDF inside `local_artifacts/output` keeps the whole output folder out of Trash.
+- When scan filters hide a plan or spec, the document check withholds finished-plan and leftover suggestions. Clear the filters, rescan and run the check again.
+
+## Local cleanup on Linux, macOS and Windows
 
 Run **Scan Folder** in a trusted desktop window, then expand **Cleanup**. Scans are read-only. On Linux, macOS and Windows, each cleanup action asks you to confirm the full paths.
 
@@ -13,7 +18,7 @@ See [local cleanup](#local-cleanup) for path restrictions and the checks that ru
 
 ## Review Orbit caches
 
-When a checkout is gone, Orbit may still have a generated graph for it. [Download the Agent Custodian CLI](https://github.com/akira69/agent-custodian/releases/tag/v1.4.1) and run this from the extracted folder on the Linux host with Orbit installed. Replace the example parent and protected project with your own.
+When a checkout is gone, Orbit may still have a generated graph for it. [Download the Agent Custodian CLI](https://github.com/akira69/agent-custodian/releases/tag/v1.4.2) and run this from the extracted folder on the Linux host with Orbit installed. Replace the example parent and protected project with your own.
 
 ```sh
 umask 077
@@ -24,7 +29,7 @@ printf '%s\n' "$report"
 
 Open the saved preview in a trusted local desktop window and run **Agent Custodian · Show Cleanup Review**. The tables show the checkout and graph paths, graph IDs, eligible bytes and reasons for holds. Editing or closing the file closes the review.
 
-Keep the JSON private. It can contain an approval code. The view is read-only. Use the [Linux CLI](https://github.com/akira69/agent-custodian/blob/v1.4.1/README.md#selective-orbit-cache-cleanup-on-linux) for a fresh preview, selection and approval. For reports over 8 MiB, narrow the scope with `--only ID`.
+Keep the JSON private. It can contain an approval code. The view is read-only. Use the [Linux CLI](https://github.com/akira69/agent-custodian/blob/v1.4.2/README.md#selective-orbit-cache-cleanup-on-linux) for a fresh preview, selection and approval. For reports over 8 MiB, narrow the scope with `--only ID`.
 
 ## Connect Multica
 
@@ -85,7 +90,7 @@ Tracking is off by default. In a trusted desktop window, scan the open project r
 3. Open **Finished plans** under **Agents & Worktrees** or **Cleanup**. Choose the worktree or artifact check to review only those matches. Expand each path for plan names and checked step counts. Nothing is preselected.
 4. Expand **Possible worktrees** or **Report → Local artifact folders**. Expand a folder to see matching document names, open and checked steps, and the reason for the match. Select a document name to reveal its folder.
 
-The shortlist requires an explicit project-relative path, at least one checked step in every linked plan, no open steps or linked specs, and no newer observed changes to the item. Skipped documents suppress recommendations. The Git checks below still apply. A changed linked plan stops the action. Recheck after adding documents.
+The shortlist requires an explicit project-relative path, at least one checked step in every linked plan, no open steps or linked specs, and no newer observed changes to the item. Skipped documents suppress recommendations, including Markdown files below the minimum scan size or excluded by name. The Git checks below still apply. A changed linked plan stops the action. Recheck after adding documents.
 
 A project-relative path in a spec or a plan with open tasks is a reason to keep the folder. A similar feature name is a weaker clue. Counts cover the whole plan. Checked steps do not prove that a branch was merged or that files can be recreated. If no document matches, the folder remains unknown. Recheck after editing plans and rescan after changes to folders.
 
@@ -109,7 +114,7 @@ Use **Scan Folder** in a trusted local desktop window. Remote windows, agent sto
 Scan the main checkout of a trusted local repository. The extension uses `/usr/bin/git` on Linux and macOS and a standard Git for Windows installation on Windows. Only items inside the scan are considered. Run **Check Superpowers plans and specs** first if you want document checks.
 
 - **Cleanup → Check and remove merged worktrees** checks registration, local branch history, locks, pending Git operations and working files. Select a local base if prompted. Only a clean linked checkout with a commit already reachable from that base can proceed. Staged, unstaged, untracked and ignored files block the action. Squash or rebase merges can remain unproven. The extension does not fetch or contact a hosting provider.
-- **Cleanup → Check and recycle local artifacts** checks immediate files and subfolders in recognized artifact folders, including `local_artifacts`. Tracked files, staged changes, unignored files and detected sensitive material block the action. A Git ignore rule cannot prove something is disposable. Only choose items you can recreate. The picker includes up to 1,000 direct artifact files.
+- **Cleanup → Check and recycle local artifacts** checks immediate files and subfolders in recognized artifact folders, including `local_artifacts`. Tracked files, staged changes, unignored files and detected sensitive material block the action. A hidden file, Markdown, reStructuredText, Word, Excel, PowerPoint or PDF document anywhere in the selected folder also blocks cleanup. A Git ignore rule cannot prove something is disposable. Only choose items you can recreate. The picker includes up to 1,000 direct artifact files.
 
 Choose up to ten items to check. Review the reasons for any exclusions. Select again from the eligible items and confirm the full paths. The extension checks each target again before acting. A failure stops the batch. Previous operations may already have completed.
 

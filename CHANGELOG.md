@@ -1,5 +1,13 @@
 # Agent Custodian changelog
 
+## 1.4.2 · 2026-12-28
+
+- VS Code protects hidden files and documents inside ignored artifact folders. Filtered plans and specs suppress finished-work and leftover suggestions. Scan progress and the dashboard use the same size formatter.
+- The CLI deletes a local branch only at its reviewed commit. It reports partial removals in the terminal and history, exits with status 1 and counts only reported Docker savings.
+- `history --claims` shows queue locks. Live Multica scans support matching `queue complete` and `queue defer` commands. Repeated scans keep current and last-good reports without adding a full historical copy each time. Existing snapshots and receipts stay intact.
+- The installer verifies staged files before updating each client and rolls back replacements on write errors.
+- Run a fresh scan before applying a plan from an earlier version.
+
 ## 1.4.1 · 2026-12-28
 
 - VS Code on Linux and macOS now supports the same confirmed local cleanup as Windows. Eligible folders and ignored artifacts go to Trash. Merged worktree removal requires separate confirmation and keeps the branch.

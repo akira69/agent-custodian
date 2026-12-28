@@ -36,6 +36,7 @@ export class Directory {
   newest: number
   keep = false
   containsProtected = false
+  inArtifacts = false
   agent?: string
   active = false
   shared = false
@@ -166,6 +167,7 @@ export class Inventory {
       dir.protected ||= !!this.agent || path.toLowerCase().split(sep).some(p => agents.has(p) || protectedNames.has(p) ||
         worktreeParent(p) || backupFolder.test(p) || artifactFolder.test(p) || /\.(?:app|photoslibrary)$/.test(p))
     }
+    dir.inArtifacts = parent ? parent.inArtifacts || artifactFolder.test(key) : path.split(sep).some(p=>artifactFolder.test(p))
     if (artifactFolder.test(key)) {
       this.artifacts.push(dir)
       dir.protected=true
@@ -211,14 +213,16 @@ export class Inventory {
        /^(?:test-results?|junit|coverage|playwright-report|lcov)(?:[-_.][\w.-]+)?\.(?:xml|json|html|info)$/i.test(name) ||
        /^(?:screenshot|test-failed|playwright-screenshot)[-_][\dT_.-]+\.(?:png|jpe?g|webp)$/i.test(name))
     if (output) dir.generatedFiles++
+    const document = name.startsWith('.') || /\.(?:md|rst|docx?|xlsx?|pptx?|pdf)$/i.test(name)
+    const sensitive = family==='Archives and backups' || privateData(name,family) || stat.nlink>1n
+    const archive = /\.(?:zip|tar|tar\.gz|tgz|bak|dump|sql|7z|rar)$/i.test(name)
     if (artifactFolder.test(dir.name)) {
       if (this.artifactFiles.length<1000) this.artifactFiles.push({parent:dir,name,bytes:size,dev:stat.dev,ino:stat.ino,
-        mtimeNs:stat.mtimeNs,ctimeNs:stat.ctimeNs,generatedFiles:Number(output),newest:Number(stat.mtimeMs),protected:family==='Archives and backups' || privateData(name,family) || stat.nlink>1n || name.startsWith('.') ||
-          /\.(?:md|rst|docx?|xlsx?|pptx?|pdf|zip|tar|tar\.gz|tgz|bak|dump|sql|7z|rar)$/i.test(name)})
+        mtimeNs:stat.mtimeNs,ctimeNs:stat.ctimeNs,generatedFiles:Number(output),newest:Number(stat.mtimeMs),protected:sensitive || document || archive})
       else this.omittedArtifactFiles++
     }
-    if (stat.nlink > 1n || family==='Archives and backups' || privateData(name,family)) dir.containsProtected = true
-    if (/\.(?:zip|tar|tar\.gz|tgz|bak|dump|sql|7z|rar)$/i.test(name)) {
+    if (sensitive || (dir.inArtifacts && document)) dir.containsProtected = true
+    if (archive) {
       this.archiveBytes += size
       this.archiveCount++
       dir.containsProtected = true

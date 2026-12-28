@@ -60,6 +60,44 @@ def prepare(root, wanted):
     return root, updates, record, previous
 
 
+def update_files(root, updates, record, previous, wanted):
+    """Stage a complete client update and keep rollback copies until its receipt lands."""
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+        pending = []
+        for name in updates:
+            staged = Path(tmp) / Path(name).name
+            shutil.copy2(SOURCE / name, staged)
+            if digest(staged) != wanted[name]:
+                raise SystemExit(f"Source changed while staging {name}")
+            pending.append((staged, root / name))
+        if previous != wanted:
+            staged = Path(tmp) / "record"
+            staged.write_text(json.dumps(wanted))
+            pending.append((staged, record))
+        ready = []
+        for staged, target in pending:
+            backup = None
+            if target.exists():
+                backup = staged.with_name(staged.name + ".old")
+                shutil.copy2(target, backup)
+            ready.append((staged, target, backup))
+        if prepare(root, wanted) != (root, updates, record, previous):
+            raise SystemExit(f"Installation changed while staging {root}")
+        replaced = []
+        try:
+            for staged, target, backup in ready:
+                staged.replace(target)
+                replaced.append((target, backup))
+        except OSError:
+            for target, backup in reversed(replaced):
+                if backup is None:
+                    target.unlink()
+                else:
+                    backup.replace(target)
+            raise
+
+
 def install(agents, unlink):
     selected = set(agents or ())
     if "all" in selected:
@@ -97,16 +135,7 @@ def install(agents, unlink):
     # Check every destination for local edits before updating any.
     plans = [prepare(root, wanted) for root in sorted(roots)]
     for root, updates, record, previous in plans:
-        (root / "scripts").mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
-            for name in updates:
-                staged = Path(tmp) / Path(name).name
-                shutil.copy2(SOURCE / name, staged)
-                staged.replace(root / name)
-            if previous != wanted:
-                staged = Path(tmp) / "record"
-                staged.write_text(json.dumps(wanted))
-                staged.replace(record)
+        update_files(root, updates, record, previous, wanted)
         print(f"{root} ({len(updates)} updated)")
     if make_link:
         copilot.parent.mkdir(parents=True, exist_ok=True)

@@ -35,13 +35,7 @@ async function measure(...args) {
 }
 
 function progressMessage(count, seconds, rate, bytes) {
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
-  let unit = 0
-  while (bytes >= 1024 && unit < units.length - 1) {
-    bytes /= 1024
-    unit++
-  }
-  const size = bytes.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' ' + units[unit]
+  const size = require('./dashboard').size(bytes)
   const speed = rate > 0 && rate < 0.1 ? '<0.1' :
     rate.toLocaleString(undefined, { maximumFractionDigits: rate < 10 ? 1 : 0 })
   const label = count === 1 ? ' entry' : ' entries'

@@ -25,18 +25,9 @@ RESERVED = re.compile(
     r"maintenance|production|archive|pinned|keep|long-lived)(?:[./_-]|$)",
     re.IGNORECASE,
 )
-OPERATIONS = {
-    "MERGE_HEAD",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "AUTO_MERGE",
-    "BISECT_LOG",
-    "BISECT_START",
-    "rebase-merge",
-    "rebase-apply",
-    "sequencer",
-    "REBASE_HEAD",
-}
+
+
+OPERATIONS = recovery.OPERATIONS
 
 
 def _git(repo, *args):
@@ -151,14 +142,7 @@ def _worktrees(repo):
 
 
 def _busy(repo):
-    gitdir = repo / ".git"
-    admins = [gitdir]
-    if (gitdir / "worktrees").exists():
-        admins.extend((gitdir / "worktrees").iterdir())
-    for admin in admins:
-        if admin.is_symlink() or any(p.name in OPERATIONS or p.name.endswith(".lock") for p in admin.iterdir()):
-            return True
-    return any((gitdir / "refs").rglob("*.lock")) or (gitdir / "info/grafts").exists()
+    return recovery.git_busy(repo / ".git")
 
 
 def _local(repo):

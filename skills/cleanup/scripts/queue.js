@@ -107,7 +107,8 @@ function groups(items,{query,view,volume,status,change}) {
 }
 
 const validId = id => typeof id === 'string' && /^[a-f0-9]{20}$/.test(id)
-const flags = report => (report.github === true ? ' --github' : '') + (report.remote === true ? ' --remote' : '')
+const flags = report => (report.github === true ? ' --github' : '') + (report.remote === true ? ' --remote' : '') +
+  (report.multica_live === true ? ' --multica-live' : '')
 
 function guidance(report,row) {
   if (report.advisory) return ''
@@ -135,7 +136,7 @@ function selection(report) {
     for (const action of actions.keys()) {
       const rows = [...selected].filter(row=>row.action===action)
       if (rows.length) result.push('python3 -B "$CLI" queue preview --profile "$PROFILE"'+flags(report)+
-        (report.multica_live===true ? ' --multica-live' : '')+' --action '+action+rows.map(row=>' --id '+row.id).join(''))
+        ' --action '+action+rows.map(row=>' --id '+row.id).join(''))
     }
     return result
   }

@@ -334,7 +334,6 @@ def _scan(root, profile, scope):
     report["receipts"] = [queue_receipts.summary(r) for r in _journals(root)]
     report["review"] = reviews
     report["totals"]["review"] = queue_accounting.summarize(report["review"])
-    reporting._publish(root / f"scan-{report['scan_id']}.json", _json(report))
     _write(root / "current.json", report)
     if not partial:
         _write(root / "last-good.json", report)
@@ -557,7 +556,7 @@ def run(opts, state):
     _private(queue, directory=True)
     _private(root, directory=True)
     profile.update(_state=str(root), _github=opts.github, _remote=opts.remote, _queue_actions=True)
-    with recovery.claim(queue, [queue]):
+    with recovery.claim(queue, [queue], operation=opts.operation):
         if opts.operation in {"receipt", "reconcile"}:
             return _receipt_command(root, opts)
         if opts.operation == "scan":
