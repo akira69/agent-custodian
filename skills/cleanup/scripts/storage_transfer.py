@@ -117,7 +117,11 @@ def _transfer(source, folder, info, size, verifier, stop_at=None, *, upload_volu
     digest = hashlib.sha256()
     chunks = []
     with source.open("rb") as stream:
-        if run_archive.stamp(os.fstat(stream.fileno())) != run_archive.stamp(info):
+        # Path and handle timestamps may differ on Windows. Bind identity across
+        # APIs, then compare each full metadata stamp against its own baseline.
+        opened = os.fstat(stream.fileno())
+        if (not os.path.samestat(opened, info) or opened.st_size != info.st_size
+                or run_archive.stamp(_check(source)) != run_archive.stamp(info)):
             raise ValueError("Source changed before opening")
         for index in range((info.st_size + size - 1) // size):
             _deadline(stop_at)
@@ -133,6 +137,8 @@ def _transfer(source, folder, info, size, verifier, stop_at=None, *, upload_volu
                     out.write(packed)
             _verify(path, checksum, verifier)
             chunks.append(checksum)
+        if run_archive.stamp(os.fstat(stream.fileno())) != run_archive.stamp(opened):
+            raise ValueError("Open source changed during transfer")
     _deadline(stop_at)
     if run_archive.stamp(_check(source)) != run_archive.stamp(info):
         raise ValueError("Source changed during transfer")

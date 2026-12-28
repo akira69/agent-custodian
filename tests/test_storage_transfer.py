@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -118,6 +119,29 @@ class Transfer(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.archive(verifier=unmount)
         self.assertEqual(len(list(self.destination.rglob("*.zlib"))), 1)
+        self.assertFalse(list(self.destination.rglob("receipt.json")))
+
+    def test_stable_handle_metadata_can_differ_from_path(self):
+        real_fstat = os.fstat
+
+        def handle_info(fd):
+            info = real_fstat(fd)
+            if not os.path.samestat(info, self.source.stat()):
+                return info
+            return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino, st_size=info.st_size,
+                                   st_mode=info.st_mode, st_mtime_ns=info.st_mtime_ns,
+                                   st_ctime_ns=info.st_ctime_ns + 100)
+
+        with patch.object(os, "fstat", side_effect=handle_info):
+            receipt = self.archive()
+        transfer.restore_file(receipt, self.output)
+        self.assertEqual(self.output.read_bytes(), self.source.read_bytes())
+
+    def test_different_opened_file_is_rejected(self):
+        other = self.root / "other"
+        other.write_bytes(self.source.read_bytes())
+        with patch.object(os, "fstat", return_value=other.stat()), self.assertRaises(ValueError):
+            self.archive()
         self.assertFalse(list(self.destination.rglob("receipt.json")))
 
     def test_source_mutation(self):
