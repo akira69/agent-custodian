@@ -1,12 +1,19 @@
-# Agent Custodian 1.4.0
+# Agent Custodian 1.4.1
 
 Find what takes up space in local projects and agent folders. Compare scans, preview cleanup candidates and check recovery files before deciding what to do.
 
-**Preview before you act.** Scans are read-only. Windows has separate confirmation steps for Git worktree removal and Recycle Bin moves. Git worktree removal is permanent. Cleanup on macOS and Linux remains read-only.
+## New in 1.4.1 · Local cleanup on Linux and macOS
 
-## New in 1.4.0 · Review Orbit caches
+Run **Scan Folder** in a trusted desktop window, then expand **Cleanup**. Scans are read-only. On Linux, macOS and Windows, each cleanup action asks you to confirm the full paths.
 
-When a checkout is gone, Orbit may still have a generated graph for it. [Download the Agent Custodian CLI](https://github.com/akira69/agent-custodian/releases/tag/v1.4.0) and run this from the extracted folder on the Linux host with Orbit installed. Replace the example parent and protected project with your own.
+- Send eligible build, dependency and cache folders or Git-ignored artifacts to **Trash** on Linux and macOS or the **Recycle Bin** on Windows.
+- **Removing a merged Git worktree is permanent.** It requires separate confirmation and keeps the branch.
+
+See [local cleanup](#local-cleanup) for path restrictions and the checks that run before each action.
+
+## Review Orbit caches
+
+When a checkout is gone, Orbit may still have a generated graph for it. [Download the Agent Custodian CLI](https://github.com/akira69/agent-custodian/releases/tag/v1.4.1) and run this from the extracted folder on the Linux host with Orbit installed. Replace the example parent and protected project with your own.
 
 ```sh
 umask 077
@@ -17,7 +24,7 @@ printf '%s\n' "$report"
 
 Open the saved preview in a trusted local desktop window and run **Agent Custodian · Show Cleanup Review**. The tables show the checkout and graph paths, graph IDs, eligible bytes and reasons for holds. Editing or closing the file closes the review.
 
-Keep the JSON private. It can contain an approval code. The view is read-only. Use the [Linux CLI](https://github.com/akira69/agent-custodian/blob/v1.4.0/README.md#selective-orbit-cache-cleanup-on-linux) for a fresh preview, selection and approval. For reports over 8 MiB, narrow the scope with `--only ID`.
+Keep the JSON private. It can contain an approval code. The view is read-only. Use the [Linux CLI](https://github.com/akira69/agent-custodian/blob/v1.4.1/README.md#selective-orbit-cache-cleanup-on-linux) for a fresh preview, selection and approval. For reports over 8 MiB, narrow the scope with `--only ID`.
 
 ## Connect Multica
 
@@ -39,20 +46,16 @@ The viewer accepts queue snapshots up to 8 MiB. For larger scans, open the CLI's
 
 For [capacity before dispatch](https://github.com/akira69/agent-custodian/blob/main/README.md#check-capacity-before-dispatch), open the private output of `queue capacity --profile PRIVATE_JSON --request REQUEST_JSON --json` with the same command. The dashboard shows the limiting measured volume, per-volume peak writes, headroom, stale reservations and reuse options. Refresh the CLI estimate if inputs or reservations change. The view cannot dispatch jobs or authorize cleanup.
 
-## Start on Windows
+## Start on Linux, macOS or Windows
 
-1. Open a trusted local workspace in desktop VS Code. Press **Ctrl+Shift+P** and run **Agent Custodian · Scan Folder**.
+1. Open a trusted local workspace in desktop VS Code. Press **Ctrl+Shift+P** (**Cmd+Shift+P** on macOS) and run **Agent Custodian · Scan Folder**.
 2. Pick a project folder on a local drive. The scan starts immediately. You can cancel it from the progress notification.
 3. Open **Explorer → Agent Custodian → Report → Overview** to see the largest folders and files. Expand **Cleanup** to select items for a preview and inspect why actions are blocked.
-4. Scan the same folder again in the same workspace to see the size change under **Storage Trends**. Use the same drive letter and folder spelling each time.
+4. Scan the same folder again in the same workspace to see the size change under **Storage Trends**. Use the same path spelling each time.
 
-If Windows denies access to a nested file or folder, the scan continues. Expand **Report → Access denied** to see skipped paths relative to the selected folder. Totals cover only measured data. Incomplete folders cannot be selected for cleanup. Access to the selected folder itself is required. Copied diagnostics omit paths.
+If access to a nested file or folder is denied, the scan continues. Expand **Report → Access denied** to see skipped paths relative to the selected folder. Totals cover only measured data. Incomplete folders cannot be selected for cleanup. Access to the selected folder itself is required. Copied diagnostics omit paths.
 
-## Windows support
-
-**Windows x64** — RC 1 passed automated clean-install and upgrade checks for measurements, rankings, preview, receipts and recovery verification. RC 3 adds two Git cleanup commands. Test it first with disposable data.
-
-**Still being verified on Windows**
+## Windows verification notes
 
 - **Storage Trends** — Comparisons worked during testing. The upgrade test used separate test storage. We still need to confirm the extension retains its own samples after VS Code closes and upgrades.
 - **Keyboard and screen readers** — Navigation through all six sections, visible focus, sorting, Escape, retry, returning to the editor and spoken errors need a full desktop walkthrough.
@@ -94,24 +97,31 @@ Open **Cleanup → Likely generated leftovers**. This appears when a local artif
 
 Choose **Check generated artifacts with Git** to narrow the existing artifact picker to those matches. Verify that you can recreate each selected item before confirming.
 
-## Git cleanup on Windows
+## Local cleanup
 
-Install Git for Windows in its standard location. Run **Scan Folder** on the main checkout of a trusted local repository under your Windows profile. Only items inside the scan are considered. Close terminals, editors and tools using the targets. Run **Check Superpowers plans and specs** first if you want document checks.
+Use **Scan Folder** in a trusted local desktop window. Remote windows, agent storage scans and imported reports cannot authorize cleanup. Close editors, terminals and other tools using the targets. If VS Code cannot determine a running terminal’s current directory, close that terminal before continuing.
+
+- On Linux and macOS, choose private folders under your account’s home directory. The target and its path back to your home must belong to you and stay on the home filesystem. Links and paths writable by the group or other users are blocked. The extension excludes known shared, synced, Trash and application data locations, including macOS `~/Library` and Linux XDG data, config and state directories.
+- On Windows, choose folders under your Windows profile on the system drive. Keep them outside AppData and OneDrive.
+
+### Git cleanup
+
+Scan the main checkout of a trusted local repository. The extension uses `/usr/bin/git` on Linux and macOS and a standard Git for Windows installation on Windows. Only items inside the scan are considered. Run **Check Superpowers plans and specs** first if you want document checks.
 
 - **Cleanup → Check and remove merged worktrees** checks registration, local branch history, locks, pending Git operations and working files. Select a local base if prompted. Only a clean linked checkout with a commit already reachable from that base can proceed. Staged, unstaged, untracked and ignored files block the action. Squash or rebase merges can remain unproven. The extension does not fetch or contact a hosting provider.
 - **Cleanup → Check and recycle local artifacts** checks immediate files and subfolders in recognized artifact folders, including `local_artifacts`. Tracked files, staged changes, unignored files and detected sensitive material block the action. A Git ignore rule cannot prove something is disposable. Only choose items you can recreate. The picker includes up to 1,000 direct artifact files.
 
 Choose up to ten items to check. Review the reasons for any exclusions. Select again from the eligible items and confirm the full paths. The extension checks each target again before acting. A failure stops the batch. Previous operations may already have completed.
 
-**Worktrees bypass the Recycle Bin.** Git removes the selected checkout and its registration using `git worktree remove` without force. The branch stays. Git cannot recover ignored or unsaved files that changed after the checks. Artifact cleanup requests the Windows Recycle Bin separately. Never use these actions on a shared, synced or changing folder. The checks cannot prove exclusive access, identify all running tools, or make inspection and removal atomic.
+**Worktree removal is permanent.** Git removes the selected checkout and its registration using `git worktree remove` without force. The branch stays. Git cannot recover ignored or unsaved files that changed after the checks. Artifact cleanup requests Trash or the Recycle Bin separately. Never use these actions on a shared, synced or changing folder. The checks cannot prove exclusive access, identify all running tools, or make inspection and removal atomic.
 
-## Windows Recycle Bin
+### Trash and Recycle Bin
 
-1. Scan a local folder within your own Windows profile on the system drive. Choose **Cleanup → Select items for preview**. Pick up to ten older dependency, build or cache folders you know how to recreate.
-2. Close applications using the folders. Under **Selected for review**, choose **Move selected folders to Recycle Bin**. Read every path. Cancel if you see anything you need or share.
-3. After confirmation, each folder is rescanned and checked before VS Code receives a trash request. A refusal stops the batch. Earlier moves may already have completed. Check Windows Recycle Bin and rescan for current totals.
+1. Scan a local folder. Choose **Cleanup → Select items for preview**. Pick up to ten older dependency, build or cache folders you know how to recreate.
+2. Close applications using the folders. Under **Selected for review**, choose **Move selected folders to Trash** on Linux or macOS, or **Move selected folders to Recycle Bin** on Windows. Read every path. Cancel if you see anything you need or share.
+3. After confirmation, each folder is rescanned and checked before VS Code receives a trash request. A refusal stops the batch. Earlier moves may already have completed. Check Trash or the Recycle Bin and rescan for current totals.
 
-There is no permanent-delete retry. Windows controls retention and recovery. The extension cannot guarantee recovery, exclusive access or detection of every mount, sync location or alternate stream. Use only stable, private folders. Keep backups. Avoid changing files while the operation runs.
+Folder and artifact moves require VS Code’s `files.enableTrash` setting. There is no permanent-delete retry. Your system controls retention and recovery. The extension cannot guarantee recovery, exclusive access or detection of every mount, sync location or alternate stream. Use only stable, private folders. Keep backups. Avoid changing files while the operation runs.
 
 The ordinary folder preview excludes Git trees and local artifact collections. Use the separate commands above for those. Agent history and shared storage remain protected. **Other** is for inspection only. The extension never selects files for removal based solely on age.
 
@@ -137,7 +147,7 @@ Folder paths and up to 20 large file names per list are kept in the local view u
 
 ## What gets counted
 
-The scan reads directory metadata only. Each file name counts once, including hard links. The outermost matching directory determines the group. Dependencies include node_modules, vendor and virtual environments. Build output includes build, dist, target, out and .next. Caches include .cache, __pycache__, .pytest_cache and .turbo. Totals do not indicate reclaimable space. No deletion, recovery actions, uploads or scheduled scans are included.
+The scan reads directory metadata only. Each file name counts once, including hard links. The outermost matching directory determines the group. Dependencies include node_modules, vendor and virtual environments. Build output includes build, dist, target, out and .next. Caches include .cache, __pycache__, .pytest_cache and .turbo. Totals do not indicate reclaimable space. Scanning never triggers cleanup, recovery, uploads or scheduled scans.
 
 ## Scope and limits
 

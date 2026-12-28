@@ -6,12 +6,15 @@ const {scan} = require('./dist/scanner')
 const {Inventory} = require('./dist/inventory')
 const {directoryFor} = require('./plan')
 
+const supported=['win32','linux','darwin'].includes(process.platform)
+const trash=process.platform==='win32'?'Recycle Bin':'Trash'
+const homeScope=process.platform==='win32'?'your Windows profile':'your home directory'
 const blocked = /^(?:\.git|\.hg|\.svn|\.shared|\.active|\.keep|\.hold|\.worktrees|worktrees|[._-]?(?:local[._ -]?)?artifacts?|agent-runs|\.multica|\.codex|\.claude|sessions|public|onedrive.*|dropbox.*|google drive|icloud.*|box|shared|recovery|quarantine|backups)$/i
 const unsafe = /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufffd]/
 const markers = ['.git','.hg','.svn','.shared','.active','.keep','.hold']
-function inside(parent,child) {
-  const rel=path.relative(parent,child)
-  return rel!=='' && !path.isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+path.sep)
+function inside(parent,child,paths=path) {
+  const rel=paths.relative(parent,child)
+  return rel!=='' && !paths.isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+paths.sep)
 }
 function canonical(name) {
   return name.replace(/^[a-z]:/,drive=>drive.toUpperCase())
@@ -19,13 +22,53 @@ function canonical(name) {
 function protectedChild(dir) {
   return dir.children.some(child=>blocked.test(child.name) || protectedChild(child))
 }
-function personal(pathname) {
-  if (process.platform!=='win32') return false
-  const home=os.userInfo().homedir
-  const drive=process.env.SystemDrive
-  return /^[a-z]:$/i.test(drive) && path.parse(home).root.toLowerCase()===drive.toLowerCase()+'\\' &&
-    inside(home,pathname) && !pathname.split(path.sep).some(p=>p.toLowerCase()==='appdata') && ![process.env.OneDrive,process.env.OneDriveCommercial,process.env.OneDriveConsumer]
-      .some(folder=>folder && (!path.relative(folder,pathname) || inside(folder,pathname) || inside(pathname,folder)))
+function personal(pathname,platform=process.platform,home=os.userInfo().homedir,env=process.env) {
+  const paths=platform==='win32'?path.win32:path.posix
+  if (!home || !paths.isAbsolute(home) || home===paths.parse(home).root || paths.resolve(home)!==home ||
+      !paths.isAbsolute(pathname) || paths.resolve(pathname)!==pathname || unsafe.test(pathname)) return false
+  if (!inside(home,pathname,paths)) return false
+  const overlaps=folder=>folder && (!paths.relative(folder,pathname) || inside(folder,pathname,paths) || inside(pathname,folder,paths))
+  if (platform==='win32') {
+    const drive=env.SystemDrive
+    return /^[a-z]:$/i.test(drive) && paths.parse(home).root.toLowerCase()===drive.toLowerCase()+'\\' &&
+      !pathname.split('\\').some(p=>p.toLowerCase()==='appdata') &&
+      ![env.OneDrive,env.OneDriveCommercial,env.OneDriveConsumer].some(overlaps)
+  }
+  if (platform!=='linux' && platform!=='darwin') return false
+  const parts=paths.relative(home,pathname).split('/')
+  if (parts.some(p=>/^(?:\.Trash(?:es|-\d+)?|public|shared|onedrive.*|dropbox.*|google drive.*|icloud.*|box|cloudstorage|mobile documents)$/i.test(p))) return false
+  if (platform==='darwin' && parts[0].toLowerCase()==='library') return false
+  return !['.config','.local/share','.local/state',env.XDG_CONFIG_HOME,env.XDG_DATA_HOME,env.XDG_STATE_HOME]
+    .some(folder=>folder && overlaps(paths.resolve(home,folder)))
+}
+
+// Use the OS account, never a workspace-supplied HOME. A separate home
+// volume is fine, but crossing devices below it is not.
+async function localTarget(target,expected) {
+  const {homedir,uid}=os.userInfo()
+  if (!personal(target,process.platform,homedir)) return false
+  if (process.platform==='win32') return true
+  if (await fs.realpath(homedir)!==homedir) return false
+  const parts=path.relative(homedir,target).split(path.sep)
+  let p=homedir,device
+  for (const part of ['',...parts]) {
+    p=path.join(p,part)
+    const s=await fs.lstat(p,{bigint:true})
+    device??=s.dev
+    if (s.isSymbolicLink() || s.dev!==device || s.uid!==BigInt(uid) || (s.mode & 0o022n)) return false
+    if (p===target) return s.ino===expected.ino && s.dev===expected.dev
+    if (!s.isDirectory()) return false
+  }
+  return false
+}
+
+function available(api,target) {
+  // macOS editors can spell the same path with different case or Unicode composition.
+  const key=p=>process.platform==='darwin'?p.normalize('NFC').toLowerCase():p
+  const overlaps=p=>!path.relative(key(target),key(p)) || inside(key(target),key(p))
+  const open=[...api.workspace.textDocuments,...(api.workspace.workspaceFolders||[])]
+  return !open.some(({uri})=>uri.scheme==='file' && overlaps(uri.fsPath)) &&
+    !api.window.terminals?.some(t=>!t.exitStatus && (!t.shellIntegration?.cwd || overlaps(t.shellIntegration.cwd.fsPath)))
 }
 
 function targets(index,picks) {
@@ -72,27 +115,27 @@ async function verify(index,{dir,target},signal) {
       root.newest>Date.now()-index.options.staleDays*86400000) throw Error()
   await ancestors()
   const s=await fs.lstat(target,{bigint:true})
-  if (!s.isDirectory() || s.isSymbolicLink() || s.ino!==dir.ino || (process.platform==='win32' && s.dev!==dir.dev) ||
+  if (!s.isDirectory() || s.isSymbolicLink() || s.ino!==dir.ino || s.dev!==dir.dev ||
       s.ctimeNs!==before.ctimeNs || s.mtimeNs!==before.mtimeNs) throw Error()
 }
 
-async function recycle(api,index,picks,current,invalidate,allow=personal) {
+async function recycle(api,index,picks,current,invalidate,allow=localTarget) {
   const {workspace,window}=api
   let moved=0, attempted=false
-  function available(target) {
-    return current() && allow(target) && workspace.isTrusted && !api.env.remoteName &&
+  function valid(target) {
+    return supported && current() && workspace.isTrusted && !api.env.remoteName &&
       api.env.uiKind===api.UIKind.Desktop && workspace.getConfiguration('files').get('enableTrash')===true &&
-      ![...workspace.textDocuments,...(workspace.workspaceFolders||[])].some(({uri})=>
-        uri.scheme==='file' && (!path.relative(target,uri.fsPath) || inside(target,uri.fsPath)))
+      available(api,target)
   }
   try {
     const items=targets(index,picks)
-    if (!items.every(({target})=>available(target))) throw Error()
+    for (const {target,dir} of items) if (!valid(target) || !await allow(target,dir)) throw Error()
+    if (!items.every(({target})=>valid(target))) throw Error()
     if (items.some(({dir})=>protectedChild(dir))) throw Error()
-    const yes='Move to Recycle Bin'
-    const answer=await window.showWarningMessage('Move '+items.length+' selected folders and all their contents to the Windows Recycle Bin?',{
+    const yes='Move to '+trash
+    const answer=await window.showWarningMessage('Move '+items.length+' selected folders and all their contents to the '+trash+'?',{
       modal:true,detail:items.map(({target,dir})=>target+'  ('+dir.bytes.toLocaleString()+' bytes)').join('\n')+
-        '\n\nConfirm these are your local, unshared, regenerable files. Close programs using them first. Windows controls recovery and space is only freed when items leave the bin.'
+        '\n\nConfirm these are your local, unshared, regenerable files. Close programs using them first. Your system controls recovery. Space is only freed when items leave the '+trash+'.'
     },yes)
     if (answer!==yes || !current()) return
     await window.withProgress({location:api.ProgressLocation.Notification,title:'Checking selected folders',cancellable:true},async(progress,token)=>{
@@ -100,10 +143,10 @@ async function recycle(api,index,picks,current,invalidate,allow=personal) {
       const stop=token.onCancellationRequested(()=>controller.abort())
       try {
         for (const item of items) {
-          if (token.isCancellationRequested || !available(item.target)) throw Error()
+          if (token.isCancellationRequested || !valid(item.target)) throw Error()
           progress.report({message:(moved+1)+' of '+items.length})
           await verify(index,item,controller.signal)
-          if (token.isCancellationRequested || !available(item.target)) throw Error()
+          if (!await allow(item.target,item.dir) || token.isCancellationRequested || !valid(item.target)) throw Error()
           attempted=true
           await workspace.fs.delete(api.Uri.file(item.target),{recursive:true,useTrash:true})
           moved++
@@ -112,9 +155,9 @@ async function recycle(api,index,picks,current,invalidate,allow=personal) {
     })
   } catch {
     if (attempted) invalidate()
-    return window.showWarningMessage('Stopped after '+moved+' confirmed moves. Check the Recycle Bin and rescan. Only unchanged local folders under your Windows profile qualify. Close open files and check for repository, shared or protected paths and disabled trash.')
+    return window.showWarningMessage('Stopped after '+moved+' confirmed moves. Check the '+trash+' and rescan. Only unchanged local folders under '+homeScope+' qualify. Close open files and terminals and check for repository, shared or protected paths and disabled trash.')
   }
   invalidate()
-  return window.showInformationMessage('Moved '+moved+' folders to the Recycle Bin. Scan again for updated totals.')
+  return window.showInformationMessage('Moved '+moved+' folders to the '+trash+'. Scan again for updated totals.')
 }
-module.exports={recycle,personal,canonical,inside,unsafe}
+module.exports={recycle,personal,localTarget,available,supported,trash,homeScope,canonical,inside,unsafe}

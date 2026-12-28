@@ -2,8 +2,8 @@
   "name": "agent-custodian",
   "displayName": "Agent Custodian",
   "icon": "icon.png",
-  "description": "Explore storage, inspect agent folders and preview cleanup candidates locally.",
-  "version": "1.4.0",
+  "description": "Explore storage, review cleanup candidates and confirm local cleanup on Linux, macOS and Windows.",
+  "version": "1.4.1",
   "publisher": "Finch13",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/akira69/agent-custodian.git", "directory": "vscode" },
@@ -31,10 +31,10 @@
     },
     "commands": [
       { "command": "agentCustodian.taskActivity", "title": "Agent Custodian · Manage Task Tracking" },
-      { "command": "agentCustodian.cleanWorktrees", "title": "Agent Custodian · Check and Remove Merged Worktrees" },
-      { "command": "agentCustodian.cleanArtifacts", "title": "Agent Custodian · Check and Recycle Local Artifacts" },
+      { "command": "agentCustodian.cleanWorktrees", "title": "Agent Custodian · Check and Remove Merged Worktrees", "enablement": "isWorkspaceTrusted && !remoteName && !isWeb && (isWindows || isLinux || isMac)" },
+      { "command": "agentCustodian.cleanArtifacts", "title": "Agent Custodian · Check and Recycle Local Artifacts", "enablement": "isWorkspaceTrusted && !remoteName && !isWeb && (isWindows || isLinux || isMac)" },
       { "command": "agentCustodian.checkSuperpowers", "title": "Agent Custodian · Check Superpowers Plans and Specs" },
-      { "command": "agentCustodian.recycleSelected", "title": "Agent Custodian · Move Selected Folders to Recycle Bin", "enablement": "isWindows && isWorkspaceTrusted && !remoteName" },
+      { "command": "agentCustodian.recycleSelected", "title": "Agent Custodian · Move Selected Folders to Trash or Recycle Bin", "enablement": "isWorkspaceTrusted && !remoteName && !isWeb && (isWindows || isLinux || isMac)" },
       { "command": "agentCustodian.importReceipt", "title": "Agent Custodian · Review Archive Receipt" },
       { "command": "agentCustodian.verifyRecovery", "title": "Agent Custodian · Verify Recovery Payload" },
       { "command": "agentCustodian.importInventory", "title": "Agent Custodian · Review Offline Inventory" },
@@ -55,7 +55,6 @@
     ],
     "menus": {
       "commandPalette": [
-        { "command": "agentCustodian.recycleSelected", "when": "isWindows" },
         { "command": "agentCustodian.revealFolder", "when": "false" }
       ],
       "view/item/context": [

@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Archive completed agent runs to a NAS and clean up stale git worktrees, merged branches, <code>node_modules</code>, package caches and logs. Review session history without deleting it.</b><br>
-  Works as a <code>/cleanup</code> skill in Claude Code, Codex, Cursor, Gemini CLI, OpenCode and GitHub Copilot, or as a standalone Python CLI.
+  Use the <a href="https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian">VS Code extension</a>, the standalone Python CLI or the <code>/cleanup</code> skill in Claude Code, Codex, Cursor, Gemini CLI, OpenCode and GitHub Copilot.
 </p>
 
 <p align="center">
@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="vscode/README.md#local-cleanup">VS Code cleanup</a> ·
   <a href="#selective-orbit-cache-cleanup-on-linux">Orbit caches</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="#inspect-storage">Diagnostics</a> ·
@@ -34,7 +35,9 @@ This independent project builds on [luchasarie/agent-cleanup](https://github.com
 
 **Upgrading from the fork?** Use this repository for future updates. The skill remains `/cleanup` and the CLI remains `agent_cleanup.py`. Use the same installer destination, review any local changes and run a fresh scan. The two installations share the same skill name and state directory.
 
-**New in 1.4.0** — Find [Orbit graph caches left by missing checkouts](#selective-orbit-cache-cleanup-on-linux). Preview them on Linux, then open the saved report in [VS Code](https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian) to see which graphs are eligible and why others are held. [Release notes and downloads](https://github.com/akira69/agent-custodian/releases/tag/v1.4.0).
+**New in 1.4.1** — [VS Code](https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian) now supports [confirmed local cleanup](vscode/README.md#local-cleanup) on Linux and macOS as well as Windows. Send eligible folders and ignored artifacts to Trash or the Recycle Bin. Removing a merged Git worktree is permanent and requires separate confirmation. [Release notes and downloads](https://github.com/akira69/agent-custodian/releases/tag/v1.4.1).
+
+Find [Orbit graph caches left by missing checkouts](#selective-orbit-cache-cleanup-on-linux). Preview them on Linux, then open the saved report in VS Code to see which graphs are eligible and why others are held.
 
 [Guided Multica setup](docs/multica-inventory.md#check-the-connection) is available in the CLI and VS Code. Custodian brings local Git, GitHub, worktree and storage findings together in a [combined review](#combined-review). Explore the same charts in the offline CLI report or the [VS Code extension](vscode/README.md#open-a-cleanup-review). Cleanup and recovery stay local to the originating installation. [Inventory reports](#opt-in-inventory-reports) are advisory only. They can be stale or incomplete and never authorize changes. Direct report publication, moving shared runs and restoring another installation’s archives are disabled. The earlier 2.x numbers belong to the original project.
 

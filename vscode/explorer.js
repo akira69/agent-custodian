@@ -2,6 +2,7 @@
 const path = require('node:path')
 const fs = require('node:fs/promises')
 const {buildPlan,preview:previewPlan} = require('./plan')
+const {supported,trash,recycle} = require('./recycle')
 
 const labels = ['Dependencies', 'Build output', 'Caches', 'Other']
 const clean = text => text.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�')
@@ -193,7 +194,7 @@ function reportTree(index, values, snapshot, samples=[]) {
     'Check for release artifacts and hand-built exports before rebuilding.',
     'Check the owning tool and close active sessions before clearing caches.']
   const cleanup = section('Cleanup','checklist',size(preview.bytes)+' to review',()=>[
-    {label:process.platform==='win32' ? 'Preview first · Recycle Bin requires confirmation' : 'Read-only · no cleanup authorized',icon:'shield',
+    {label:supported ? 'Preview first · Cleanup requires confirmation' : 'Read-only · no cleanup authorized',icon:'shield',
       tooltip:'Logical sizes only. Git status, active processes, holds and recovery are unverified.'},
     ...finishedPlans(),
     ...generatedReview(),
@@ -291,7 +292,7 @@ function createPanel(api,context,notify=()=>{}) {
   }
   async function gitCleanup(tree,scope) {
     if (tracking()) return
-    if (recycling || checking || !live()) return
+    if (!supported || recycling || checking || !live()) return
     if (!index) return api.window.showInformationMessage('Scan your main Git checkout first.')
     const original=index, batch=scans
     recycling=true
@@ -304,14 +305,14 @@ function createPanel(api,context,notify=()=>{}) {
   }
   async function recycleSelected() {
     if (tracking()) return
-    if (process.platform!=='win32' || recycling || !live()) return
-    if (selection?.count>10) return api.window.showWarningMessage('Choose up to ten folders for one Recycle Bin review.')
+    if (!supported || recycling || checking || !live()) return
+    if (selection?.count>10) return api.window.showWarningMessage('Choose up to ten folders for one '+trash+' review.')
     if (!selection?.count || !index) return api.window.showInformationMessage('Choose Cleanup → Select items for preview first.')
     const selected=selection, original=index, batch=scans
     const current=()=>live() && index===original && scans===batch && selection===selected
     recycling=true
     try {
-      await require('./recycle').recycle(api,original,selected,current,()=>{
+      await recycle(api,original,selected,current,()=>{
         if (batch===scans) { set([]); notify() }
       })
     } finally { recycling=false }
@@ -439,7 +440,7 @@ function createPanel(api,context,notify=()=>{}) {
       cleanup.expanded = true
       cleanup.children = ()=>[
         {...section('Selected for review','checklist',picked.count+' · '+size(picked.bytes),()=>[
-          ...(process.platform==='win32' ? [action('Move selected folders to Recycle Bin…','trash','agentCustodian.recycleSelected')] : []),
+          ...(supported ? [action('Move selected folders to '+trash+'…','trash','agentCustodian.recycleSelected')] : []),
           note('Automatic cleanup and purge blocked'),
           ...page(picked.selected,r=>({
             label:'#'+r.id+' · '+r.path,description:size(r.bytes),tooltip:r.reason,

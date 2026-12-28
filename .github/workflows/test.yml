@@ -45,7 +45,11 @@ jobs:
       - run: python -m unittest discover -s tests -v
 
   vscode:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     steps:
@@ -58,5 +62,9 @@ jobs:
           package-manager-cache: false
       - run: npm ci --prefix vscode/build --ignore-scripts --no-audit --no-fund
       - run: vscode/build/node_modules/.bin/tsc -p vscode/build
-      - run: node --test vscode/test/*.test.js
-      - run: python3 -I -B vscode/test/packaged.py
+      - if: runner.os == 'macOS'
+        run: node --test vscode/test/recycle.test.js vscode/test/gitCleanup.test.js vscode/test/explorer.test.js
+      - if: runner.os == 'Linux'
+        run: |
+          node --test vscode/test/*.test.js
+          python3 -I -B vscode/test/packaged.py

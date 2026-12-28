@@ -44,7 +44,7 @@ async function setup(t) {
   state.run=()=>recycle(api,index,state.picks,()=>state.live,()=>{state.invalidated=true},p=>dirs.includes(p))
   return state
 }
-test('exact selected Windows trash requests only after a modal with full paths',async t=>{
+test('exact selected trash requests only after a modal with full paths',async t=>{
   const h=await setup(t)
   h.picks=preview(buildPlan(h.index,[2,4,0,0,3,3,0]),[1])
   await h.run()
@@ -53,8 +53,58 @@ test('exact selected Windows trash requests only after a modal with full paths',
   assert.ok(!h.dialog.detail.includes(h.dirs[0]))
   assert.deepEqual(h.calls,[{uri:h.api.Uri.file(h.dirs[1]),options:{recursive:true,useTrash:true}}])
   assert.equal(h.invalidated,true)
-  if(process.platform!=='win32') assert.equal(personal(h.dirs[0]),false)
+  assert.match(h.messages[0],process.platform==='win32'?/Recycle Bin/:/Trash/)
 })
+
+for (const platform of ['linux','darwin']) test(platform+' permits only private home paths',()=>{
+  const home=platform==='linux'?'/home/dev':'/Users/dev'
+  const allowed=p=>personal(p,platform,home,{XDG_DATA_HOME:home+'/state'})
+  assert.ok(allowed(home+'/src/my project/.worktrees/done'))
+  assert.ok(allowed(home+'/src/local_artifacts/trace.log'))
+  assert.ok(allowed(home+'/src/.cache'))
+  for (const p of [home,home+'2/build','/tmp/build','build',home+'/../dev/build',
+    ...['.Trash','.Trash-501','.local/share/Trash','Public','Shared','Dropbox (Company)',
+      'OneDrive - Dev','Google Drive','iCloud Drive'].map(d=>home+'/'+d+'/build')])
+    assert.equal(allowed(p),false,p)
+  if(platform==='darwin') assert.equal(allowed(home+'/Library/CloudStorage/Box/src/build'),false)
+  else assert.equal(allowed(home+'/state/Trash/files/build'),false)
+  assert.equal(personal('/build',platform,'/',{}),false)
+  assert.equal(personal(home+'/build','freebsd',home,{}),false)
+})
+
+test('Windows scope still requires a personal system-drive path outside app and sync data',()=>{
+  const home='C:\\Users\\dev'
+  const allowed=p=>personal(p,'win32',home,{SystemDrive:'C:',OneDrive:home+'\\Cloud'})
+  assert.ok(allowed(home+'\\project\\build'))
+  for(const p of [home,home+'2\\build',home+'\\AppData\\build',home+'\\Cloud\\build','D:\\build'])
+    assert.equal(allowed(p),false,p)
+})
+
+test('native home guard rechecks ownership and permissions after confirmation',
+  {skip:process.platform==='win32'},async t=>{
+    const h=await setup(t)
+    const user=os.userInfo()
+    let uid=user.uid
+    t.mock.method(os,'userInfo',()=>({...user,uid,homedir:h.root}))
+    const run=()=>recycle(h.api,h.index,h.picks,()=>true,()=>{})
+    h.onConfirm=()=>fs.chmod(h.root,0o777)
+    await run()
+    assert.ok(h.dialog?.modal)
+    assert.deepEqual(h.calls,[])
+    await fs.chmod(h.root,0o700)
+    h.onConfirm=()=>{uid++}
+    await run()
+    assert.deepEqual(h.calls,[])
+    uid=user.uid
+    h.onConfirm=()=>fs.chmod(h.root,0o770)
+    await run()
+    assert.deepEqual(h.calls,[])
+    await fs.chmod(h.root,0o700)
+    h.onConfirm=undefined
+    await run()
+    assert.equal(h.calls.length,2)
+    assert.ok(h.calls.every(c=>c.options.useTrash))
+  })
 for (const [reason,change] of Object.entries({
   dismiss:h=>h.confirmed=false,
   disabled:h=>h.enabled=false,
@@ -64,6 +114,10 @@ for (const [reason,change] of Object.entries({
   stale:h=>h.onConfirm=()=>h.live=false,
   cancel:h=>h.cancel=true,
   open:h=>h.api.workspace.textDocuments.push({uri:h.api.Uri.file(path.join(h.dirs[1],'inner','x'))}),
+  terminal:h=>h.api.window.terminals=[{shellIntegration:{cwd:h.api.Uri.file(h.dirs[1])}}],
+  unknownTerminal:h=>h.api.window.terminals=[{}],
+  lateDisabled:h=>h.onConfirm=()=>{h.enabled=false},
+  lateRemote:h=>h.onConfirm=()=>{h.api.env.remoteName='ssh'},
   forged:h=>h.picks=JSON.parse(JSON.stringify(h.picks)),
   nested:h=>fs.writeFile(path.join(h.dirs[1],'inner','.hold'),''),
   share:h=>fs.writeFile(path.join(h.root,'.shared'),''),

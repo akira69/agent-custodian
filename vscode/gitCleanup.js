@@ -2,7 +2,7 @@
 const path=require('node:path')
 const fs=require('node:fs/promises')
 const {repository,inspectWorktree,inspectArtifact,Keep,same}=require('./gitChecks')
-const {personal,inside,unsafe,canonical}=require('./recycle')
+const {localTarget,available,supported,trash,homeScope,inside,unsafe,canonical}=require('./recycle')
 const {Inventory}=require('./dist/inventory')
 const {scan}=require('./dist/scanner')
 const {size}=require('./dashboard')
@@ -16,12 +16,6 @@ function relative(item) {
 }
 async function absent(file) {
   try { await fs.lstat(file);return false } catch(e) { if(e.code==='ENOENT') return true;throw e }
-}
-function available(api,target) {
-  const open=[...api.workspace.textDocuments,...(api.workspace.workspaceFolders||[])]
-  return !open.some(({uri})=>uri.scheme==='file' && (same(target,uri.fsPath)||inside(target,uri.fsPath))) &&
-    !api.window.terminals?.some(t=>!t.exitStatus && (!t.shellIntegration?.cwd ||
-      same(target,t.shellIntegration.cwd.fsPath)||inside(target,t.shellIntegration.cwd.fsPath)))
 }
 async function identity(index,item,tree) {
   for(let d=item;d;d=d.parent) check(!d.activity?.hold,'Unresolved task activity. Review before cleanup')
@@ -127,10 +121,10 @@ function reason(error) {
   return error instanceof Keep ? error.message : 'Could not verify local Git or filesystem state'
 }
 
-async function cleanup(api,index,tree,current,invalidate,allow=personal,scope) {
+async function cleanup(api,index,tree,current,invalidate,allow=localTarget,scope) {
   const {window,workspace}=api
   const root=index.folder
-  const valid=()=>current() && workspace.isTrusted && !api.env.remoteName && api.env.uiKind===api.UIKind.Desktop
+  const valid=()=>supported && current() && workspace.isTrusted && !api.env.remoteName && api.env.uiKind===api.UIKind.Desktop
   let attempted=false, moved=0
   const progress=(title,task)=>window.withProgress({location:api.ProgressLocation.Notification,title,cancellable:true},async(p,token)=>{
     const controller=new AbortController()
@@ -169,7 +163,7 @@ async function cleanup(api,index,tree,current,invalidate,allow=personal,scope) {
         p.report({message:(rows.length+1)+' of '+selected.length})
         try {
           const result=await inspect(api,index,repo,o.item,base,tree,signal)
-          check(allow(result.target),result.detail+' · review only outside local Windows profile')
+          check(await allow(result.target,o.item),result.detail+' · requires an unshared local path under '+homeScope)
           rows.push({...o,detail:result.detail,result})
         } catch(e) { rows.push({...o,detail:'Keep · '+reason(e)}) }
       }
@@ -188,10 +182,10 @@ async function cleanup(api,index,tree,current,invalidate,allow=personal,scope) {
       placeHolder:'Choose exactly which items to remove. You will confirm the full paths next.'})
     if (!picks?.length || !valid()) return
     check(new Set(picks).size===picks.length && picks.every(o=>eligible.includes(o)))
-    const yes=tree?'Remove Worktrees':'Move to Recycle Bin'
+    const yes=tree?'Remove Worktrees':'Move to '+trash
     const detail=picks.map(o=>o.result.target+'\n'+o.detail+' · '+size(o.item.bytes)).join('\n\n')
-    const warning=tree?'Git permanently removes these checkouts and their registrations. Branches stay. No Recycle Bin or undo.':
-      'Windows controls Recycle Bin recovery. Ignored files can still be unique. Confirm these outputs can be recreated.'
+    const warning=tree?'Git permanently removes these checkouts and their registrations. Branches stay. No '+trash+' or undo.':
+      'Your system controls '+trash+' recovery. Ignored files can still be unique. Confirm these outputs can be recreated.'
     const answer=await window.showWarningMessage(yes+' · '+picks.length+' selected?',{modal:true,
       detail:detail+'\n\n'+warning+' Close other tools. Confirm these are private, inactive local items.'},yes)
     if (answer!==yes || !valid()) return
@@ -202,7 +196,7 @@ async function cleanup(api,index,tree,current,invalidate,allow=personal,scope) {
         const fresh=await repository(root,signal)
         const now=await inspect(api,index,fresh,item,base,tree,signal)
         check(now.target===result.target && now.fingerprint===result.fingerprint && now.detail===result.detail &&
-          now.ref===result.ref && now.head===result.head && allow(now.target))
+          now.ref===result.ref && now.head===result.head && await allow(now.target,item))
         check(available(api,now.target) && live(),'Selection cancelled or now active')
         if (!tree) check(workspace.getConfiguration('files').get('enableTrash')===true,'Trash disabled')
         attempted=true
@@ -212,7 +206,7 @@ async function cleanup(api,index,tree,current,invalidate,allow=personal,scope) {
       }
     })
     if (attempted) invalidate()
-    return window.showInformationMessage((tree?'Removed worktrees: ':'Sent to Recycle Bin: ')+moved+'. Scan again to update totals.')
+    return window.showInformationMessage((tree?'Removed worktrees: ':'Sent to '+trash+': ')+moved+'. Scan again to update totals.')
   } catch(e) {
     if (attempted) invalidate()
     return window.showWarningMessage('Stopped. '+reason(e)+'. Completed: '+moved+'. Check the folders and rescan.')

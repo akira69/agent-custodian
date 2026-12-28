@@ -1,8 +1,8 @@
-# Building and checking Agent Custodian 1.4.0
+# Building and checking Agent Custodian 1.4.1
 
 Set the test temp directory to a disposable local folder outside protected paths, agent roots and Git trees. A protected ancestor will correctly block even the mock provider positive controls.
 
-Use Node 20+, npm, Git and Python 3 on the build machine. The Git integration suite creates disposable repositories, runs a non-forced removal of a synthetic linked checkout and mocks Windows trash. Desktop scans need only VS Code. The two Git commands also need installed Git. The root of the source repository is the working directory for these commands.
+Use Node 20+, npm, Git and Python 3 on the build machine. The Git integration suite creates disposable repositories, runs a non-forced removal of a synthetic linked checkout and simulates VS Code Trash and Recycle Bin requests. Desktop scans need only VS Code. The two Git commands also need installed Git. The root of the source repository is the working directory for these commands.
 
 ```sh
 npm ci --prefix vscode/build --ignore-scripts
@@ -12,7 +12,7 @@ python3 -I -B vscode/test/packaged.py
 python3 -I -B vscode/package_vsix.py
 ```
 
-The Python script writes an exclusive, deterministic agent-custodian-1.4.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising both report viewers. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
+The Python script writes an exclusive, deterministic agent-custodian-1.4.1.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising both report viewers. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
 
 ## Desktop acceptance
 
@@ -20,7 +20,11 @@ Install the same checksum on Windows x64, macOS arm64 and Linux x64 with isolate
 
 Use `node vscode/test/native.js PATH_TO_EXTRACTED_EXTENSION_DIRECTORY` with a disposable extraction. Confirm 383 bytes, four files, three subfolders, two exclusions and refusal of the linked selection. Exercise cancellation, retry, a missing folder, a directory replaced between selection and traversal, progress below 1,000 entries, and a scan beyond 250,000 files. Verify diagnostics never include synthetic names. Confirm totals manually in the Explorer report when an interactive session is available.
 
-Path and identity rechecks can detect many changes but cannot prevent a concurrent path swap between two filesystem operations. A passing test does not establish atomic containment. Limit this preview to trusted, stable local folders.
+Path and identity rechecks can detect many changes but cannot prevent a concurrent path swap between two filesystem operations. A passing test does not establish atomic containment. Limit cleanup to trusted, stable local folders.
+
+### Local cleanup on each desktop
+
+Use disposable fixtures under the test account’s home, outside synced and shared locations. Keep the ordinary scan fixture outside any Git checkout. Check that cancelling the modal leaves all files intact. Confirm one eligible stale build folder and one ignored artifact separately. Verify both appear in the system Trash or Recycle Bin and restore them. Disable `files.enableTrash` and verify neither can be moved. In a separate synthetic repository, confirm removal of one clean merged linked worktree. Verify the branch and main checkout remain. Repeat with an ignored file created while the modal is open and verify the worktree stays. Confirm remote and untrusted windows cannot run these actions.
 
 ## Multica setup
 

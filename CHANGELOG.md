@@ -1,5 +1,11 @@
 # Agent Custodian changelog
 
+## 1.4.1 · 2026-12-28
+
+- VS Code on Linux and macOS now supports the same confirmed local cleanup as Windows. Eligible folders and ignored artifacts go to Trash. Merged worktree removal requires separate confirmation and keeps the branch.
+- Cleanup checks ownership, permissions and filesystem boundaries under your Linux or macOS home directory. Close terminals using the selected folders before confirming.
+- The CLI and skill now report 1.4.1. Run a fresh scan before applying a plan from an earlier version.
+
 ## 1.4.0 · 2026-12-27
 
 ### Linux CLI

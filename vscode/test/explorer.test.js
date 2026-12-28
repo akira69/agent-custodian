@@ -227,6 +227,8 @@ test('read-only selections exclude active work and reset on new scans',async t=>
   await commands['agentCustodian.previewPlan']()
   const selected=get('Cleanup','Selected for review')
   assert.equal(selected.description,'1 · 27 B')
+  const action=panel.children(selected).find(row=>row.command?.command==='agentCustodian.recycleSelected')
+  assert.match(action.label,process.platform==='win32'?/Recycle Bin/:/Trash/)
   const checks=panel.children(panel.children(selected).find(r=>r.label.startsWith('#')))
   assert.equal(checks.length,11)
   assert.match(panel.item(checks[0]).accessibilityInformation.label,/Blocked.*expiry/)
@@ -234,6 +236,48 @@ test('read-only selections exclude active work and reset on new scans',async t=>
   panel.set([])
   assert.deepEqual(panel.children(),[])
 })
+
+test('all cleanup commands are enabled on the three trusted local desktops',()=>{
+  const {commands,menus}=require('../package.json').contributes
+  for(const id of ['recycleSelected','cleanWorktrees','cleanArtifacts']) {
+    const entry=commands.find(c=>c.command==='agentCustodian.'+id)
+    assert.equal(entry.enablement,'isWorkspaceTrusted && !remoteName && !isWeb && (isWindows || isLinux || isMac)')
+    assert.ok(!menus.commandPalette.some(c=>c.command===entry.command))
+  }
+})
+
+test('desktop Trash command uses the current selection and invalidates it after a move',
+  {skip:process.platform==='win32'},async t=>{
+    const {root,api,panel,get,commands}=await fixture(t,{'build/out':27})
+    const target=path.join(root,'build')
+    const old=new Date('2020-01-01')
+    for(const p of [path.join(target,'out'),target]) fs.utimesSync(p,old,old)
+    const user=os.userInfo()
+    t.mock.method(os,'userInfo',()=>({...user,homedir:root}))
+    const calls=[]
+    Object.assign(api.workspace,{textDocuments:[],fs:{delete:(uri,opts)=>calls.push([uri.fsPath,opts])}})
+    let index,values
+    const rows=await refresh(api,new AbortController().signal,'folder',(i,v)=>{index=i;values=v})
+    panel.set(rows,index,values)
+    api.workspace.getConfiguration=()=>({get:key=>key==='enableTrash'})
+    api.window.showQuickPick=options=>options
+    api.window.showInformationMessage=()=>{}
+    await commands['agentCustodian.previewPlan']()
+    const action=get('Cleanup','Selected for review','Move selected folders to Trash…')
+    const dialogs=[]
+    api.window.showWarningMessage=(message,options,yes)=>{
+      dialogs.push({message,options})
+      return dialogs.length===2?yes:undefined
+    }
+    const run=commands[action.command.command]
+    await run()
+    assert.deepEqual(calls,[])
+    assert.equal(dialogs[0].options.modal,true)
+    assert.ok(dialogs[0].options.detail.includes(target))
+    await run()
+    assert.deepEqual(calls,[[target,{recursive:true,useTrash:true}]])
+    assert.deepEqual(panel.children(),[])
+  })
 
 test('generated runs only accept an empty marker and preserve shared holds',async t=>{
   const {get}=await fixture(t,{'agent-runs/job/a/.archive-ready':0,'agent-runs/job/a/.shared':0,

@@ -58,9 +58,43 @@ test('approved clean merged linked worktree removal keeps branch and primary che
   assert.equal(h.git('rev-parse','feature'),original)
   assert.equal(h.git('worktree','list','--porcelain').split('worktree ').length,2)
   assert.equal(h.invalidated,true)
-  assert.ok(h.modal.modal && h.modal.detail.includes(h.tree) && h.modal.detail.includes('No Recycle Bin'))
+  assert.ok(h.modal.modal && h.modal.detail.includes(h.tree))
+  assert.match(h.modal.detail,process.platform==='win32'?/No Recycle Bin or undo/:/No Trash or undo/)
   assert.equal(h.trash.length,0)
 })
+
+test('native Git cleanup enforces the user home for both actions and rechecks it after consent',
+  {skip:process.platform==='win32'},async t=>{
+    const h=await project(t)
+    const user=os.userInfo()
+    let home=path.dirname(h.root)
+    t.mock.method(os,'userInfo',()=>({...user,homedir:home}))
+    const run=async tree=>cleanup(h.api,await h.measure(),tree,()=>true,()=>{})
+    for(const tree of [true,false]) {
+      h.pick=tree?['done']:['trace.log']
+      home=h.root+'-other'
+      h.modal=undefined
+      await run(tree)
+      assert.equal(h.modal,undefined)
+      home=path.dirname(h.root)
+      h.before=()=>{home=h.root+'-other'}
+      await run(tree)
+      assert.ok(h.modal?.modal,h.messages.join(' '))
+      if(tree) assert.ok(fs.existsSync(h.tree))
+      assert.deepEqual(h.trash,[])
+      home=path.dirname(h.root)
+      h.before=undefined
+      await run(tree)
+      if(tree) {
+        assert.equal(fs.existsSync(h.tree),false)
+        assert.ok(h.git('rev-parse','feature'))
+      } else {
+        assert.equal(h.trash.length,1)
+        assert.deepEqual(h.trash[0].options,{recursive:false,useTrash:true})
+        assert.match(h.messages.join(' '),/Move to Trash/)
+      }
+    }
+  })
 
 test('dirty, locked, unmerged, ignored and hidden changes stay protected',async t=>{
   const h=await project(t)
@@ -123,6 +157,25 @@ test('only selected ignored artifact files and subfolders go to simulated trash'
   assert.ok(h.trash.every(r=>r.options.useTrash))
   assert.ok(!h.modal.detail.includes('draft.txt'))
   assert.ok(h.invalidated)
+})
+
+test('disabled Trash or a provider refusal stops artifact cleanup without permanent deletion',async t=>{
+  const h=await project(t,false)
+  h.pick=['output','trace.log']
+  let enabled=true
+  h.api.workspace.getConfiguration=()=>({get:()=>enabled})
+  h.before=()=>{enabled=false}
+  await h.run(false)
+  assert.ok(h.modal?.modal)
+  assert.deepEqual(h.trash,[])
+  h.before=undefined
+  enabled=true
+  h.api.workspace.fs.delete=(uri,options)=>{h.trash.push(options);throw Error('Unavailable')}
+  await h.run(false)
+  assert.equal(h.trash.length,1)
+  assert.equal(h.trash[0].useTrash,true)
+  assert.ok(h.invalidated)
+  for(const name of h.pick) assert.ok(fs.existsSync(path.join(h.artifacts,name)))
 })
 
 test('changes, new tracked files and an open Superpowers plan block artifact moves',async t=>{
@@ -273,7 +326,7 @@ for (const [reference,suffix] of [
   h.pick=['worker.log']
   await cleanup(h.api,index,false,()=>true,()=>{},()=>false,sibling?'leftovers':undefined)
   assert.ok(h.messages.some(m=>m?.endsWith('worker.log — Keep · Git-ignored local output · confirm it can be regenerated'+
-    suffix+' · review only outside local Windows profile')),h.messages.join(' '))
+    suffix+' · requires an unshared local path under '+require('../recycle').homeScope)),h.messages.join(' '))
   assert.equal(h.modal,undefined)
   assert.deepEqual(h.trash,[])
 })
@@ -315,7 +368,8 @@ for (const count of [1,2]) test('finished plan confirmation shows status once pe
     assert.equal(description,sizes[name]+' · finished plan')
     return path.join(h.artifacts,name)+'\nGit-ignored local output · confirm it can be regenerated · finished plan · '+sizes[name]
   })
-  assert.equal(h.modal.detail,rows.join('\n\n')+'\n\nWindows controls Recycle Bin recovery. Ignored files can still be unique. '+
+  const bin=process.platform==='win32'?'Recycle Bin':'Trash'
+  assert.equal(h.modal.detail,rows.join('\n\n')+'\n\nYour system controls '+bin+' recovery. Ignored files can still be unique. '+
     'Confirm these outputs can be recreated. Close other tools. Confirm these are private, inactive local items.')
   assert.deepEqual(h.trash,[])
 })
