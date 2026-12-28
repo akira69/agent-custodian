@@ -32,4 +32,6 @@ Open a saved JSON report and run **Agent Custodian · Show Cleanup Review** to f
 
 ![Offline HTML dashboard showing disk allocation, package caches, duplicate files and review filters](https://raw.githubusercontent.com/akira69/agent-custodian/main/assets/screenshots/html-review.png)
 
+For Multica workers that give each issue its own scratch directory, use the [CLI to verify checkout ownership](https://github.com/akira69/agent-custodian/blob/main/docs/multica-inventory.md#confirming-a-batch-on-a-busy-worker) while unrelated jobs run.
+
 [Scan settings](https://github.com/akira69/agent-custodian/blob/main/docs/vscode.md#multiple-folders-and-scan-settings) · [Create a report](https://github.com/akira69/agent-custodian/blob/main/docs/space.md) · [Release notes](https://github.com/akira69/agent-custodian/blob/main/CHANGELOG.md) · [Report an issue](https://github.com/akira69/agent-custodian/issues)

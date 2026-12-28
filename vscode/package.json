@@ -3,7 +3,7 @@
   "displayName": "Agent Custodian",
   "icon": "icon.png",
   "description": "Explore storage, review cleanup candidates and confirm local cleanup on Linux, macOS and Windows.",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "publisher": "Finch13",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/akira69/agent-custodian.git", "directory": "vscode" },
