@@ -108,7 +108,7 @@ def _path(value):
 def load_profile(path):
     _outside_repo(path)
     profile = _read(path)
-    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "worker_reviews", "worker_release", "multica_connection"}
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "worker_reviews", "worker_release", "multica_connection", "worker_scratch_layout"}
             or type(profile.get("version")) is not int or profile["version"] != 1
             or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
             or not isinstance(profile.get("multica", False), bool)):
@@ -121,6 +121,11 @@ def load_profile(path):
         multica_setup.validate(profile["multica_connection"])
     if "worker_roots" in profile:
         worker_roots.validate(profile["worker_roots"])
+    if "worker_scratch_layout" in profile and (
+        profile["worker_scratch_layout"] != "issue-prefix-v1" or not profile.get("worker_reviews")
+        or sorted(r["role"] for r in profile.get("worker_roots", [])) != ["scratch", "system"]
+    ):
+        raise ValueError("Issue scratch layout requires nominated reviews and one system and scratch root")
     if "worker_reviews" in profile:
         import worker_review
         worker_review.validate(profile)

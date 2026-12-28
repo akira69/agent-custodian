@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -319,7 +320,65 @@ def _job(run, issues, roots, errors):
     return job
 
 
-def confirmation_scope(reviews, runs, issues, errors):
+def _issue_partition(run, runs, issues, reviews, roots):
+    """Prove a separate namespace on an explicitly issue-partitioned worker."""
+    system, = [r for r in roots if r["role"] == "system"]
+    scratch, = [r for r in roots if r["role"] == "scratch"]
+    if (len(roots) != 2 or run.get("status") != "running"
+            or not all(_id(run.get(k)) for k in ("id", "workspace_id", "issue_id", "agent_id"))
+            or run.get("runtime_host", system["host"]) != system["host"]
+            or any(run.get(k) for k in ("retry", "pending", "handoff", "review_open"))):
+        return False
+    label = issues[run["issue_id"]]["identifier"]
+    if not isinstance(label, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*-[0-9]+", label):
+        return False
+    work = run["work_dir"]
+    binding = _bind(work, [system])
+    parent = Path(work).parent
+    if parent == Path(system["root"]):
+        return False
+    # The marker may name the first task in a reused workspace. Match it to
+    # the complete roster, never to a suffix in the directory name.
+    fd = os.open(parent, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if (os.fstat(fd).st_ino != binding["lineage"][-2]
+                or worker_roots.LinuxProbe().mount_id(fd) != system["identity"][0]):
+            return False
+        marker = os.open(".task_owner", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+        with os.fdopen(marker, "rb") as stream:
+            st = os.fstat(marker)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not 0 < st.st_size <= 4096:
+                return False
+            owner = json.loads(stream.read(4097), object_pairs_hook=queue_core._unique)
+    finally:
+        os.close(fd)
+    if not isinstance(owner, dict) or not _id(owner.get("task_id")):
+        return False
+    original = runs[owner["task_id"]]
+    if (owner["workspace_id"] != run["workspace_id"] or _bind(work, [system]) != binding
+            or any(original[k] != run[k] for k in ("issue_id", "runtime_id", "workspace_id", "work_dir"))):
+        return False
+    # Check every top-level partition through the pin. A stray file, alias
+    # or nested mount makes this layout unsuitable for inferring claims.
+    fd = os.open(".", os.O_DIRECTORY | os.O_RDONLY, dir_fd=scratch["fd"])
+    try:
+        names = os.listdir(fd)
+    finally:
+        os.close(fd)
+    for name in names:
+        if not re.fullmatch(r"[A-Z][A-Z0-9]*-[0-9]+\.[A-Za-z0-9_-]+", name):
+            return False
+        _bind(str(Path(scratch["root"]) / name), [scratch])
+    for spec in reviews:
+        target = issues[spec["issue_id"]]["identifier"]
+        parts = Path(spec["path"]).relative_to(scratch["root"]).parts
+        if (len(parts) < 2 or parts[0] not in names or parts[0].partition(".")[0] != target
+                or target == label or runs[spec["run_id"]]["workspace_id"] != run["workspace_id"]):
+            return False
+    return True
+
+
+def confirmation_scope(reviews, runs, issues, errors, *, issue_roots=None):
     """Fingerprint nominated histories and cross-issue claims on every complete roster."""
     issue_ids = {s["issue_id"] for s in reviews}
     runtime_ids = {s["runtime_id"] for s in reviews}
@@ -339,15 +398,28 @@ def confirmation_scope(reviews, runs, issues, errors):
         ):
             continue
         runtime = run.get("runtime_id")
+        located = isinstance(scratch, list) and len(claims) == len(dirs)
+        if issue_roots and runtime in runtime_ids and not selected and not shared:
+            try:
+                if "scratch_dirs" not in run:
+                    located = _issue_partition(run, runs, issues, reviews, issue_roots)
+                elif located:
+                    for path in dirs:
+                        _bind(path, issue_roots)
+            except (KeyError, IndexError, TypeError, OSError, ValueError, RecursionError):
+                located = False
         if (selected or shared or not _id(runtime)
                 or run.get("status") not in {"queued", "pending", "scheduled", "running", "started", "in_progress"}
                 or any(".." in q.parts for q in claims)
-                or (runtime in runtime_ids and (not isinstance(scratch, list) or len(claims) != len(dirs)))):
+                or (runtime in runtime_ids and not located)):
             errors.add("unresolved_writer")
-    return queue_core._digest([relevant, {key: issues.get(key) for key in issue_ids}])
+    scope = [relevant, {key: issues.get(key) for key in issue_ids}]
+    if issue_roots:
+        scope.append("issue-prefix-v1")
+    return queue_core._digest(scope)
 
 
-def collect(roots: list, client, clock, *, confirmations=None) -> dict:
+def collect(roots: list, client, clock, *, confirmations=None, issue_scratch=False) -> dict:
     """For confirmations the caller brackets hashing with two complete roster reads."""
     start = clock()
     errors = set()
@@ -367,7 +439,9 @@ def collect(roots: list, client, clock, *, confirmations=None) -> dict:
         job["reasons"].update(local)
         jobs.append(job)
     if confirmations:
-        revision = confirmation_scope(confirmations, runs, issues, errors)
+        revision = confirmation_scope(
+            confirmations, runs, issues, errors, issue_roots=roots if issue_scratch else None
+        )
     else:
         _, _, _, confirmed = _snapshot(client, errors, observations)
         if confirmed != revision:

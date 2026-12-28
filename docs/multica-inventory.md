@@ -311,10 +311,32 @@ keep the batch.
    ```
 
 The confirmations scan reads the entire roster before and after comparison.
-It tracks the nominated histories and overlapping claims across issues.
-A writer with no known runtime or an unlocated writer on the same runtime
-blocks confirmation. A remote job unrelated to the batch can finish while
-the checks run. Read the general coverage warnings even if the exact checks pass.
+It tracks the nominated histories and overlapping claims across issues. By
+default, an unknown runtime or missing scratch list on the same runtime blocks
+confirmation. Read the general coverage warnings even when exact checks pass.
+
+### Confirming a batch on a busy worker
+
+For workers that reserve separate scratch directories per issue, set
+`"worker_scratch_layout": "issue-prefix-v1"` in the private queue profile.
+Use this option only when jobs write within their own issue partition and
+the nominated folders have no cross-issue consumers. If jobs share scratch
+directories or can write anywhere, leave it unset. This convention cannot
+enforce isolation. Check open handles and links, including Git alternates,
+worktrees and local remotes, before any removal.
+
+The profile needs nominated reviews, one pinned system root and one pinned
+scratch root. Each top-level scratch directory must have an issue identifier
+and suffix such as `BUILD-42.a1b2c3`. A nominated path must be inside the
+matching issue directory. For a running job without a scratch list, Custodian
+checks its system work directory and the adjacent `.task_owner` record
+against the live run history. A reused directory must map back to the same
+issue, workspace, runtime and path. Unknown owners, ambiguous directories,
+unlocated queued jobs and overlapping claims still block clearance.
+
+Use the same private profile for the request and subsequent confirmation.
+Changing the layout invalidates the previous approval. General inventory
+scans still report missing data. The option never performs cleanup.
 
 Replies expire after 24 hours. A changed target history, edited comment, new writer,
 incomplete history or mismatched identity requires another review. A

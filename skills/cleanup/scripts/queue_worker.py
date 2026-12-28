@@ -60,7 +60,12 @@ def _scan(profile, client):
     roots = profile.get("_worker_roots")
     if not roots:
         raise ValueError("missing_worker_roots")
-    scope = {"confirmations": profile["worker_reviews"]} if profile.get("_confirmations") else {}
+    scope = {}
+    layout = profile.get("worker_scratch_layout") == "issue-prefix-v1"
+    if profile.get("_confirmations") or (layout and (profile.get("_release_request") or "worker_release" in profile)):
+        scope["confirmations"] = profile["worker_reviews"]
+        if layout:
+            scope["issue_scratch"] = True
     evidence = multica_live.collect(roots, client, time.time, **scope)
     jobs = evidence.pop("jobs")
     profile.setdefault("_scan_cache", {})["worker"] = evidence

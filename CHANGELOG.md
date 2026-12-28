@@ -1,5 +1,9 @@
 # Agent Custodian changelog
 
+## Unreleased
+
+- Multica checkout reviews can verify unrelated running jobs on workers with [separate scratch directories per issue](docs/multica-inventory.md#confirming-a-batch-on-a-busy-worker). The default still holds a batch when scratch paths are missing.
+
 ## 1.4.3 · 2026-12-28
 
 - The VS Code Marketplace page now shows the project logo, folder dashboard, cleanup preview and offline HTML report. Follow the visual walkthrough or open the complete extension manual from the listing.
