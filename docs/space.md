@@ -2,7 +2,7 @@
 
 [All guides](README.md) · [Agent Custodian](../README.md)
 
-[See the browser report](visual-guide.md#read-an-offline-html-report) or [open a saved review in VS Code](../vscode/README.md#open-a-cleanup-review).
+[See the browser report](visual-guide.md#read-an-offline-html-report) or [open a saved review in VS Code](vscode.md#open-a-cleanup-review).
 
 ## Find disk space on macOS and Linux
 

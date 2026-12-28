@@ -6,8 +6,8 @@
 
 | I want to… | Start here |
 | --- | --- |
-| Explore a project without using a terminal | [Scan a folder in VS Code](visual-guide.md#scan-a-folder-in-vs-code) · [Extension manual](../vscode/README.md) |
-| Read a report someone sent me | [Explore an offline HTML report](visual-guide.md#read-an-offline-html-report) · [Open JSON in VS Code](../vscode/README.md#open-a-cleanup-review) |
+| Explore a project without using a terminal | [Scan a folder in VS Code](visual-guide.md#scan-a-folder-in-vs-code) · [Extension manual](vscode.md) |
+| Read a report someone sent me | [Explore an offline HTML report](visual-guide.md#read-an-offline-html-report) · [Open JSON in VS Code](vscode.md#open-a-cleanup-review) |
 | Install the CLI or the `/cleanup` skill | [Installation](install.md) · [Choose a client](install.md#choose-a-client) · [Windows setup](install.md#native-windows-experimental) |
 | Scan and preview before changing files | [First scan](cleanup.md) · [Terminal review](cleanup.md#review-in-a-terminal) · [Limit the scan to specific agents](cleanup.md#limit-a-scan-to-selected-clients) |
 

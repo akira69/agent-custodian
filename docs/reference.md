@@ -92,4 +92,4 @@ The combined queue requires `--github --remote` throughout and separate preview 
 
 ---
 
-[Scan a project](cleanup.md) · [VS Code cleanup checks](../vscode/README.md#local-cleanup)
+[Scan a project](cleanup.md) · [VS Code cleanup checks](vscode.md#local-cleanup)

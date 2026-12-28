@@ -19,6 +19,10 @@ PRs that add an agent's worktree or log location are welcome. Please include a l
 
 GitHub renders these Markdown files directly. Keep the repository README short and link new tasks from the [guide index](README.md). Use relative links and check headings when moving sections. Include linked guides and screenshots in CLI bundles.
 
+### VS Code Marketplace
+
+Edit [`vscode/README.md`](../vscode/README.md) for the public listing and [`docs/vscode.md`](vscode.md) for the full manual. The [packager](../vscode/package_vsix.py) copies the listing into the VSIX unchanged. Use absolute HTTPS links for guides and PNG images in the listing. Check those links before publishing. Updating the Marketplace description requires publishing a new extension version.
+
 For screenshots, use a disposable project and a private report with sample data. Check visible paths, account names, tokens and notifications before committing images. Store screenshots in `assets/screenshots/` and describe the relevant controls in text.
 
 ---

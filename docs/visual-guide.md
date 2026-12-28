@@ -24,7 +24,7 @@ Expand **Cleanup** and choose **Select items for preview**. Select only folders 
 
 In this example, **OK** puts two folders under **Selected for review**. It leaves both on disk. Check for local edits and unique build outputs before continuing.
 
-Moving folders to **Trash** or the **Recycle Bin** requires separate confirmation. Review the full paths in that dialog. **Removing a merged Git worktree is permanent** and uses a separate Git check. See [local cleanup requirements](../vscode/README.md#local-cleanup) for protected paths and other reasons an action may be unavailable.
+Moving folders to **Trash** or the **Recycle Bin** requires separate confirmation. Review the full paths in that dialog. **Removing a merged Git worktree is permanent** and uses a separate Git check. See [local cleanup requirements](vscode.md#local-cleanup) for protected paths and other reasons an action may be unavailable.
 
 ## Read an offline HTML report
 
@@ -42,4 +42,4 @@ Open a trusted report in a browser with JavaScript enabled. It works offline. Yo
 
 ![The browser report filtered to four caches, each marked Needs investigation with a reason and allocated size](../assets/screenshots/html-filter.png)
 
-The browser never performs cleanup. To create a report, follow the [disk space guide](space.md#find-disk-space-on-macos-and-linux) for macOS or Linux, or the [combined review guide](queue.md) for a profile that includes Git and project data. To view a saved JSON snapshot instead, use [Show Cleanup Review in VS Code](../vscode/README.md#open-a-cleanup-review).
+The browser never performs cleanup. To create a report, follow the [disk space guide](space.md#find-disk-space-on-macos-and-linux) for macOS or Linux, or the [combined review guide](queue.md) for a profile that includes Git and project data. To view a saved JSON snapshot instead, use [Show Cleanup Review in VS Code](vscode.md#open-a-cleanup-review).

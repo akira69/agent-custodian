@@ -1,5 +1,11 @@
 # Agent Custodian changelog
 
+## 1.4.3 · 2026-12-28
+
+- The VS Code Marketplace page now shows the project logo, folder dashboard, cleanup preview and offline HTML report. Follow the visual walkthrough or open the complete extension manual from the listing.
+- The GitHub README now links to task-specific guides for installation, disk usage, Git cleanup, recovery and archiving.
+- The CLI adds storage maintenance commands for resumable file archives, offline QCOW2 compaction and Unreal cache review. The CLI and skill now report 1.4.3. Run a fresh scan after upgrading.
+
 ## 1.4.2 · 2026-12-28
 
 - VS Code protects hidden files and documents inside ignored artifact folders. Filtered plans and specs suppress finished-work and leftover suggestions. Scan progress and the dashboard use the same size formatter.

@@ -8,7 +8,7 @@
 
 1. Install [Agent Custodian by Finch13](https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian) or download the VSIX from the [latest release](https://github.com/akira69/agent-custodian/releases/latest).
 2. In a trusted local desktop window, open the Command Palette and run **Agent Custodian · Scan Folder**. Scanning is read-only.
-3. Expand **Cleanup** to review candidates. Check the full paths before confirming an action. [See the safety checks](../vscode/README.md#local-cleanup).
+3. Expand **Cleanup** to review candidates. Check the full paths before confirming an action. [See the safety checks](vscode.md#local-cleanup).
 
 ## Python CLI and agent skill
 
