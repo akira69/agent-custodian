@@ -70,9 +70,9 @@ def _info(path):
     return {"virtual_bytes": info["virtual-size"], "snapshots": info.get("snapshots", [])}
 
 
-def _dependencies(path, opts):
+def _dependencies(path, opts, snapshots=()):
     pins = opts.refresh_pins() if hasattr(opts, "refresh_pins") else opts.pin
-    deps = dependency_evidence(path, opts.dev_root, opts.active, pins)
+    deps = dependency_evidence(path, opts.dev_root, opts.active, pins, snapshots=snapshots)
     for directory in path.parents:
         for marker in sorted(HOLDS):
             try:
@@ -86,8 +86,8 @@ def _dependencies(path, opts):
 def _inspect(path, opts):
     identity = _identity(path)
     _closed(path)
-    deps = _dependencies(path, opts)
     info = _info(path)
+    deps = _dependencies(path, opts, info["snapshots"])
     estimate = json.loads(_qemu("measure", "--output=json", "-f", "qcow2", "-O", "qcow2", path))
     if _identity(path) != identity:
         raise ValueError(f"Image changed during inspection: {path}")
@@ -324,7 +324,7 @@ def _install(paths, rows, tx, opts, verifier):
         for path, row, item in zip(paths, rows, tx["items"]):
             backup, candidate = _siblings(path, tx["token"])
             _stable(path, row)
-            if _dependencies(path, opts) != row["dependencies"]:
+            if _dependencies(path, opts, row["snapshots"]) != row["dependencies"]:
                 raise ValueError(f"Dependencies changed: {path}")
             if _identity(candidate)[1] != item["new_inode"]:
                 raise ValueError(f"Staged image changed: {candidate}")

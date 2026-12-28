@@ -53,11 +53,13 @@ def _overlap(path, values):
     return False
 
 
-def _references(path, roots, result):
+def _references(path, roots, result, snapshots):
     if roots and os.name != "posix":
         raise ValueError("Local script scan requires POSIX")
     count = total = 0
     needle = os.fsencode(path.name).lower()
+    # A QEMU monitor command may name only the saved state, without an image path.
+    names = {os.fsencode(s["name"]).lower() for s in snapshots if s.get("name")}
     for raw in roots:
         root = Path(raw).expanduser().absolute()
         if root.resolve(strict=True) != root or not root.is_dir() or root == Path(root.anchor):
@@ -100,12 +102,13 @@ def _references(path, roots, result):
                         data = stream.read(info.st_size + 1)
                     if len(data) != info.st_size:
                         raise ValueError("Script changed")
-                    if needle in data.lower():
+                    data = data.lower()
+                    if needle in data or (b"loadvm" in data and any(name in data for name in names)):
                         historical = suffix in _HISTORY and not info.st_mode & 0o111
                         result["historical" if historical else "current"].append(str(file))
 
 
-def dependency_evidence(path, roots=(), active=(), pinned=()):
+def dependency_evidence(path, roots=(), active=(), pinned=(), *, snapshots=()):
     result = {"active": False, "pinned": False, "current": [], "historical": [], "blockers": []}
     try:
         # Bind approvals to the inspected scope even when there are no references yet.
@@ -118,7 +121,7 @@ def dependency_evidence(path, roots=(), active=(), pinned=()):
             result[key] = _overlap(path, result["scope"][key])
             if result[key]:
                 result["blockers"].append(f"Explicit {key} path")
-        _references(path, result["scope"]["roots"], result)
+        _references(path, result["scope"]["roots"], result, snapshots)
     except (OSError, ValueError, RuntimeError) as exc:
         result["blockers"].append(f"Incomplete dependency scan: {exc}")
     for key in ("current", "historical"):

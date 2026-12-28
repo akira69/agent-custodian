@@ -107,6 +107,21 @@ class QcowTests(unittest.TestCase):
         value = subprocess.check_output(["/usr/bin/xattr", "-p", "org.custodian.test", self.a])
         self.assertEqual(value.strip(), b"fixture")
 
+    def test_snapshot_reference_without_disk_name(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        script = scripts / "pilot.py"
+        script.write_text("vm.hmp('loadvm old state')")
+        args = (self.a, "--dev-root", scripts)
+        evidence = self.invoke(*args)["images"][0]["dependencies"]
+        self.assertEqual(evidence["current"], [str(script)])
+        with self.assertRaises(ValueError):
+            self.apply(*args)
+        note = script.rename(scripts / "notes.md")
+        evidence = self.invoke(*args)["images"][0]["dependencies"]
+        self.assertEqual(evidence["historical"], [str(note)])
+        self.assertFalse(evidence["blockers"])
+
     def test_bad_restore_does_not_swap(self):
         before = digest(self.a)
         with patch.object(qcow, "restore_file", lambda src, dst: dst.write_bytes(b"bad")), \

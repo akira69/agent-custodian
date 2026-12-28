@@ -56,7 +56,7 @@ python3 "$S" storage unreal --project "$HOME/Projects/Flight" --min-age-days 14
 
 Close the editor and build tools. Review the eligible and blocked paths. Repeat with `--apply --approve "$DIGEST"` only after approving the preview. This deletes eligible caches permanently. A failure can leave a partially cleaned cache. Scan again before retrying. Only recognized files in project-level `Intermediate` and `DerivedDataCache` are eligible. The default is 14 days of project inactivity. Unknown files block that cache. Use repeated `--project` options for multiple projects.
 
-Both Unreal and QCOW2 accept repeated `--active`, `--pin` and `--dev-root` paths. The first two protect overlapping paths. The last checks bounded trees for literal names in scripts and configuration. Historical references in non-executable notes and logs are advisory. Current references block changes. Omitted roots and dynamically constructed paths can hide dependencies.
+Both Unreal and QCOW2 accept repeated `--active`, `--pin` and `--dev-root` paths. The first two protect overlapping paths. The last checks bounded trees for literal names in scripts and configuration, including snapshot names in files using `loadvm`. Historical references in non-executable notes and logs are advisory. Current references block changes. Omitted roots and dynamically constructed paths can hide dependencies.
 
 ## Verify near the NAS
 
