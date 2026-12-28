@@ -1,8 +1,12 @@
+<p align="center">
+  <img src="skills/cleanup/scripts/icon.png" alt="Agent Custodian logo" width="128" height="128">
+</p>
+
 <h1 align="center">Agent Custodian</h1>
 
 <p align="center">
-  <b>Archive completed agent runs to a NAS and clean up stale git worktrees, merged branches, <code>node_modules</code>, package caches and logs. Review session history without deleting it.</b><br>
-  Use the <a href="https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian">VS Code extension</a>, the standalone Python CLI or the <code>/cleanup</code> skill in Claude Code, Codex, Cursor, Gemini CLI, OpenCode and GitHub Copilot.
+  <b>Find what takes up space in your projects, protect active work and review what you can clean up.</b><br>
+  Use the <a href="https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian">VS Code extension</a>, the Python CLI or the <code>/cleanup</code> skill.
 </p>
 
 <p align="center">
@@ -14,6 +18,7 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="https://github.com/akira69/agent-custodian/releases/latest">Latest release</a> ·
   <a href="vscode/README.md#local-cleanup">VS Code cleanup</a> ·
   <a href="#selective-orbit-cache-cleanup-on-linux">Orbit caches</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
@@ -29,15 +34,15 @@
 
 ---
 
-Agent Custodian runs on macOS, Linux, WSL and native Windows (experimental). Run it from the command line or install the skill for one, several or all six supported clients.
+**VS Code on Linux, macOS and Windows** supports [confirmed local cleanup](vscode/README.md#local-cleanup). Send eligible folders and ignored artifacts to Trash or the Recycle Bin. Removing a merged Git worktree is permanent, requires separate confirmation and keeps the branch.
+
+**The CLI and skill** also review merged branches, caches and logs, and can archive completed runs to a NAS. They run on macOS, Linux, WSL and native Windows (experimental). Install `/cleanup` for Claude Code, Codex, Cursor, Gemini CLI, OpenCode or GitHub Copilot.
+
+**New in 1.4.2** — VS Code protects documents inside ignored artifact folders and withholds cleanup suggestions when scan filters hide plans. The CLI checks the exact commit before deleting a local branch and reports partially completed cleanup. [Release notes and downloads](https://github.com/akira69/agent-custodian/releases/tag/v1.4.2).
 
 This independent project builds on [luchasarie/agent-cleanup](https://github.com/luchasarie/agent-cleanup) and [the previous development fork](https://github.com/akira69/agent-cleanup/tree/main). The original [MIT notice](LICENSE) and Git history are preserved.
 
 **Upgrading from the fork?** Use this repository for future updates. The skill remains `/cleanup` and the CLI remains `agent_cleanup.py`. Use the same installer destination, review any local changes and run a fresh scan. The two installations share the same skill name and state directory.
-
-**New in 1.4.2** — [VS Code](https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian) protects documents nested inside ignored artifact folders and withholds cleanup suggestions when scan filters hide plans. The CLI checks the exact commit before deleting a local branch and reports partially completed cleanup. [Release notes and downloads](https://github.com/akira69/agent-custodian/releases/tag/v1.4.2).
-
-[Confirmed local cleanup](vscode/README.md#local-cleanup) works on Linux, macOS and Windows. Send eligible folders and ignored artifacts to Trash or the Recycle Bin. Removing a merged Git worktree is permanent and requires separate confirmation.
 
 Find [Orbit graph caches left by missing checkouts](#selective-orbit-cache-cleanup-on-linux). Preview them on Linux, then open the saved report in VS Code to see which graphs are eligible and why others are held.
 
@@ -62,7 +67,15 @@ Find [Orbit graph caches left by missing checkouts](#selective-orbit-cache-clean
 
 ## Install
 
-Choose the setup for your operating system. **Windows is optional.** macOS and Linux run the tool directly with Python and Git.
+### VS Code
+
+1. Install [Agent Custodian by Finch13](https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian) or download the VSIX from the [latest release](https://github.com/akira69/agent-custodian/releases/latest).
+2. In a trusted local desktop window, open the Command Palette and run **Agent Custodian · Scan Folder**. Scanning is read-only.
+3. Expand **Cleanup** to review candidates. Check the full paths before confirming an action. [See the safety checks](vscode/README.md#local-cleanup).
+
+### Python CLI and agent skill
+
+Choose the setup for your operating system.
 
 | Platform | Setup | Command |
 |---|---|---|
