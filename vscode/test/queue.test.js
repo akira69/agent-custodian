@@ -130,6 +130,7 @@ test('owner guidance uses a checked ID and never selects an action',()=>{
   const row = {...held,kind:'worktree',status:'investigate',owner_eligible:true}
   assert.match(guidance(report,row), /queue complete --profile "\$PROFILE" --github --remote --id c{20}/)
   assert.match(guidance(report,{...row,kind:'cache'}), /queue complete/)
+  assert.match(guidance({...report,multica_live:true},row), /--github --remote --multica-live --id/)
   assert.equal(guidance(report,{...row,id:'x; echo'}),'')
   assert.equal(guidance({...report,partial:true},row),'')
   assert.equal(guidance(report,{...row,status:'ready',action:'remove-worktree'}),'')

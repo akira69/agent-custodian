@@ -1,9 +1,12 @@
+import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 class InstallTest(unittest.TestCase):
@@ -52,6 +55,37 @@ class InstallTest(unittest.TestCase):
                 (skill / "SKILL.md").write_text("custom")
                 self.assertNotEqual(self.install("--agent", agent).returncode, 0)
                 self.assertEqual((skill / "SKILL.md").read_text(), "custom")
+
+    def test_copy_or_receipt_failure_preserves_previous_installation(self):
+        installer = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/install_shared.py"))
+        root = self.home / "skills/cleanup"
+        (root / "scripts").mkdir(parents=True)
+        old = {}
+        for name in installer["FILES"][:2]:
+            (root / name).write_text("previous")
+            old[name] = installer["digest"](root / name)
+        record = root.parent / ".cleanup-install.json"
+        record.write_text(json.dumps(old))
+        wanted = {n: installer["digest"](installer["SOURCE"] / n) for n in installer["FILES"]}
+        plan = installer["prepare"](root, wanted)
+        replace, copy = Path.replace, installer["shutil"].copy2
+
+        def fail_second(src, dest):
+            if src == installer["SOURCE"] / installer["FILES"][1]:
+                raise OSError("copy failed")
+            return copy(src, dest)
+
+        def fail_record(src, dest):
+            if dest == record:
+                raise OSError("receipt failed")
+            return replace(src, dest)
+
+        for failure in (patch.object(installer["shutil"], "copy2", fail_second),
+                        patch.object(Path, "replace", fail_record)):
+            with failure, self.assertRaises(OSError):
+                installer["update_files"](*plan, wanted)
+            self.assertEqual(json.loads(record.read_text()), old)
+            self.assertEqual({n: installer["digest"](root / n) for n in wanted if (root / n).exists()}, old)
 
     def test_some_all_and_automatic(self):
         result = self.install("--agent", "claude", "--agent", "gemini", "--agent", "copilot")

@@ -17,6 +17,19 @@ import recovery
 
 
 class RecoveryTests(Fixture):
+    def test_queue_claim_and_registration_are_visible_and_remain_blocking(self):
+        queue = self.tmp / "state/agent-cleanup/queue"
+        with recovery.claim(queue, [queue], operation="scan"):
+            gate = queue / "claims/registering"
+            gate.mkdir()
+            rows = json.loads(self.cli("history", "--claims", "--json").stdout)["items"]
+            self.assertEqual({r["state"] for r in rows}, {"registering", "claimed"})
+            self.assertTrue(all(r["kind"] == "queue" and Path(r["claim_file"]).exists() for r in rows))
+            self.assertIn("scan-", self.cli("history", "--claims").stdout)
+            gate.rmdir()
+            with self.assertRaisesRegex(RuntimeError, "Overlapping"), recovery.claim(queue, [queue]):
+                self.fail("Queue claim bypassed")
+
     def test_claims_reject_history_filters(self):
         state = self.tmp / "state/agent-cleanup"
         state.mkdir(parents=True)

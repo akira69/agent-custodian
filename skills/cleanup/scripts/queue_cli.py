@@ -79,8 +79,7 @@ def register(sub):
                 cmd.add_argument("--inspected", action="store_true", required=True,
                                  help="I checked every outcome and retained recovery source")
             continue
-        if name in {"scan", "preview", "apply"}:
-            cmd.add_argument("--multica-live", action="store_true", help="refresh read-only worker evidence")
+        cmd.add_argument("--multica-live", action="store_true", help="refresh read-only worker evidence")
         if name == "scan":
             cmd.add_argument("--confirmations", type=Path, help="verify pinned worker replies and recovery for a nominated batch")
             cmd.add_argument("--approve-release", help="confirm worker release with a fresh ISSUED.DIGEST from --confirmations")

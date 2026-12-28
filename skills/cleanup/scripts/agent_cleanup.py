@@ -47,6 +47,7 @@ import sys
 import tempfile
 import time
 from contextlib import closing, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -60,7 +61,7 @@ from recovery import gitdir_target, linked_checkout
 if os.name == "nt":
     from run_archive import reparse, windows_idle
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 HOME = Path.home()
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "agent-cleanup"
 LOG_FILE = STATE_DIR / "history.jsonl"
@@ -1695,27 +1696,79 @@ def save_tip(repo, ref, tip):
             and git(repo, "show-ref", "--verify", "--hash", ref) == tip)
 
 
-def rescue_branch(repo, br):
+def rescue_branch(repo, br, expected=None):
     """Save a branch tip that no remote has under refs/agent-cleanup/ before deleting it.
 
     An unknown count counts as unpushed; raises when the tip can't be saved.
     """
-    if git(repo, "rev-list", "--count", f"refs/heads/{br}", "--not", "--remotes") == "0":
-        return ""
     sha = git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{br}")
     if not sha:
         raise RuntimeError(f"could not resolve branch {br} to save it; nothing deleted")
+    if expected is not None and sha != expected:
+        raise PlanChanged(f"branch {br} moved; nothing deleted")
+    if git(repo, "rev-list", "--count", sha, "--not", "--remotes") == "0":
+        return ""
     ref = f"refs/agent-cleanup/branches/{br}-{sha[:10]}"
     if not save_tip(repo, ref, sha):
         raise RuntimeError(f"could not save {br} as {ref}; nothing deleted")
     return f"; local-only commits saved as {ref}"
 
 
+def delete_branch(repo, br, head):
+    """Check checkout reservations and atomically delete only the reviewed tip."""
+    ref = f"refs/heads/{br}"
+    inventory.guard_multica(STATE_DIR, repo)
+    common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common or recovery.git_busy(Path(common)):
+        raise RuntimeError("repository busy or unavailable")
+    trees = git(repo, "worktree", "list", "--porcelain", "-z")
+    if not trees or any(field.casefold() == "branch " + ref.casefold() for field in trees.split("\0")):
+        raise RuntimeError("branch checked out or worktree list unavailable")
+    if not head or git(repo, "symbolic-ref", "-q", ref):
+        raise RuntimeError("missing tip or symbolic branch")
+    p = run(["git", "-C", repo, "update-ref", "--no-deref", "-d", ref, head])
+    if not p or p.returncode:
+        raise RuntimeError(p.stderr.strip() if p else "git not found")
+    # Match git branch -D's removal of local tracking settings.
+    exists = run(["git", "-C", repo, "show-ref", "--verify", "--quiet", ref])
+    if exists and exists.returncode == 1:
+        git(repo, "config", "--local", "--remove-section", f"branch.{br}")
+
+
+@dataclass
+class ApplyResult:
+    text: str
+    freed: int = 0
+    partial: bool = False
+
+
+def remove_many(paths, success):
+    paths = list(paths)
+    for index, target in enumerate(paths):
+        try:
+            safe_rmtree(Path(target))
+        except (OSError, ValueError, RuntimeError) as error:
+            if not index:
+                raise RuntimeError(f"failed at {target} ({error}); inspect before retrying") from error
+            removed = ", ".join(map(str, paths[:index]))
+            pending = ", ".join(map(str, paths[index + 1:])) or "none"
+            return ApplyResult(f"removed {removed}; failed at {target} ({error}); not attempted: {pending}", partial=True)
+    return ApplyResult(success)
+
+
+def docker_reclaimed(output):
+    # Docker reports SI sizes. Only accept an explicit final total.
+    match = re.search(r"(?im)^(?:Total reclaimed space|Total):[ \t]*(\d{1,16}(?:\.\d+)?)\s*([KMGT]?)B\s*\Z", output)
+    if match:
+        return int(float(match[1]) * 1000 ** "_KMGT".index(match[2].upper() or "_"))
+    return None
+
+
 def execute(i, opts):
-    """Perform one item's action. Returns a short result string."""
+    """Perform one item's action after review."""
     k, path, repo, br = i["kind"], i["path"], i.get("repo", ""), i.get("branch", "")
     if opts.dry_run:
-        return "would " + describe(i, opts.force)
+        return ApplyResult("would " + describe(i, opts.force))
     inventory.guard_multica(STATE_DIR, repo, *i.get("paths", [path]), *i.get("targets", []))
     if k == "worktree":
         rescue = ""
@@ -1727,7 +1780,7 @@ def execute(i, opts):
                 raise RuntimeError(f"could not save detached HEAD as {ref}; nothing removed")
             rescue = f"; detached HEAD saved as {ref}"
         if br and i["class"] == "REMOVE":  # its branch goes too: save it while nothing is removed yet
-            rescue += rescue_branch(repo, br)
+            rescue += rescue_branch(repo, br, head)
         args = ["git", "-C", repo, "worktree", "remove"]
         if opts.force and i["class"] == "NEEDS-DECISION":
             args.append("--force")
@@ -1737,50 +1790,48 @@ def execute(i, opts):
             raise RuntimeError("git refused: " + (p.stderr.strip() if p else "git not found") + rescue)
         if i.get("fingerprint", "").startswith("missing:"):
             kept = f"; branch {i['registered_branch']} kept" if i.get("registered_branch") else ""
-            return "unregistered" + kept + rescue
+            return ApplyResult("unregistered" + kept + rescue)
         if br and i["class"] == "REMOVE":
-            inventory.guard_multica(STATE_DIR, repo)
-            p = run(["git", "-C", repo, "branch", "-D", br])
-            if not p or p.returncode != 0:
-                return f"worktree removed; branch {br} kept ({p.stderr.strip() if p else 'git error'})" + rescue
-            return f"worktree removed, branch {br} deleted" + rescue
-        return "worktree removed" + (f"; branch {br} kept (has unmerged work)" if br else "") + rescue
+            try:
+                delete_branch(repo, br, head)
+            except (OSError, ValueError, RuntimeError) as error:
+                return ApplyResult(f"worktree removed; branch {br} kept ({error})" + rescue, partial=True)
+            return ApplyResult(f"worktree removed, branch {br} deleted" + rescue)
+        return ApplyResult("worktree removed" + (f"; branch {br} kept (has unmerged work)" if br else "") + rescue)
     if k == "branch":
-        rescue = rescue_branch(repo, br)
-        inventory.guard_multica(STATE_DIR, repo)
-        p = run(["git", "-C", repo, "branch", "-D", br])
-        if not p or p.returncode != 0:
-            raise RuntimeError("git refused: " + (p.stderr.strip() if p else "git not found") + rescue)
-        return f"branch {br} deleted (was {i['head'][:10]})" + rescue
+        rescue = rescue_branch(repo, br, i["head"])
+        try:
+            delete_branch(repo, br, i["head"])
+        except (OSError, ValueError, RuntimeError) as error:
+            raise RuntimeError(f"git refused: {error}" + rescue) from error
+        return ApplyResult(f"branch {br} deleted (was {i['head'][:10]})" + rescue)
     if k == "remote-branch":  # the lease refuses if origin moved since the scan
         p = run(["git", "-C", repo, "push", f"--force-with-lease=refs/heads/{br}:{i['fingerprint']}",
                  "origin", f":refs/heads/{br}"], timeout=120)
         if not p or p.returncode != 0:
             raise RuntimeError("push refused: " + (p.stderr.strip() if p else "git not found"))
-        return f"origin/{br} deleted"
+        return ApplyResult(f"origin/{br} deleted")
     if k in ("artifacts", "build-output"):
-        for d in i["paths"]:
-            if os.path.exists(d):
-                safe_rmtree(Path(d))
-        return f"deleted {len(i['paths'])} dir(s)"
+        return remove_many(i["paths"], f"deleted {len(i['paths'])} dir(s)")
     if k in ("orphan-worktree", "archive", "backup"):
         safe_rmtree(Path(path))
-        return "deleted"
+        return ApplyResult("deleted")
     if k == "cache":
         if i["command"]:
             p = run(i["command"], cwd=str(HOME), timeout=1800)
             if not p or p.returncode != 0:
                 raise RuntimeError(f"`{' '.join(i['command'])}` failed: " + (p.stderr.strip()[-300:] if p else ""))
-            return f"ran `{' '.join(i['command'])}`"
-        for child in Path(path).iterdir():
-            safe_rmtree(child)
-        return "emptied"
+            message = f"ran `{' '.join(i['command'])}`"
+            if i["name"] == "docker":
+                amount = docker_reclaimed(p.stdout)
+                if amount is None:
+                    return ApplyResult(message + "; reclaimed space unknown, excluded from total")
+                return ApplyResult(message + f"; Docker reported {human(amount)} reclaimed", amount)
+            return ApplyResult(message)
+        return remove_many(Path(path).iterdir(), "emptied")
     if k in ("agent-data", "trash"):
-        for target in i["targets"]:
-            safe_rmtree(target)
-        if k == "trash":
-            return "trash emptied"
-        return f"deleted {len(i['targets'])} item(s) older than {i['keep_days']}d"
+        message = "trash emptied" if k == "trash" else f"deleted {len(i['targets'])} item(s) older than {i['keep_days']}d"
+        return remove_many(i["targets"], message)
     raise RuntimeError(f"no action for kind {k}")
 
 
@@ -1788,9 +1839,9 @@ def describe(i, force=False):
     k = i["kind"]
     flag = " --force" if force and i["class"] == "NEEDS-DECISION" else ""
     return {
-        "worktree": f"git worktree remove{flag} {short(i['path'])}" + (" + git branch -D " + i["branch"]
+        "worktree": f"git worktree remove{flag} {short(i['path'])}" + (" + delete reviewed branch " + i["branch"]
                                                                  if i.get("branch") and i["class"] == "REMOVE" else ""),
-        "branch": f"git branch -D {i.get('branch')}",
+        "branch": f"delete reviewed branch {i.get('branch')}",
         "remote-branch": f"git push --force-with-lease=refs/heads/{i.get('branch')}:{i.get('fingerprint')} "
                          f"origin :refs/heads/{i.get('branch')}",
         "artifacts": "delete " + ", ".join(short(p) for p in i.get("paths", [])),
@@ -1823,9 +1874,9 @@ def execute_measured(entry, opts, scan_opts):
     targets = entry.get("paths", [entry["path"]] if entry["path"] else [])
     before = {} if opts.dry_run else {path: du(path) for path in targets}
     result = execute(reviewed(entry, scan_opts, targets), opts)
-    if not targets and not opts.dry_run:
-        return result, entry["size"]
-    return result, sum(max(size - du(path), 0) for path, size in before.items())
+    if before:
+        result.freed = sum(max(size - du(path), 0) for path, size in before.items())
+    return result
 
 
 def load_plan(token: str, *, action="scan") -> dict:
@@ -2111,11 +2162,12 @@ def cmd_apply(opts):
 
 
 def apply_items(chosen, opts, scan_opts, stream):
-    freed, failures = 0, 0
+    freed, failures, partials = 0, 0, 0
     # Worktrees before their branches; branches before remote branches.
     rank = {"worktree": 0, "branch": 1, "remote-branch": 2}
     for i in sorted(chosen, key=lambda x: rank.get(x["kind"], 3)):
         label = f"#{i['id']} {i['kind']} {short(i['path']) or i.get('branch', '')}".rstrip()
+        partial = False
         if i["class"] in ("KEEP-ACTIVE", "SKIP"):
             result, ok = f"refused: class {i['class']} is never acted on", False
         elif i["kind"] == "remote-branch" and not opts.remote:
@@ -2128,20 +2180,23 @@ def apply_items(chosen, opts, scan_opts, stream):
                 with nullcontext() if opts.dry_run else recovery.claim(STATE_DIR, targets):
                     if stream is not None:
                         verify_audit(stream.fileno())
-                    result, change = execute_measured(i, opts, scan_opts)
-                if not opts.dry_run and i["kind"] in ("worktree", "branch"):
+                    outcome = execute_measured(i, opts, scan_opts)
+                partial = outcome.partial
+                result = ("partial: " if partial else "") + outcome.text
+                ok = not partial
+                if ok and not opts.dry_run and i["kind"] in ("worktree", "branch"):
                     scan_opts.removed.add(i["key"])
-                freed += change
-                ok = True
+                freed += outcome.freed
             except PlanChanged as e:
                 result, ok = f"skipped: {e}", False
             except (OSError, ValueError, RuntimeError) as e:
                 result, ok = f"failed: {e}", False
-        failures += not ok
+        failures += not ok and not partial
+        partials += partial
         print(review.safe(f"{label}: {result}"))
         if stream is not None:
             record = {"plan_id": opts.plan, "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-                      "ok": ok, "result": result, "item": i}
+                      "ok": ok, "partial": partial, "result": result, "item": i}
             line = (json.dumps(record) + "\n").encode("ascii")
             try:
                 verify_audit(stream.fileno())
@@ -2154,8 +2209,9 @@ def apply_items(chosen, opts, scan_opts, stream):
                                   "Stopped before the next item. Check state before retrying."))
                 return 1
     if not opts.dry_run:
-        print(f"\nFreed about {human(freed)}. {failures} item(s) not applied. Log: {review.safe(short(LOG_FILE))}")
-    return 1 if failures else 0
+        print(f"\nFreed about {human(freed)}. {failures} item(s) not applied. "
+              f"{partials} partially applied. Log: {review.safe(short(LOG_FILE))}")
+    return 1 if failures or partials else 0
 
 
 # ---------------------------------------------------------------- cli

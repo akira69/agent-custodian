@@ -11,6 +11,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "cleanup" / "scripts" / "agent_cleanup.py"
 sys.path.insert(0, str(SCRIPT.parent))
@@ -597,12 +599,81 @@ class ApplyTests(Fixture):
             self.call("a.rescue_branch(sys.argv[1], 'no-such-branch')", str(self.repo))
         self.assertIn("could not resolve branch no-such-branch", e.exception.stderr)
 
+    def test_branch_moves_between_rescue_and_delete(self):
+        self.git("branch", "late")
+        reviewed = self.git("rev-parse", "late").strip()
+        self.commit(self.repo, "new", "later commit")
+        newer = self.git("rev-parse", "HEAD").strip()
+        run = cleanup.run
+
+        def advance(args, **kwargs):
+            if args[-4:] == ["--no-deref", "-d", "refs/heads/late", reviewed]:
+                self.git("update-ref", "refs/heads/late", newer, reviewed)
+            return run(args, **kwargs)
+
+        item = dict(kind="branch", path="", repo=str(self.repo), branch="late", head=reviewed)
+        with patch.object(cleanup, "run", advance), self.assertRaisesRegex(RuntimeError, "git refused"):
+            cleanup.execute(item, SimpleNamespace(dry_run=False))
+        self.assertEqual(self.git("rev-parse", "late").strip(), newer)
+
+    def test_branch_deletion_checks_reservations_and_clears_tracking_after_success(self):
+        wt = self.worktree("app-new", "topic")
+        tip = self.git("rev-parse", "topic").strip()
+        with self.assertRaisesRegex(RuntimeError, "checked out"):
+            cleanup.delete_branch(str(self.repo), "topic", tip)
+        self.git("worktree", "remove", str(wt))
+        self.git("config", "branch.topic.remote", "origin")
+        self.git("config", "branch.main.description", "retained")
+        cleanup.delete_branch(str(self.repo), "topic", tip)
+        self.assertEqual(self.git("branch", "--list", "topic"), "")
+        self.assertNotIn("branch.topic.remote", self.git("config", "--local", "--list"))
+        self.assertEqual(self.git("config", "branch.main.description").strip(), "retained")
+
+    def test_partial_directory_batch_measures_only_removed_targets(self):
+        paths = [self.dev / name for name in ("first", "second", "third")]
+        for p in paths:
+            p.mkdir()
+            (p / "data").write_text("content")
+        entry = dict(kind="artifacts", path=str(self.dev), paths=list(map(str, paths)))
+        size = cleanup.du(paths[0])
+        remove = cleanup.safe_rmtree
+
+        def fail_second(target):
+            if target == paths[1]:
+                raise OSError("busy")
+            remove(target)
+
+        with patch.object(cleanup, "reviewed", return_value=entry), patch.object(cleanup, "safe_rmtree", fail_second):
+            outcome = cleanup.execute_measured(entry, SimpleNamespace(dry_run=False), None)
+        self.assertTrue(outcome.partial)
+        self.assertEqual(outcome.freed, size)
+        self.assertEqual([p.exists() for p in paths], [False, True, True])
+        self.assertIn(f"removed {paths[0]}", outcome.text)
+        self.assertIn(f"failed at {paths[1]}", outcome.text)
+        self.assertIn(f"not attempted: {paths[2]}", outcome.text)
+
+    def test_docker_credit_uses_only_reported_total(self):
+        entry = dict(kind="cache", name="docker", path="", command=["docker", "builder", "prune", "-f"],
+                     size=8 << 30, fingerprint="server", **{"class": "REMOVE"})
+        for output, amount in (("Total reclaimed space: 0B", 0), ("Total: 1.25GB", 1250000000), ("done", 0)):
+            command = subprocess.CompletedProcess(entry["command"], 0, output, "")
+            with patch.object(cleanup, "recheck", return_value=dict(entry, size=0)), patch.object(cleanup, "run", return_value=command):
+                outcome = cleanup.execute_measured(entry, SimpleNamespace(dry_run=False), None)
+            self.assertEqual(outcome.freed, amount)
+            self.assertEqual("unknown" in outcome.text, output == "done")
+
     def test_failed_branch_delete_still_reports_rescue_ref(self):
         wt, item = self.squash_merged_worktree()
         lock = Path(self.git("rev-parse", "--git-path", "refs/heads/feat.lock").strip())
         lock = lock if lock.is_absolute() else self.repo / lock
-        lock.write_text("")  # makes `git branch -D feat` fail
-        out = self.cli("apply", str(item["id"])).stdout
+        lock.write_text("")  # blocks the branch update
+        applied = self.cli("apply", str(item["id"]))
+        self.assertEqual(applied.returncode, 1)
+        out = applied.stdout
+        self.assertIn("1 partially applied", out)
+        event, = json.loads(self.cli("history", "--json").stdout)["items"]
+        self.assertEqual(event["state"], "partial")
+        self.assertIn("branch feat kept", event["result"])
         self.assertIn("worktree removed; branch feat kept", out)
         self.assertIn("local-only commits saved as refs/agent-cleanup/branches/feat-", out)
         self.assertFalse(wt.exists())

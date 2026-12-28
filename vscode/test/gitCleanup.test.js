@@ -159,6 +159,21 @@ test('only selected ignored artifact files and subfolders go to simulated trash'
   assert.ok(h.invalidated)
 })
 
+test('ignored artifact folders protect nested documents and hidden files like individual files',async t=>{
+  const h=await project(t,false)
+  h.pick=['output']
+  for (const name of ['brief.PDF','changes.docx','README.md','.settings']) {
+    const file=path.join(h.artifacts,'output','nested',name)
+    h.write(file,'personal')
+    const index=await h.measure()
+    assert.ok(index.artifacts[0].children.find(d=>d.name==='output').containsProtected)
+    await h.run(false)
+    assert.equal(h.modal,undefined)
+    assert.deepEqual(h.trash,[])
+    fs.unlinkSync(file)
+  }
+})
+
 test('disabled Trash or a provider refusal stops artifact cleanup without permanent deletion',async t=>{
   const h=await project(t,false)
   h.pick=['output','trace.log']

@@ -61,12 +61,13 @@ def host_id(state, *, create=False):
 
 
 @contextmanager
-def claim(state, targets):
+def claim(state, targets, *, operation=""):
     """Serialize registration only. An interrupted claim stays visible for manual review."""
     folder = state / "claims"
     _directory(folder, create=True)
     paths = {Path(p).resolve() for p in targets}
-    marker = folder / (uuid.uuid4().hex + ".json")
+    prefix = f"{operation}-" if operation else ""
+    marker = folder / (prefix + uuid.uuid4().hex + ".json")
     gate = folder / "registering"
     try:
         gate.mkdir()
@@ -495,6 +496,30 @@ def linked_checkout(path, repo):
         return None
     # Use Git's spelling on case-insensitive or Unicode-normalizing volumes.
     return (admin / backlink).resolve().parent, admin.resolve().parents[2], branch if branch != head else ""
+
+
+OPERATIONS = {
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "AUTO_MERGE",
+    "BISECT_LOG",
+    "BISECT_START",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+    "REBASE_HEAD",
+}
+
+
+def git_busy(gitdir):
+    admins = [gitdir]
+    if (gitdir / "worktrees").exists():
+        admins.extend((gitdir / "worktrees").iterdir())
+    for admin in admins:
+        if admin.is_symlink() or any(p.name in OPERATIONS or p.name.endswith(".lock") for p in admin.iterdir()):
+            return True
+    return any((gitdir / "refs").rglob("*.lock")) or (gitdir / "info/grafts").exists()
 
 
 def _git(repo, *args):
@@ -998,13 +1023,16 @@ def iter_records(root: Path):
                 item = event["item"]
                 if not isinstance(item, dict) or not isinstance(event["ok"], bool):
                     raise TypeError
-                yield _summary({
+                row = _summary({
                     "product": PRODUCT, "schema": SCHEMA, "id": key, "at": event["at"],
                     "plan_id": event.get("plan_id", ""), "kind": item["kind"],
-                    "state": "applied" if event["ok"] else "not-applied",
+                    "state": "partial" if event.get("partial") else "applied" if event["ok"] else "not-applied",
                     "agent": item.get("agent") or item.get("owner") or "",
                     "path": item.get("path") or "", "project": item.get("repo") or "",
                 }, key, audit=True)
+                if row["state"] == "partial" and isinstance(event.get("result"), str):
+                    row["result"] = event["result"]
+                yield row
             except (KeyError, TypeError, ValueError, RecursionError):
                 yield {"id": key, "state": "unavailable"}
 
@@ -1050,18 +1078,28 @@ def history(state, opts):
         for field in ("id", "query", "kind", "agent", "since", "until"):
             if getattr(opts, field) is not None:
                 raise ValueError(f"--claims cannot be combined with --{field}")
-        folder = state / "claims"
         rows = []
-        if folder.exists():
+        for parent in (state, state / "queue"):
+            folder = parent / "claims"
+            if not parent.exists():
+                continue
+            _directory(parent)
+            if not folder.exists():
+                continue
             _directory(folder)
             for path in folder.iterdir():
+                info = {"id": path.name, "kind": "queue" if parent != state else "cleanup", "claim_file": str(path)}
                 try:
+                    if path.name == "registering":
+                        _directory(path)
+                        rows.append(dict(info, state="registering"))
+                        continue
                     targets = json.loads(_regular(path).read_bytes())
                     if not isinstance(targets, list) or not all(isinstance(p, str) for p in targets):
                         raise ValueError
-                    rows.append({"id": path.name, "state": "claimed", "path": ", ".join(targets)})
+                    rows.append(dict(info, state="claimed", path=", ".join(targets)))
                 except (OSError, ValueError, RecursionError):
-                    rows.append({"id": path.name, "state": "unavailable"})
+                    rows.append(dict(info, state="unavailable"))
     else:
         if opts.since and opts.until and opts.since > opts.until:
             raise ValueError("--since must not be later than --until")
@@ -1073,7 +1111,7 @@ def history(state, opts):
             if "hold" in row:
                 row["retention"] = "held" if row["hold"] else f"expires {row['expires']}"
             print("  ".join(json.dumps(row[k])[1:-1] for k in
-                             ("at", "id", "kind", "state", "agent", "project", "path", "destination", "retention")
+                             ("at", "id", "kind", "state", "agent", "project", "path", "destination", "retention", "claim_file", "result")
                              if row.get(k)))
         if not rows:
             print("No matching records.")
