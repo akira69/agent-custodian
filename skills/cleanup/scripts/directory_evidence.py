@@ -9,12 +9,13 @@ from collections import defaultdict, deque
 from contextlib import contextmanager
 from pathlib import Path
 
+import inventory as enrollment_state
 import queue_archive_io as transport
 import queue_core
 import recovery
 import run_archive
 import worker_roots
-from queue_disk_policy import HOLDS, in_repository, review_idle, sensitive
+from queue_disk_policy import HOLDS, in_repository, marked, review_idle, sensitive
 
 MAX_MEMBERS = run_archive.MAX_MEMBERS
 MAX_BYTES = run_archive.MAX_BYTES
@@ -49,11 +50,12 @@ def _overlaps(path, other):
 
 def _protect(root, profile, *, live=False):
     config = profile["archive"]
-    blocked = [config[key] for key in ("mount", "destination", "key_file")]
+    blocked = [config[key] for key in ("mount", "destination", "key_file", "historical_key_file") if key in config]
     for role in ("protected_paths", "generated_roots", "managed_roots", "task_roots"):
         blocked.extend(profile.get(role, ()))
     if profile.get("_state"):
-        blocked.append(profile["_state"])
+        state = Path(profile["_state"])
+        blocked.append(state.parents[1] if state.parent.name == "queue" else state)
     if worker_roots.overlaps(profile, root) or any(
         _overlaps(root, Path(path)) or (live and _overlaps(root, Path(path).resolve())) for path in blocked
     ):
@@ -93,8 +95,14 @@ def enrollment(root, profile):
 def _source_policy(root, profile):
     enrollment(root, profile)
     _protect(root, profile, live=True)
+    if profile.get("_state"):
+        state = Path(profile["_state"])
+        enrollment_state.guard_multica(state.parents[1] if state.parent.name == "queue" else state, root)
     if in_repository(root):
         raise ValueError("Use a standalone checkout or release outside other repositories")
+    queue_core._outside_repo(root)
+    if any(marked(parent) for parent in root.parents):
+        raise ValueError("Directory source has a held parent")
     transport.private_key(Path(profile["archive"]["key_file"]))
 
 
@@ -401,10 +409,13 @@ def inventory(root, policy=None, *, link_root=None):
 
 def capacity(snapshot, stage, scratch, share_fd):
     """Reserve room for expanded logical data at each independent write location."""
-    estimate = snapshot["logical_bytes"] + len(snapshot["entries"]) * 8192 + (1 << 20)
-    needed = {"stage": 2 * estimate, "scratch": 4 * estimate, "share": estimate}
+    members = len(snapshot["entries"]) if "entries" in snapshot else snapshot["member_count"]
+    estimate = snapshot["logical_bytes"] + members * 8192 + snapshot.get("catalog_bytes", 0) + (1 << 20)
+    needed = {"stage": 2 * estimate, "scratch": 4 * estimate, "share": estimate if share_fd is not None else 0}
     devices = defaultdict(list)
     for role, location in (("stage", stage), ("scratch", scratch), ("share", share_fd)):
+        if location is None:
+            continue
         info = os.fstat(location) if isinstance(location, int) else os.stat(location)
         usage = os.statvfs(location)
         if usage.f_frsize <= 0 or usage.f_bavail <= 0:

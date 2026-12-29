@@ -25,7 +25,7 @@ import worker_roots
 ACTIONS = {
     "disk": {"retire-cache-file", "quarantine", "update-agents", "restore-worktree", "restore-output"},
     "git": {"remove-local", "remove-remote", "remove-worktree", "restore-local", "restore-remote"},
-    "archive": {"archive", "restore-archive", "retire"},
+    "archive": {"archive", "archive-directory", "restore-archive", "restore-directory", "retire"},
     "worker": set(),
 }
 REMOTE = {"remove-remote", "restore-remote"}
@@ -155,11 +155,23 @@ def load_profile(path):
         raise ValueError("Invalid repository base branch map")
     if "archive" in profile:
         config = profile["archive"]
-        if (not isinstance(config, dict) or config.keys() - {"mount", "export", "destination", "key_file", "independent_roots"}
+        if (not isinstance(config, dict) or config.keys() - {"mount", "export", "destination", "key_file", "independent_roots",
+                                                               "key_recovery_confirmed", "historical_key_file"}
                 or not all(_path(config.get(k)) for k in ("mount", "destination", "key_file"))
                 or not _text(config.get("export")) or not isinstance(config.get("independent_roots", []), list)
                 or not all(_path(x) for x in config.get("independent_roots", []))):
             raise ValueError("Invalid archive configuration")
+        if "historical_key_file" in config and (
+            not _path(config["historical_key_file"]) or config["historical_key_file"] == config["key_file"]
+        ):
+            raise ValueError("Expected a separate local historical archive key path")
+        if "key_recovery_confirmed" in config:
+            proof = config["key_recovery_confirmed"]
+            if (not isinstance(proof, dict) or proof.keys() != {"key_id", "confirmed_at"}
+                    or not isinstance(proof["key_id"], str) or not re.fullmatch("[0-9a-f]{64}", proof["key_id"])
+                    or type(proof["confirmed_at"]) not in (int, float)
+                    or not 0 < proof["confirmed_at"] <= time.time()):
+                raise ValueError("Invalid owner confirmation of independent archive key recovery")
     if "directory_archives" in profile:
         import directory_evidence
         directory_evidence.validate(profile)
@@ -373,14 +385,44 @@ def _select(profile, expected, ids, action):
     return selected
 
 
-def _preflight(profile, scope, expected, ids, action, cache=None):
+def _preflight(profile, scope, expected, ids, action, cache=None, choices=None):
     if cache is None:
         cache = {}
     rows = _select(dict(profile, _review_cache=cache), expected, ids, action)
+    if action in {"archive-directory", "restore-directory"}:
+        _directory_choices(profile, rows, action, choices or {})
     proof = queue_batch.validate(rows, dict(cache, scope=scope, host=queue_batch.host()), action)
     if _digest(load_profile(Path(scope["profile"]))) != scope["profile_digest"]:
         raise ValueError("Changed profile")
     return rows, proof
+
+
+def _directory_choices(profile, rows, action, choices):
+    from directory_archive import plan_restore
+
+    for row in rows:
+        choice = choices.get(row["id"], {})
+        if action == "archive-directory":
+            row["archive_id"] = choice["archive_id"]
+        else:
+            destination = Path(choice["destination"])
+            row.update(destination=str(destination), restore_mode=choice["restore_mode"],
+                       destination_parent=plan_restore(profile, row, destination))
+
+
+def _preview_choices(opts, nonce):
+    destinations = getattr(opts, "destination", None)
+    portable = getattr(opts, "portable", False)
+    if opts.action == "archive-directory" and destinations is None and not portable:
+        return {key: {"archive_id": _digest([nonce, key])[:32]} for key in opts.ids}
+    if opts.action == "restore-directory":
+        if not destinations or len(destinations) != len(opts.ids):
+            raise ValueError("Choose one --destination for each restore-directory ID, in order")
+        return {key: {"destination": str(path), "restore_mode": "portable" if portable else "exact"}
+                for key, path in zip(opts.ids, destinations)}
+    if destinations is not None or portable:
+        raise ValueError("Destination and portable mode apply to restore-directory previews")
+    return {}
 
 
 def _journals(root):
@@ -453,6 +495,15 @@ def _apply(root, profile, scope, opts):
         measurements.staged(size)
         persist()
 
+    def revalidate_profile():
+        if _digest(load_profile(Path(scope["profile"]))) != scope["profile_digest"]:
+            raise ValueError("Changed profile")
+
+    def archive_progress(**fields):
+        outcome.update(fields)
+        persist()
+
+    choices = {row["id"]: row for row in plan["items"]}
     for index, key in enumerate(opts.ids):
         outcome = outcomes[index]
         try:
@@ -461,7 +512,7 @@ def _apply(root, profile, scope, opts):
             # Refresh the full batch before the first mutation. Later refreshes
             # may omit completed members only, never change a retained copy.
             cache = {}
-            pending, proof = _preflight(profile, scope, plan["items"], opts.ids[index:], opts.action, cache)
+            pending, proof = _preflight(profile, scope, plan["items"], opts.ids[index:], opts.action, cache, choices)
             expected = plan["proof"]
             if proof["host"] != expected["host"] or proof["revision"] != expected["revision"]:
                 raise ValueError("Changed batch host or lifecycle evidence")
@@ -482,7 +533,7 @@ def _apply(root, profile, scope, opts):
             item = dict(row)
             item.pop("worker_revision", None)
             active = dict(profile, _queue_actions=True, _expires=plan["expires"],
-                          _staging=stage)
+                          _staging=stage, _archive_progress=archive_progress, _revalidate=revalidate_profile)
             if profile.get("worker_roots"):
                 active["managed_roots"] = profile["managed_roots"] + [r["path"] for r in profile["worker_roots"]]
             if not plan["created"] <= time.time() <= plan["expires"]:
@@ -518,9 +569,11 @@ def _review(root, profile, scope, opts):
         if not report.get("scan_id"):
             raise ValueError("Run a fresh scan before preview")
         _reconciliation(root, report["scanned_at"])
-        items, proof = _preflight(profile, scope, report["items"], opts.ids, opts.action)
+        nonce = uuid.uuid4().hex
+        choices = _preview_choices(opts, nonce)
+        items, proof = _preflight(profile, scope, report["items"], opts.ids, opts.action, choices=choices)
         created = time.time()
-        plan = {"scope": scope, "scan_id": report["scan_id"], "created": created, "expires": created + LIFETIME, "nonce": uuid.uuid4().hex,
+        plan = {"scope": scope, "scan_id": report["scan_id"], "created": created, "expires": created + LIFETIME, "nonce": nonce,
                 "action": opts.action, "items": items, "totals": _totals(items), "proof": proof}
         digest = _digest(plan)
         reporting._publish(root / f"preview-{digest}.json", _json(plan))

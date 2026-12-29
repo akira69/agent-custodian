@@ -151,6 +151,7 @@ def review(items, sources, cache, partial):
             "agents",
             "restore-output",
             "restore-worktree",
+        "restore-directory",
         }:
             continue
         source = sources[item["provider"]]

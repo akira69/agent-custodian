@@ -86,6 +86,44 @@ python3 "$S" purge --plan "$PURGE_PLAN" 2 4 --apply
 
 The plan is local and valid for up to 24 hours. Purge checks the whole selection before removal and each item again before acting. Changes, holds, open files and unverified copies block removal. A failure after removal starts can leave a partial batch. Inspect `history --json` and records marked `needs-review` before retrying.
 
+## Private queue archive recovery
+
+Keep the exact private profile path and its `queue/<profile-id>/` state. For each `directory-v1` archive,
+retain both `directory_archives/ID.json` and `directory_archives/ID.catalog`. Keep generated-run receipts
+under `archives/`. The opaque NAS objects and separately recovered keys complete the recovery set.
+Protect a private backup of state and profile outside the archive share, and keep keys in independent custody.
+Verify the recovery set while the source is still available.
+
+To restore after rotation, recover the historical passphrase into a private mode-0600 local file outside
+the repository and share. In the same profile at the same path, add its absolute path as
+`archive.historical_key_file`. Keep the current `key_file` entry. Rescan and take a new
+`restore-directory` or `restore-archive` preview. Historical-key mode only offers restores for matching
+receipts and disables archive-provider uploads and retirement. Remove the historical-key field when
+finished and rescan. Old approvals expire or become invalid when the profile changes. Confirm independent
+recovery again for the current published key before requesting any generated-run retirement. Its
+fingerprint hashes the passphrase bytes after removing one optional final newline.
+
+After host loss, preserve the backed-up state, matching profile path, compatible reader, independently
+recovered key and original encrypted objects. Reestablish the pinned export and verify its identity before
+importing any state. Confirm the local profile and state are privately owned. Start with a read-only scan
+and attempt a separately approved restore into a new directory. A rebuilt host may see different mount
+or remote object identities. The queue holds those archives until the verified original access can be
+restored. Preserve the recovery set and use your independent backup if the original identity cannot be
+reestablished. Changing receipt identifiers or importing a receipt as deletion authority cannot make a
+copy safe to use.
+
+After an interruption, read `queue receipt` with the approval digest. Look at each outcome's phase,
+archive receipt, object and staged destination. An incomplete directory receipt may have an opaque
+object on the share and local scratch from the interrupted verification. Preserve both plus the original.
+A verified first member in a partial batch remains recoverable independently. Inspect a restore with an
+uncertain final commit before reusing its destination. Reconcile the exact batch only after inspection,
+then rescan and request fresh approval. Successful retries use different archive IDs. Do not delete partial
+objects to make a retry possible.
+
+To roll back new offers, remove the `directory_archives` enrollment and keep the 1.6 recovery reader,
+private catalog and receipts, ciphertext and key access until every retained object is independently
+recoverable. Older generated-run readers ignore the separate directory receipt namespace.
+
 ## Search cleanup history
 
 ```sh

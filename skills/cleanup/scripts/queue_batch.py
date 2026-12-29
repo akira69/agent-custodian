@@ -141,10 +141,18 @@ def validate(rows: list, evidence: dict, action: str) -> dict:
                 or not row["recovery"].strip()
             ):
                 raise ValueError("Incomplete or mismatched batch member")
-            path = _path(row["path"])
-            location = _location(
-                path, action in {"update-agents", "restore-worktree", "restore-output", "restore-archive"}
-            )
+            if action == "restore-directory":
+                path = _path(row["destination"])
+                location = _location(path.parent)
+                if (location != row["destination_parent"] or os.path.lexists(path)
+                        or row["restore_mode"] not in {"exact", "portable"}
+                        or any(_overlap(path, other) for other, _ in selected)):
+                    raise ValueError("Changed or overlapping directory restore destination")
+            else:
+                path = _path(row["path"])
+                location = _location(
+                    path, action in {"update-agents", "restore-worktree", "restore-output", "restore-archive"}
+                )
             if action in {"retire", "retire-cache-file", "retire-checkout"} and any(
                 _overlap(path, other) or location["identity"] == item["identity"] for other, item in selected
             ):

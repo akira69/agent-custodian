@@ -9,7 +9,8 @@ const actions = new Map([
   ['quarantine','Quarantine output'],['restore-output','Restore output'],
   ['update-agents','Update AGENTS.md'],['archive','Archive and verify'],
   ['retire-cache-file','Retire verified cache file'],
-  ['restore-archive','Restore archive'],['retire','Retire verified local copy']
+  ['restore-archive','Restore archive'],['retire','Retire verified local copy'],
+  ['archive-directory','Archive and verify directory'],['restore-directory','Restore verified directory']
 ])
 
 function comparison(row) {
@@ -126,6 +127,7 @@ function selection(report) {
   const eligible = row => !report.advisory && report.partial === false && row.status === 'ready' &&
     actions.has(row.action) && validId(row.id) &&
     (row.action!=='retire-cache-file' || (row.provider==='disk' && row.kind==='cache-review' && row.cache_verified===true)) &&
+    (!row.action.endsWith('-directory') || (row.provider==='archive' && row.format==='directory-v1')) &&
     (!row.action.endsWith('-remote') || (report.github === true && report.remote === true))
   function toggle(row,checked) {
     if (checked && eligible(row)) selected.add(row)
@@ -136,7 +138,8 @@ function selection(report) {
     for (const action of actions.keys()) {
       const rows = [...selected].filter(row=>row.action===action)
       if (rows.length) result.push('python3 -B "$CLI" queue preview --profile "$PROFILE"'+flags(report)+
-        ' --action '+action+rows.map(row=>' --id '+row.id).join(''))
+        ' --action '+action+rows.map(row=>' --id '+row.id).join('')+
+        (action==='restore-directory' ? rows.map((_, index)=>' --destination "$DESTINATION_'+(index+1)+'"').join('') : ''))
     }
     return result
   }
@@ -655,6 +658,14 @@ function dashboard(report) {
       const diff = el('pre',null,'diff')
       diff.textContent = row.diff
       article.append(diff)
+    }
+    if (row.format==='directory-v1') {
+      if (row.receipt) article.append(el('p','Archive receipt · '+row.receipt))
+      article.append(el('p','Archive status · '+row.archive_status),
+        el('p','Independent recovery · '+row.independent_recovery),
+        el('p','Local retirement · Held'))
+      if (row.action==='restore-directory')
+        article.append(el('p','Choose an unused local destination per ID. Add --portable to relocate internal links.'))
     }
     if (row.recovery) article.append(el('p','Recovery · '+row.recovery))
     const evidence = el('details')

@@ -62,7 +62,7 @@ Only after explicit approval of the reviewed action, run `queue apply` with the 
 
 ## 4. Recover or hand off
 
-Rescan for independent `restore-local`, `restore-remote`, `restore-worktree`, `restore-output` and `restore-archive` offers. Preview and approve each separately. Branch removals retain a verified local `refs/agent-cleanup/rescue/` ref. Checkout quarantine leaves its branch in place. Preserve receipts and quarantine copies. For an instruction edit, verify the original length and remove only the appended block and its separator. Record unfinished work, owner, branch, base, worktree, output and rebuild steps. Keep `.active` while writing and `.keep` for retained work. Mark only delivered disposable runs `.archive-ready` once writers have stopped.
+Rescan for independent `restore-local`, `restore-remote`, `restore-worktree`, `restore-output` `restore-archive` and `restore-directory` offers. Preview and approve each separately. Branch removals retain a verified local `refs/agent-cleanup/rescue/` ref. Checkout quarantine leaves its branch in place. Preserve receipts and quarantine copies. For an instruction edit, verify the original length and remove only the appended block and its separator. Record unfinished work, owner, branch, base, worktree, output and rebuild steps. Keep `.active` while writing and `.keep` for retained work. Mark only delivered disposable runs `.archive-ready` once writers have stopped.
 
 ## Optional queue archive
 
@@ -78,7 +78,18 @@ For explicitly authorized Linux NAS access, add an `archive` object to the profi
 }
 ```
 
-Use a strong random 32–4096 character printable ASCII passphrase, trusted `/usr/bin/gpg` and a working GnuPG agent. Protect the key separately. Allow about three times the logical package size for local staging. The queue retains the two newest eligible runs per effort and at least seven days. `archive` encrypts locally, copies and verifies by restoring. It keeps the original. `restore-archive` writes a fresh payload under the profile's private state. `retire` needs separate approval, fresh verification and a matching independent run or actual rebuild in the configured roots. Keep receipts, keys and independent recovery data. Investigate incomplete uploads or changed mount identity before continuing.
+Use a strong random 32–4096 character printable ASCII passphrase, trusted `/usr/bin/gpg` and a working GnuPG agent. Protect the key separately. Allow about three times the logical package size for local staging. The queue retains the two newest eligible runs per effort and at least seven days. `archive` encrypts locally, copies and verifies by restoring. It keeps the original. `restore-archive` writes a fresh payload under the profile's private state. `retire` needs separate approval, fresh verification a matching independent run or actual rebuild in the configured roots and private owner confirmation of
+independent key recovery. Add `archive.key_recovery_confirmed` with the current passphrase's lowercase
+SHA-256 `key_id` and the owner's Unix timestamp in seconds as `confirmed_at`. Record it only after recovering
+the key from separate custody and checking its identity. A missing confirmation or a different key leaves
+the restore offer available and holds retirement. Keep receipts, keys and independent recovery data. Investigate incomplete uploads or changed mount identity before continuing.
+
+For nominated releases and standalone Git checkouts, use [directory archive enrollment](archives.md#directory-archive-enrollment).
+The `archive-directory` and `restore-directory` actions have separate previews and receipts. Review the
+planned archive IDs, receipt, archive status, independent recovery and local retirement fields. A stored
+directory yields zero savings and has no retirement action. Directory restores require a new
+`--destination` per selected ID. The default mode preserves exact symlink text, while `--portable`
+relocates internal absolute links. For older keys, follow the [restore-only procedure](recovery.md#private-queue-archive-recovery).
 
 ## Optional exact cache review
 

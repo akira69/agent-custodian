@@ -203,6 +203,8 @@ def _installer(path, stamp, spec):
 
 
 def _archive(profile, spec, digest, size):
+    if nas.restore_only(profile):
+        raise ValueError("Historical archive key access is restore only")
     archive_id = spec["archive_id"]
     marker = Path(spec["path"]).parent / ".custodian-archive"
     if _read(marker).removesuffix(b"\n") != archive_id.encode("ascii"):

@@ -95,6 +95,83 @@ The inventory records numeric ownership, modes, nanosecond modification times, l
 Keep the bounded catalog and source identity with private archive records. Review source activity and mount
 identity again before trusting earlier evidence. Directory evidence grants no retirement eligibility.
 
+### Publish one independently recoverable directory
+
+Use [the private queue profile](queue.md#optional-queue-archive), trusted Linux GnuPG and Git where applicable.
+Start with an idle nominated directory and a complete `queue scan`. Use each exact `archive-directory` finding ID
+and keep the order if selecting several. Review the inventory digest, destination, planned archive ID and
+verification facts in the preview. Apply only the explicitly approved digest.
+
+```sh
+python3 -B "$CLI" queue preview --profile "$PROFILE" --action archive-directory --id "$ID"
+python3 -B "$CLI" queue apply --profile "$PROFILE" --action archive-directory --id "$ID" --approve "$DIGEST"
+```
+
+Each successful result identifies its source, signed `directory-v1` receipt, private catalog and one opaque
+`.directory.gpg` object. The share receives ciphertext only. The catalog supplies exact member boundaries,
+hashes and metadata for the directory's encrypted byte stream. Its authenticated length and SHA-256 live in
+the much smaller receipt, alongside the plaintext and ciphertext lengths and digests and the source and
+remote object identities. Back up the receipt and catalog as a pair. No sibling archive is needed.
+
+The queue reopens the encrypted object, decrypts it in private local scratch, and verifies exact and relocated
+trees before rechecking the original. Offline Git verification checks each standalone checkout, including shallow,
+detached and unborn states. Shared source file content is packaged independently. A hard-linked symlink
+whose aliases require different relative text to relocate stays held. Relative names, numeric ownership,
+mode and modification time must be representable on the verified local filesystem. Restores use an exclusive
+directory rename on Linux. Unrecognized filesystems, changed identities and unavailable tools hold recovery.
+
+The result shows archive status, independent recovery and local retirement eligibility separately. Directory
+archives always hold local retirement, including runnable releases and signed packages. Signature checks
+establish publisher and integrity evidence. Launch readiness still requires separate runner evidence. Managed
+worker uploads stay disabled.
+
+### Restore exact or portable links
+
+Run a new `queue scan` for the `restore-directory` ID. You can remove the enrollment after upload and still
+restore from the same private profile and receipt namespace. Select an unused absolute path with an
+existing, private local parent outside the original, archive state and managed paths. An exact restore preserves
+absolute link text. It may refer to the unavailable original path, so use a separate portable restore to use
+internal absolute links after relocating the tree.
+
+```sh
+python3 -B "$CLI" queue preview --profile "$PROFILE" --action restore-directory --id "$RESTORE_ID" --destination "$EXACT"
+python3 -B "$CLI" queue apply --profile "$PROFILE" --action restore-directory --id "$RESTORE_ID" --approve "$EXACT_DIGEST"
+python3 -B "$CLI" queue preview --profile "$PROFILE" --action restore-directory --id "$RESTORE_ID" --destination "$PORTABLE" --portable
+python3 -B "$CLI" queue apply --profile "$PROFILE" --action restore-directory --id "$RESTORE_ID" --approve "$PORTABLE_DIGEST"
+```
+
+For a batch, supply one `--destination` per repeatable `--id`, in selection order. The preview binds every
+destination and its parent's filesystem and identity. It binds one mode for the whole selection. Choose
+distinct destinations with paths that do not overlap. The apply commands take the mode and destination only
+from the approved preview. A changed parent, an existing leaf or a changed receipt or share stops the
+restore. A successful portable output records the transformed manifest digest and verifies link resolutions
+against the restored tree.
+
+### Required Linux NFS recovery drill
+
+First run the focused `test_directory_archive.py` suite with real GnuPG and the default synthetic share.
+This covers installed recovery separately in `test_install.py`. For the release gate, use a dedicated disposable
+Linux NFS export mounted under `/mnt`. Confirm that it contains no production data and supports private user-owned
+directories. Run the mounted test on a host with complete activity visibility and trusted Git and GnuPG.
+
+```sh
+CUSTODIAN_TEST_NFS_MOUNT="$DISPOSABLE_NFS_ROOT" \
+  python3 -B -m unittest discover -s tests -p test_directory_archive.py -k mounted_round_trip -v
+```
+
+The test verifies that the supplied directory is an actual NFS export root. It creates its own private subfolder
+and temporary key, uploads six synthetic releases, takes the originals offline, and restores five outputs
+with working relocated Python links. It truncates the sixth opaque object and checks that recovery is held
+and the originals still match. Keep the test result and per-member plaintext and ciphertext digests, bytes
+written, logical payload bytes at peak scratch occupancy and the reserved capacity with the private release
+gate. Include a filesystem peak measurement for physical allocation when testing on a dedicated scratch
+volume. Save the failed member's outcome and confirm that a later attempt uses a fresh preview. Ordinary CI
+runs the synthetic drill. The real NFS test is a separately required manual gate and skips unless explicitly
+enabled.
+
+See [queue recovery and key rotation](recovery.md#private-queue-archive-recovery) for interrupted uploads,
+host loss and rollback.
+
 ---
 
 [Large files and development caches](storage-maintenance.md) · [History and holds](recovery.md)

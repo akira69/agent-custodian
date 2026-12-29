@@ -41,6 +41,65 @@ class InstallTest(unittest.TestCase):
                                 env=dict(self.env, PYTHONPATH=str(scripts)), capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux mount and file identities")
+    def test_installed_directory_cli_recovers_both_modes_with_original_absent(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        scripts = self.home / ".agents/skills/cleanup/scripts"
+        cli = scripts / "agent_cleanup.py"
+        source, mount, private = (self.home / name for name in ("release", "share", "private"))
+        for folder in (source, mount, private):
+            folder.mkdir(mode=0o700)
+        target = mount / "nas"
+        target.mkdir(mode=0o700)
+        export = "fixture:/installed"
+        (source / "file").write_text("installed fixture")
+        (source / "link").symlink_to(source / "file")
+        key = self.home / "key"
+        key.write_text(os.urandom(32).hex())
+        key.chmod(0o600)
+        profile = self.home / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1,
+            "archive": {"mount": str(mount), "destination": str(target), "export": export, "key_file": str(key)},
+            "directory_archives": [{"path": str(source), "kind": "release"}],
+        }))
+        profile.chmod(0o600)
+        command = (
+            "import runpy, sys; import directory_evidence, queue_archive; "
+            "directory_evidence.review_idle = lambda *args, **kw: True; "
+            "mount, export = sys.argv.pop(1), sys.argv.pop(1); "
+            "queue_archive._share = lambda *args: [101, '/', mount, 'nfs4', export]; "
+            "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+
+        def queue(operation, *args):
+            result = subprocess.run([sys.executable, "-B", "-c", command, str(mount), export, str(cli),
+                                     "queue", operation, "--profile", str(profile), "--json", *args],
+                                    cwd=self.home, env=dict(self.env, PYTHONPATH=str(scripts)),
+                                    capture_output=True, check=False)
+            self.assertEqual(result.returncode, 0, (result.stderr, result.stdout))
+            return json.loads(result.stdout)
+
+        def apply(action, *opts):
+            (row,) = [r for r in queue("scan")["items"] if r["action"] == action]
+            args = ["--id", row["id"], "--action", action]
+            preview = queue("preview", *args, *opts)
+            self.assertEqual(preview["expires"] - preview["created"], 900)
+            result = queue("apply", *args, "--approve", preview["digest"])
+            self.assertEqual(result["confirmed_reclaimed"], 0)
+            return preview
+
+        apply("archive-directory")
+        source.rename(self.home / "offline")
+        exact, portable = private / "exact", private / "portable"
+        plan = apply("restore-directory", "--destination", str(exact))
+        self.assertEqual(plan["items"][0]["restore_mode"], "exact")
+        self.assertEqual(os.readlink(exact / "link"), str(source / "file"))
+        plan = apply("restore-directory", "--destination", str(portable), "--portable")
+        self.assertEqual(plan["items"][0]["restore_mode"], "portable")
+        self.assertEqual((portable / "link").read_text(), "installed fixture")
+        self.assertFalse(source.exists())
+
     def test_installed_space_scan_has_advisory_projection(self):
         self.assertEqual(self.install("--agent", "agents").returncode, 0)
         cli = self.home / ".agents/skills/cleanup/scripts/agent_cleanup.py"

@@ -29,13 +29,24 @@ LIMIT = run_archive.MAX_BYTES
 RECOVERY = "Use restore-archive with this local receipt and key to create a new private copy."
 
 
+def restore_only(profile):
+    return "historical_key_file" in profile["archive"]
+
+
+def _key_recovery(profile, access):
+    confirmation = profile["archive"].get("key_recovery_confirmed") or {}
+    return (not restore_only(profile) and confirmation.get("key_id") == access["key_id"]
+            and 0 < confirmation.get("confirmed_at", 0) <= time.time())
+
+
 @contextmanager
 def _access(profile):
     config = profile["archive"]
     state = Path(profile["_state"])
     destination = Path(config["destination"])
     mount = Path(config["mount"])
-    key_path = Path(config["key_file"])
+    key_path = Path(config.get("historical_key_file", config["key_file"]))
+    inventory.guard_multica(state.parents[1] if state.parent.name == "queue" else state, state, destination, key_path)
     if worker_roots.overlaps(profile, state, destination, key_path):
         raise ValueError("Archive access overlaps an enrolled worker")
     if mount not in destination.parents or key_path.is_relative_to(mount) or state.is_relative_to(mount):
@@ -195,7 +206,7 @@ def _offer(source, action, reason, access, **extra):
 
 def _review(profile, fd, key, access):
     state = Path(profile["_state"])
-    eligible = {
+    eligible = {} if restore_only(profile) else {
         Path(item["path"]): item
         for item in queue_disk.generated(profile)
         if item["archive_eligible"] and not item["retained"]
@@ -241,6 +252,9 @@ def _review(profile, fd, key, access):
             if package_evidence.is_package(files):
                 yield row(source, "package", "keep", package_evidence.RUNNER_HOLD)
                 continue
+            if not _key_recovery(profile, access):
+                yield row(source, "retain", "keep", "Keep this run until the owner confirms independent key recovery.")
+                continue
             independent = _independent(profile["archive"], source, files, profile=profile)
             if independent:
                 retirement = _offer(
@@ -285,7 +299,9 @@ def scan(profile):
         return []
     try:
         with _access(profile) as (fd, key, access):
-            return list(_review(profile, fd, key, access))
+            import directory_archive
+
+            return [*_review(profile, fd, key, access), *directory_archive.review(profile, fd, key, access)]
     except ERRORS as exc:
         return [
             row(
@@ -413,6 +429,8 @@ def _recover(profile, item, fd, key, work):
         return {"restored": str(destination), "receipt": str(receipt)}
     if package_evidence.is_package(record["files"]):
         raise ValueError(package_evidence.RUNNER_HOLD)
+    if not _key_recovery(profile, item["access"]):
+        raise ValueError("Retirement requires confirmed independent key recovery")
     _verify(fd, key, record, work, work / "comparison", profile.get("_staging"))
     if _independent(profile["archive"], Path(item["path"]), item["files"], profile=profile) != item["independent"]:
         raise ValueError("Independent copy or rebuild changed")
@@ -431,6 +449,10 @@ def _recover(profile, item, fd, key, work):
     marker = source / ".archive-ready"
 
     def check_holds(path):
+        if profile.get("_revalidate"):
+            profile["_revalidate"]()
+        if hashlib.sha256(transport.private_key(Path(profile["archive"]["key_file"]))).hexdigest() != item["access"]["key_id"]:
+            raise ValueError("Archive key changed during retirement")
         policy = Policy(profile)
         policy.check(source, idle=True)
         # Recovery roots are deliberately pinned against mutation. Check read access separately.
@@ -469,6 +491,13 @@ def _recover(profile, item, fd, key, work):
 
 def apply(row, profile):
     """Coordinator authorizes a single action. Reconstruct its evidence here too."""
+    if row["action"] in {"archive-directory", "restore-directory"}:
+        import directory_archive
+
+        if row["action"] == "archive-directory":
+            return directory_archive.publish_verified(profile, row, profile.get("_staging"))
+        return directory_archive.restore_directory(profile, row, row["destination"],
+                                                   portable=row["restore_mode"] == "portable")
     with _access(profile) as (fd, key, access):
         for item in _review(profile, fd, key, access):
             if item["action"] and all(row.get(k) == v for k, v in item.items()):
@@ -492,7 +521,8 @@ def verify_checkout(profile, record, destination):
 
 def _checkout_folder(profile):
     folder = Path(profile["_state"]) / "checkout_archives"
-    if "archive" not in profile or worker_roots.overlaps(profile, folder.parent):
+    if ("archive" not in profile or restore_only(profile)
+            or worker_roots.overlaps(profile, folder.parent)):
         raise ValueError("Expected private checkout archive storage outside workers")
     queue_core._outside_repo(folder)
     queue_core._private(folder, directory=True)

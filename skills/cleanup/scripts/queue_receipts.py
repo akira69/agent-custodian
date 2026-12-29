@@ -51,7 +51,7 @@ def _member(row, proof, outcome):
             }
         }
     retained = proof.get("retained", {})
-    return {
+    member = {
         "id": row["id"],
         "source": str(source),
         "location": proof["location"],
@@ -63,7 +63,7 @@ def _member(row, proof, outcome):
         "retained_copy_ids": [retained["identity"]] if retained else [],
         "archive_digest": result.get("archive_digest", row.get("archive_digest")),
         "receipt_digest": row.get("receipt_digest"),
-        "archive_receipt": result.get("receipt", row.get("receipt")),
+        "archive_receipt": result.get("receipt", outcome.get("archive_receipt", row.get("receipt"))),
         "verification": {
             "evidence": proof.get("evidence"),
             "inventory": row.get("inventory"),
@@ -78,6 +78,15 @@ def _member(row, proof, outcome):
         "launch": row.get("launch"),
         "exclusions": row.get("exclusions", []),
     }
+
+    if row.get("format") == "directory-v1":
+        member.update(format=row["format"], archive_id=row.get("archive_id", row.get("identity")),
+                      archive_status=result.get("archive_status", row["archive_status"]),
+                      independent_recovery=result.get("independent_recovery", row["independent_recovery"]),
+                      local_retirement_eligible=False)
+        if row["action"] == "restore-directory":
+            member.update(destination=row["destination"], restore_mode=row["restore_mode"])
+    return member
 
 
 def record(batch: dict, outcomes: list, volumes: dict) -> dict:

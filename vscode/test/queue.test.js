@@ -262,3 +262,16 @@ test('Multica summary keeps unknown evidence visible and rejects impossible matc
   summary.field_gaps={missing_runtime_host:'unknown'}
   assert.throws(view,/Invalid queue snapshot/)
 })
+
+test('directory restore previews keep destination choices in ID order and do not interpolate report paths', () => {
+  const basket = api().selection(report)
+  const first = {...held, status:'ready', provider:'archive', action:'restore-directory', format:'directory-v1'}
+  const second = {...first, id:'d'.repeat(20), path:'/private/$(unexpected)'}
+  basket.toggle(first, true)
+  basket.toggle(second, true)
+  basket.toggle({...second, id:'e'.repeat(20), provider:'disk'}, true)
+  assert.deepEqual(basket.commands(), [
+    'python3 -B "$CLI" queue preview --profile "$PROFILE" --github --remote --action restore-directory'+
+    ' --id '+first.id+' --id '+second.id+' --destination "$DESTINATION_1" --destination "$DESTINATION_2"'
+  ])
+})

@@ -93,6 +93,10 @@ def register(sub):
             cmd.add_argument("--id", dest="ids", action="append", required=True, help="selected ID, repeatable")
         if name in {"preview", "apply"}:
             cmd.add_argument("--action", choices=sorted(set().union(*queue_core.ACTIONS.values())), required=True)
+        if name == "preview":
+            cmd.add_argument("--destination", type=Path, action="append",
+                             help="new private local path per restore-directory ID, in selection order")
+            cmd.add_argument("--portable", action="store_true", help="relocate internal absolute links on restore")
         if name == "apply":
             cmd.add_argument("--approve", required=True, help="exact digest from a local preview")
         if name == "defer":
