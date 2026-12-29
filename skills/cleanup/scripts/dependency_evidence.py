@@ -50,7 +50,9 @@ class Limits:
 
     def digest(self, path, info):
         self.reserve(info)
-        return _digest(path, run_archive.stamp(info), self.metrics)
+        digest = _digest(path, run_archive.stamp(info))
+        self.metrics["bytes_hashed"] += info.st_size
+        return digest
 
     def document(self, path):
         info = path.lstat()

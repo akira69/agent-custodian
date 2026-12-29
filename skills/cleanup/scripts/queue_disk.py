@@ -36,7 +36,7 @@ CACHES = agent_cleanup.REGENERABLE | {".cache", "__pycache__", "cache", "_cacach
 LEGACY = agent_cleanup.BUILD_OUTPUT | {"staging", "releases", "agent-runs", "artifacts"}
 
 
-def _digest(path, expected, metrics=None):
+def _digest(path, expected):
     if path.resolve() != path:
         raise ValueError("Linked path")
     digest = hashlib.sha256()
@@ -50,8 +50,6 @@ def _digest(path, expected, metrics=None):
             if not block:
                 raise ValueError("Short read")
             digest.update(block)
-            if metrics is not None:
-                metrics["bytes_hashed"] += len(block)
             left -= len(block)
         if run_archive.stamp(os.fstat(fd)) != expected or run_archive.stamp(path.lstat()) != expected:
             raise ValueError("Changed file")
@@ -82,10 +80,12 @@ def _duplicates(policy, sizes):
                     continue
                 remaining -= size
                 try:
-                    sha = _digest(path, stamp, metrics)
+                    sha = _digest(path, stamp)
                 except ERRORS:
                     yield row(path, "unverified", "unknown", "Changed or unreadable duplicate candidate")
                     continue
+                if metrics is not None:
+                    metrics["bytes_hashed"] += size
             verified[key] = sha
             matches[sha].append((path, allocated))
         for sha, copies in matches.items():
@@ -271,6 +271,7 @@ class _Storage:
         self.usage = review.setdefault("usage", {}) if review is not None else None
         self.metrics = review.setdefault("scan_metrics", {"files_visited": 0, "bytes_hashed": 0}) if review is not None else None
         self.build_candidates = {}
+        self.build_path = None
         self.unreal_projects = {}
         self.build_references = {Path(r["path"]): r for r in policy.profile.get("build_reviews", ())}
         self.scope = review.setdefault("scope_measurements", {}) if review is not None and policy.profile.get("_storage_review") else None
@@ -351,7 +352,8 @@ class _Storage:
         self.rows.append(result)
         return result
 
-    def _file(self, path, info, owner, build=None):
+    def _file(self, path, info, owner):
+        build = self.build_path
         if self.scope is not None and self.build_references.get(path, {}).get("kind") == "installer":
             build = path
             self.build_candidates[path] = {"category": "installer", "info": info, "problems": set()}
@@ -393,7 +395,7 @@ class _Storage:
         ):
             self.sizes[info.st_size].append((path, run_archive.stamp(info), allocated))
 
-    def _walk(self, path, info, parent=None, build=None):
+    def _walk(self, path, info, parent=None):
         key = (info.st_dev, info.st_ino)
         if key in self.dirs:
             self.policy.pins.add(path)
@@ -427,9 +429,11 @@ class _Storage:
                     pass
             with os.scandir(handle) as listing:
                 entries = sorted(listing, key=lambda e: e.name)
-            self._children(path, info, parent, entries, handle if isinstance(handle, int) else None, build)
+            opened.callback(setattr, self, "build_path", self.build_path)
+            self._children(path, info, parent, entries, handle if isinstance(handle, int) else None)
 
-    def _children(self, path, info, parent, entries, directory, build):
+    def _children(self, path, info, parent, entries, directory):
+        build = self.build_path
         names = {e.name for e in entries}
         if self.scope is not None and not self.dependencies_only:
             import build_evidence
@@ -440,7 +444,7 @@ class _Storage:
             if kind:
                 if build is not None:
                     self.build_candidates[build]["problems"].add("Nested build review boundary")
-                build = path
+                self.build_path = build = path
                 self.build_candidates[path] = {
                     "category": kind, "info": info, "problems": set(),
                     "descriptor": self.unreal_projects.get(path.parent),
@@ -504,9 +508,9 @@ class _Storage:
                     self.policy.pins.add(child)
                     self.rows.append(row(child, "boundary", "keep", "Separate filesystem or redirected path"))
                 elif stat.S_ISDIR(st.st_mode) and not recovery.database_kind(entry.name):
-                    self._walk(child, st, owner, build)
+                    self._walk(child, st, owner)
                 elif not self.dependencies_only and stat.S_ISREG(st.st_mode):
-                    self._file(child, st, owner, build)
+                    self._file(child, st, owner)
             except ERRORS:
                 if candidate is not None:
                     candidate["problems"].add("Build entry unavailable")
