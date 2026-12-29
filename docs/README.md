@@ -19,6 +19,7 @@
 - [Review Git, GitHub and storage together](queue.md). Set up a private profile, compare scans and inspect [receipts after an interruption](queue.md#receipts-and-interruptions).
 - [Connect Multica](multica-inventory.md#check-the-connection), [review worker checkouts](multica-inventory.md) or [check capacity before dispatch](queue.md#check-capacity-before-dispatch).
 
+- [Check existing Mac application builds before packaging](queue.md#warn-before-packaging-another-mac-app).
 - [Track local storage growth and alert transitions](reports.md#local-storage-monitor).
 
 ## Protect and recover work

@@ -130,6 +130,19 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(report["status"], "healthy" if result.returncode == 0 else "incomplete")
         self.assertFalse((self.home / "state/agent-cleanup/queue").exists())
 
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "local Mac and Linux filesystem probes")
+    def test_installed_prebuild_uses_only_explicit_local_scope(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        cli = self.home / ".agents/skills/cleanup/scripts/agent_cleanup.py"
+        effort = self.home.resolve() / "mac-arm64-review"
+        effort.mkdir()
+        result = subprocess.run([sys.executable, "-B", str(cli), "queue", "prebuild",
+                                 "--root", str(effort), "--executable", "ExampleRunner", "--json"],
+                                cwd=self.home, env=self.env, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["copy_count"], 0)
+        self.assertFalse((self.home / "state").exists())
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -155,7 +168,8 @@ class InstallTest(unittest.TestCase):
                 for name in ("SKILL.md", "scripts/agent_cleanup.py", "scripts/run_archive.py",
                              "scripts/recovery.py", "scripts/diagnostics.py", "scripts/inventory.py", "scripts/multica_inventory.py",
                              "scripts/reporting.py", "scripts/review.py", "scripts/dependency_rebuild.py",
-                             "scripts/build_retention.py", "scripts/storage_trends.py", "scripts/scheduled_review.py"):
+                             "scripts/build_retention.py", "scripts/storage_trends.py", "scripts/scheduled_review.py",
+                             "scripts/mac_prebuild.py", "scripts/mac_prebuild_fs.py"):
                     self.assertTrue((skill / name).is_file())
                 self.assertIn(b"0 updated", self.install("--agent", agent).stdout)
                 (skill / "SKILL.md").write_text("custom")

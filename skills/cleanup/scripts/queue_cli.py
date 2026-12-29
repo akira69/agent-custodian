@@ -28,6 +28,14 @@ def register(sub):
                                     allow_abbrev=False)
     monitor.add_argument("--profile", type=Path, required=True, help="private local version 1 profile")
     monitor.add_argument("--json", action="store_true", help="emit a read-only dashboard snapshot")
+    prebuild = operations.add_parser("prebuild", help="review Mac app copies before packaging",
+                                     allow_abbrev=False)
+    prebuild.add_argument("--root", type=Path, required=True, help="one explicit local build effort")
+    prebuild.add_argument("--executable", required=True, help="exact CFBundleExecutable name")
+    prebuild.add_argument("--working-marker", help="name of an existing working proof in each run")
+    prebuild.add_argument("--growth-bytes", type=int, default=20 << 30, help="recent package bytes warning threshold")
+    prebuild.add_argument("--previous", type=Path, help="earlier prebuild JSON for the same effort")
+    prebuild.add_argument("--json", action="store_true", help="emit a private, read-only advisory")
     capacity = operations.add_parser("capacity", help="estimate peak writes without dispatch", allow_abbrev=False)
     capacity.add_argument("--profile", type=Path, required=True, help="private version 1 JSON profile")
     capacity.add_argument("--request", type=Path, required=True, help="private estimates and reservations")
@@ -209,6 +217,10 @@ def command(opts, state):
 
         print(build_retention.inventory_digest(opts.path))
         return 0
+    if opts.operation == "prebuild":
+        import mac_prebuild
+
+        return mac_prebuild.command(opts)
     if opts.operation == "monitor":
         import scheduled_review
 

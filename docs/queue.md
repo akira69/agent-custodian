@@ -6,6 +6,27 @@ Review local Git, GitHub, project files and recovery copies in one offline dashb
 
 From a trusted checkout use Python 3.9+ and Git. The [skill installer](install.md#choose-a-client) includes all providers and offline dashboard files. An installed skill works from outside this repository. Keep its entire `scripts` directory together.
 
+## Warn before packaging another Mac app
+
+Choose one canonical local generated-output directory for an effort targeting a single app, architecture and release channel. Use the same effort directory across agent runs. Run this before creating the next package or staging copy:
+
+```sh
+CLI="$HOME/.agents/skills/cleanup/scripts/agent_cleanup.py"
+EFFORT="$HOME/work/example/mac-builds/arm64-review"
+python3 -B "$CLI" queue prebuild --root "$EFFORT" --executable ExampleRunner \
+  --working-marker .example-working.json --growth-bytes 21474836480
+```
+
+- **0** means the observed effort is healthy. **2** means an existing copy might meet the need or package growth reached the threshold. Review the exact paths and evidence, and reuse a suitable copy after checking it meets the current revision and test needs. **1** means coverage is incomplete. Review the reported gaps and keep uncertain copies.
+- The review finds nested package revisions with `archive/NAME.app` and staged bundles in `Saved/StagedBuilds/Mac`, including staging under a revision's generated `src` tree. The enclosing package revision is one run. An archived app and matching staging copies count toward the same run. Mac bundle identifier and the named executable group related copies even when the binary changes.
+- Successful `logs/editor.exit` and `logs/package.exit` files, plus `logs/shell.exit` when present, record package completion. Completion and a successful app test are separate facts. An optional working marker from your own verification workflow holds `packaged` (the package log's nanosecond modification time) and `bundle` (the exact archived bundle inventory's SHA-256). The check verifies file contents, modes, internal links and supported extended attributes. Use the marker name your workflow already writes after testing. Omit the option if there is no established marker.
+- Keep all tested builds and their evidence, including the latest verified working archive. Keep newer untested builds, active work and pinned copies. A superseded label applies to an earlier complete revision with a verified newer working archive of the same identity. Review that label manually. Preserve source, editable Content, assets, logs, saves and worktrees. The command leaves files, jobs, queue state and approvals alone.
+- With two or more runs, the growth warning compares the allocated bytes of the latest ten observed runs to the threshold (20 GiB by default). Footprints count regular-file identities once within each run and across that recent-run total. App bundle resources contribute to the footprint. Symlinks contribute no file bytes. Clones and other shared filesystem extents can make the estimate differ from physical use.
+
+Add `--json` to save an observation in an owner-private location outside the effort. Use `--previous /absolute/path/to/prior.json` on a subsequent invocation to compare signed changes in estimated package allocation and measured filesystem free space. A comparable package increase at or above the threshold also warns. The comparison requires the same effort directory, executable, proof setting, host boot, mount and measurement basis, complete coverage and a newer observation within seven days. Changes in free space can come from anywhere on the volume. Both deltas are unknown when the observations cannot be compared.
+
+The local reader bounds discovery and proof hashing and leaves remote mounts and redirected paths out of coverage. Keep each effort small enough to inspect and repeat after active writers finish if coverage is incomplete. This command works independently of `queue monitor`. Native macOS desktop acceptance remains a release gate.
+
 ## 1. Choose the scope
 
 Create a private local folder outside Git and the scan roots, for example `$HOME/.config/agent-custodian` (mode 0700). Save a user-owned `review.json` there (0600). Start small. Substitute absolute, canonical paths you own for the examples below. Omit unused fields.

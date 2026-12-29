@@ -1,0 +1,433 @@
+"""Advisory census of Mac application packages in one explicit build effort."""
+import json
+import os
+import plistlib
+import re
+import stat
+import time
+from collections import defaultdict
+from pathlib import Path
+from xml.parsers.expat import ExpatError
+
+import mac_prebuild_fs as fs
+from storage_trends import BASIS, MAX_GAP
+
+RECENT_RUNS = 10
+MAX_COPIES = 500
+MAX_PREVIOUS = 8 << 20
+EXCLUDED = {
+    "assets", "binaries", "cache", "content", "deriveddatacache", "intermediate",
+    "logs", "plugins", "source", "tmp",
+}
+STAGE = ("Saved", "StagedBuilds", "Mac")
+IDENTITY_ERRORS = fs.ERRORS + (plistlib.InvalidFileException, ExpatError, OverflowError, RecursionError, TypeError)
+COMPARISON_ERRORS = fs.ERRORS + (RuntimeError, TypeError)
+INSTRUCTION = ("Review the exact paths and evidence before packaging. Reuse an existing copy only if it "
+               "meets the current need. Keep source, editable assets, logs, saves and proof. "
+               "The report grants no cleanup approval.")
+
+
+class _UniqueFields(dict):
+    def __setitem__(self, key, value):
+        if key in self:
+            raise fs.Hold("conflicting_metadata_fields")
+        super().__setitem__(key, value)
+
+
+def _unique_json(raw):
+    def unique(pairs):
+        data = _UniqueFields()
+        for key, value in pairs:
+            data[key] = value
+        return data
+
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def _name(value):
+    return (isinstance(value, str) and value not in ("", ".", "..") and value.isprintable()
+            and not any(char in value for char in "/\\:") and len(os.fsencode(value)) <= 255)
+
+
+def _bounded_int(value):
+    return type(value) is int and 0 <= value < 2**63
+
+
+def _identity(tree, app, executable):
+    raw, _ = tree.read(app / "Contents/Info.plist")
+    data = plistlib.loads(raw, dict_type=_UniqueFields)
+    if not isinstance(data, dict) or not _name(data.get("CFBundleExecutable")):
+        raise fs.Hold("unavailable_bundle_identity")
+    if data["CFBundleExecutable"] != executable:
+        return False
+    identity = data.get("CFBundleIdentifier")
+    if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,254}", identity):
+        raise fs.Hold("unavailable_bundle_identity")
+    folder = app / "Contents/MacOS"
+    with tree.directory(folder) as fd:
+        info = tree.info_at(fd, executable, folder / executable)
+        if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
+            raise fs.Hold("unsafe_or_unavailable_executable")
+        with tree.opened(fd, executable, info):
+            return identity
+
+
+class Scan:
+    def __init__(self, tree, executable, marker):
+        self.tree = tree
+        self.executable = executable
+        self.marker = marker
+        self.runs = {}
+        self.issues = set()
+        self.copies = 0
+
+    def _apps(self, fd, folder, role, owner, holds, names):
+        for name in names:
+            if not name.casefold().endswith(".app"):
+                continue
+            path = folder / name
+            observed = 0
+            try:
+                info = self.tree.info_at(fd, name, path)
+                observed = info.st_mtime_ns
+                if not stat.S_ISDIR(info.st_mode):
+                    raise fs.Hold("redirected_app")
+                identity = _identity(self.tree, path, self.executable)
+                if identity is False:
+                    continue
+            except IDENTITY_ERRORS as exc:
+                # A malformed package might be for the requested executable.
+                self.issues.add("unavailable_bundle_identity")
+                identity = None
+                holds_for_copy = [str(exc) if isinstance(exc, fs.Hold) else "unavailable_bundle_identity"]
+            else:
+                holds_for_copy = []
+            self.copies += 1
+            if self.copies > MAX_COPIES:
+                raise fs.Hold("copy_limit")
+            run = self.runs.setdefault(owner, {"copies": [], "holds": set(), "observed_ns": 0})
+            run["observed_ns"] = max(run["observed_ns"], observed)
+            if role == "archive":
+                run["holds"].update(holds)
+            run["copies"].append({"path": str(path), "role": role, "bundle_id": identity,
+                                  "holds": sorted(holds) + holds_for_copy, "allocated_bytes": None})
+
+    def _walk(self, fd, path, owner=None, source=False, inherited=frozenset(), depth=0):
+        names = self.tree.members(fd, depth)
+        holds = inherited | (fs.PROTECTED & set(names))
+        # A known revision's generated source tree may contain its staging
+        # copy. Leave the checkout held and enter only the staging layout.
+        if ".git" in names and not source:
+            if path == self.tree.root:
+                self.issues.add("root_is_a_git_checkout")
+            return
+        if not source and {"archive", "logs"} & set(names):
+            owner = path
+        if path.parts[-len(STAGE):] == STAGE:
+            self._apps(fd, path, "staged", owner or path.parents[2], holds, names)
+            return
+        for name in names:
+            if name.startswith(".") or name.casefold().endswith(".app") or name.casefold() in EXCLUDED:
+                continue
+            if name.casefold() == "saved" and name != "Saved":
+                continue
+            if path.name == "Saved" and name != "StagedBuilds":
+                continue
+            if path.parts[-2:] == ("Saved", "StagedBuilds") and name != "Mac":
+                continue
+            if name.casefold() == "src" and owner is None:
+                continue
+            if source and name == "archive":
+                continue
+            child = path / name
+            try:
+                info = self.tree.info_at(fd, name, child)
+                if not stat.S_ISDIR(info.st_mode):
+                    if name == "archive" and stat.S_ISLNK(info.st_mode):
+                        self.issues.add("redirected_archive")
+                    continue
+                with self.tree.opened(fd, name, info) as sub:
+                    if name == "archive":
+                        members = self.tree.members(sub, depth + 1)
+                        archive_holds = holds | (fs.PROTECTED & set(members))
+                        self._apps(sub, child, "archive", owner, archive_holds, members)
+                    else:
+                        self._walk(sub, child, owner, source or name.casefold() == "src", holds, depth + 1)
+            except fs.ERRORS as exc:
+                if isinstance(exc, fs.Hold) and str(exc) in {"entry_limit", "copy_limit"}:
+                    raise
+                self.issues.add(str(exc) if isinstance(exc, fs.Hold) else "discovery_unavailable")
+
+    def _package_stamp(self, path, row):
+        packaged = None
+        for phase in ("editor", "package", "shell"):
+            log = path / "logs" / (phase + ".exit")
+            try:
+                raw, info = self.tree.read(log, 64)
+                row["evidence"].append(str(log))
+                if raw.strip() != b"0":
+                    return None
+                if phase == "package":
+                    packaged = info.st_mtime_ns
+            except FileNotFoundError:
+                if phase != "shell":
+                    return None
+            except fs.ERRORS:
+                return None
+        return packaged
+
+    def _marker(self, path, row):
+        if self.marker is None:
+            return None
+        proof = path / self.marker
+        try:
+            raw, info = self.tree.read(proof)
+        except FileNotFoundError:
+            return None
+        except fs.ERRORS:
+            row["holds"].add("working_proof_unavailable")
+            row["evidence"].append(str(proof))
+            return None
+        row["evidence"].append(str(proof))
+        row["holds"].add("working_proof")
+        try:
+            data = _unique_json(raw)
+            if (info.st_uid == os.getuid() and not info.st_mode & 0o022 and info.st_nlink == 1
+                    and isinstance(data, dict) and data.keys() == {"bundle", "packaged"}
+                    and _bounded_int(data["packaged"]) and isinstance(data["bundle"], str)
+                    and re.fullmatch("[0-9a-f]{64}", data["bundle"])):
+                return data
+        except (ValueError, RecursionError):
+            pass
+        row["holds"].add("working_proof_unavailable")
+        return None
+
+    def _refresh_holds(self, path, row):
+        """Recheck exact package directories for pins and active writers."""
+        protected = {path, *(Path(copy["path"]).parent for copy in row["copies"] if copy["role"] == "archive")}
+        for directory in protected:
+            try:
+                with self.tree.directory(directory) as fd:
+                    for marker in fs.PROTECTED:
+                        try:
+                            os.stat(marker, dir_fd=fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        row["holds"].add(marker)
+            except fs.ERRORS:
+                row["holds"].add("protection_check_unavailable")
+                self.issues.add("protection_check_unavailable")
+
+    def _inspect(self, path, row):
+        copies = row["copies"]
+        archive = [copy for copy in copies if copy["role"] == "archive"]
+        if not archive:
+            for copy in copies:
+                row["holds"].update(copy["holds"])
+        identities = {copy["bundle_id"] for copy in copies}
+        identity = next(iter(identities)) if len(identities) == 1 else None
+        if len(identities) > 1 or len(archive) > 1:
+            row["holds"].add("conflicting_bundle_identity")
+            self.issues.add("conflicting_bundle_identity")
+        row.update(path=str(path), evidence=[], bundle_id=identity)
+        row["packaged_ns"] = self._package_stamp(path, row) if len(archive) == 1 and identity else None
+        proof = self._marker(path, row)
+        self._refresh_holds(path, row)
+        prove = (proof is not None and row["packaged_ns"] == proof["packaged"]
+                 and row["holds"] == {"working_proof"})
+        row["verified"] = False
+        files = {}
+        coverage = True
+        for copy in copies:
+            try:
+                observed, digest, holds = self.tree.inspect(Path(copy["path"]), prove and copy in archive)
+                files.update(observed)
+                copy["allocated_bytes"] = sum(observed.values())
+                copy["holds"].extend(holds)
+                if copy in archive:
+                    row["holds"].update(holds)
+                if prove and copy in archive and digest == proof["bundle"]:
+                    row["verified"] = _identity(self.tree, Path(copy["path"]), self.executable) == identity
+            except IDENTITY_ERRORS as exc:
+                coverage = False
+                copy["holds"].append(str(exc) if isinstance(exc, fs.Hold) else "footprint_unavailable")
+                self.issues.add("footprint_unavailable")
+                row["holds"].add("footprint_unavailable")
+        self._refresh_holds(path, row)
+        if row["verified"]:
+            checked = {"evidence": [], "holds": set()}
+            row["verified"] = (self._package_stamp(path, checked) == row["packaged_ns"]
+                               and self._marker(path, checked) == proof)
+        if proof is not None and not row["verified"] and not row["holds"] & fs.PROTECTED:
+            row["holds"].add("working_proof_changed")
+        row["allocated_bytes"] = sum(files.values()) if coverage else None
+        return files
+
+    def run(self):
+        try:
+            self._walk(self.tree.fd, self.tree.root)
+        except fs.ERRORS as exc:
+            self.issues.add(str(exc) if isinstance(exc, fs.Hold) else "discovery_unavailable")
+        observations = {}
+        all_files = {}
+        for path, row in self.runs.items():
+            files = self._inspect(path, row)
+            all_files.update(files)
+            observations[path] = files
+        families = defaultdict(list)
+        for row in self.runs.values():
+            if row["bundle_id"]:
+                families[row["bundle_id"]].append(row)
+
+        result_families = []
+        for identity, rows in sorted(families.items()):
+            tested = [row for row in rows if row["verified"] and row["holds"] == {"working_proof"}]
+            latest = max((row["packaged_ns"] for row in tested), default=None)
+            for row in rows:
+                timestamp = row["packaged_ns"]
+                if row in tested:
+                    row["status"] = "working" if timestamp == latest else "tested"
+                elif (not row["holds"] and timestamp is not None and latest is not None
+                      and timestamp < latest and not self.issues):
+                    row["status"] = "superseded_review"
+            result_families.append({"bundle_id": identity, "executable": self.executable,
+                                    "run_count": len(rows), "copy_count": sum(len(row["copies"]) for row in rows)})
+        for row in self.runs.values():
+            row.setdefault("status", "protected" if row["holds"] else
+                           ("untested" if row["packaged_ns"] is not None else "incomplete"))
+            row["holds"] = sorted(row["holds"])
+
+        # Unstamped or failed packages remain observable. Order by observed copy
+        # time when the successful package timestamp is unavailable.
+        order = sorted(self.runs, key=lambda path: (self.runs[path]["packaged_ns"] or
+                                                   self.runs[path]["observed_ns"], str(path)), reverse=True)
+        recent_files = {}
+        for path in order[:RECENT_RUNS]:
+            recent_files.update(observations[path])
+        recent = sum(recent_files.values()) if not self.issues else None
+        return [self.runs[path] for path in order], result_families, recent, sum(all_files.values())
+
+
+def _comparison(local, path, current):
+    unknown = {"status": "unknown", "free_delta_bytes": None, "package_delta_bytes": None,
+               "elapsed_seconds": None}
+    if not path:
+        return dict(unknown, reason="no_prior_report")
+    try:
+        path = path.expanduser().absolute()
+        with local.directory(path.parent) as fd:
+            raw, _ = fs.Tree(local, path.parent, fd).read(path, MAX_PREVIOUS)
+        old = _unique_json(raw)
+        now = current["sampled_ns"]
+        if not isinstance(old, dict) or type(old.get("version")) is not int:
+            return dict(unknown, reason="invalid_prior_report")
+        if current["partial"] or old.get("partial") is not False:
+            return dict(unknown, reason="partial_coverage")
+        if (old.get("version"), old.get("scope")) != (current["version"], current["scope"]):
+            return dict(unknown, reason="scope_changed")
+        then, free = old.get("sampled_ns"), old.get("free_bytes")
+        packages = old.get("allocated_bytes")
+        if not (all(_bounded_int(x) for x in (then, free, packages))
+                and 0 < now - then <= MAX_GAP * 10**9):
+            return dict(unknown, reason="incomparable_observation")
+        return {"status": "comparable", "reason": None, "free_delta_bytes": current["free_bytes"] - free,
+                "package_delta_bytes": current["allocated_bytes"] - packages,
+                "elapsed_seconds": (now - then) / 10**9}
+    except COMPARISON_ERRORS:
+        return dict(unknown, reason="invalid_or_unavailable_prior_report")
+
+
+def command(opts):
+    root = opts.root.expanduser().absolute()
+    report = {"version": 1, "scope": {"root": str(root), "executable": opts.executable,
+                                     "working_marker": opts.working_marker, "basis": BASIS},
+              "partial": True, "sampled_ns": time.time_ns(), "free_bytes": None,
+              "runs": [], "families": [], "recent_allocated_bytes": None, "allocated_bytes": None,
+              "recent_run_limit": RECENT_RUNS, "growth_threshold_bytes": opts.growth_bytes,
+              "issues": [], "warnings": [], "instruction": INSTRUCTION}
+    report["comparison"] = {"status": "unknown", "reason": "partial_coverage",
+                            "free_delta_bytes": None, "package_delta_bytes": None, "elapsed_seconds": None}
+    try:
+        if (root == Path("/") or not _name(opts.executable)
+                or opts.working_marker is not None
+                and (not _name(opts.working_marker) or opts.working_marker in fs.PROOF_RESERVED)
+                or not 0 < opts.growth_bytes < 2**63):
+            raise fs.Hold("invalid_effort_or_options")
+        local = fs.Local()
+        with local.directory(root) as fd:
+            tree = fs.Tree(local, root, fd)
+            report["scope"].update(host=local.host, mount=list(tree.mount), root_inode=tree.info.st_ino)
+            scan = Scan(tree, opts.executable, opts.working_marker)
+            (report["runs"], report["families"], report["recent_allocated_bytes"],
+             report["allocated_bytes"]) = scan.run()
+            with local.directory(root) as fresh:
+                if fs.signature(os.fstat(fresh)) != fs.signature(tree.info) or local.mount(fresh) != tree.mount:
+                    scan.issues.add("effort_changed")
+            usage = os.fstatvfs(fd)
+            report["free_bytes"] = usage.f_bavail * usage.f_frsize
+            report["sampled_ns"] = time.time_ns()
+            report["issues"] = sorted(scan.issues)
+            report["partial"] = bool(scan.issues)
+        report["comparison"] = _comparison(local, opts.previous, report)
+    except fs.ERRORS as exc:
+        report["issues"].append(str(exc) if isinstance(exc, fs.Hold) else "effort_unavailable")
+    runs = report["runs"]
+    report["run_count"] = len(runs)
+    report["copy_count"] = sum(len(row["copies"]) for row in runs)
+    if runs:
+        report["warnings"].append("existing_package")
+    recent = report["recent_allocated_bytes"]
+    if not report["partial"] and len(runs) > 1 and recent is not None and recent >= opts.growth_bytes:
+        report["warnings"].append("recent_package_growth")
+    observed = report["comparison"]["package_delta_bytes"]
+    if not report["partial"] and observed is not None and observed >= opts.growth_bytes:
+        report["warnings"].append("observed_package_growth")
+    if report["partial"]:
+        report["recent_allocated_bytes"] = report["allocated_bytes"] = None
+        for row in runs:
+            if row["status"] == "superseded_review":
+                row["status"] = "untested"
+            elif row["status"] in {"working", "tested"} and "effort_changed" in report["issues"]:
+                row["status"] = "protected"
+                row["verified"] = False
+                row["holds"].append("effort_changed")
+            elif row["status"] == "working":
+                row["status"] = "tested"
+    report["status"] = "incomplete" if report["partial"] else ("warning" if report["warnings"] else "healthy")
+    if opts.json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        _print(report)
+    return {"incomplete": 1, "warning": 2, "healthy": 0}[report["status"]]
+
+
+def _print(report):
+    scope = report["scope"]
+    print(f"Mac pre-package review for {scope['root']} ({scope['executable']})")
+    runs, copies = report["run_count"], report["copy_count"]
+    print(f"{report['status']}: {runs} {'run' if runs == 1 else 'runs'}, "
+          f"{copies} {'app copy' if copies == 1 else 'app copies'}")
+    print(report["instruction"])
+    for item in report["issues"] + report["warnings"]:
+        print(f"  {item}")
+    comparison = report["comparison"]
+    change = comparison["free_delta_bytes"]
+    allocated_change = comparison["package_delta_bytes"]
+    recent = report["recent_allocated_bytes"]
+    threshold = report["growth_threshold_bytes"]
+    print(f"Estimated allocated package bytes across the latest {RECENT_RUNS} runs: "
+          f"{recent if recent is not None else 'unknown'} (warning threshold {threshold})")
+    print(f"Observed allocated package change in bytes: "
+          f"{allocated_change if allocated_change is not None else comparison['reason']}")
+    print(f"Measured filesystem free-space change in bytes: "
+          f"{change if change is not None else comparison['reason']}")
+    for row in report["runs"]:
+        size = row["allocated_bytes"]
+        print(f"  {row['status']}  {row['path']}  "
+              f"({size if size is not None else 'unknown'} allocated bytes)")
+        for copy in row["copies"]:
+            print(f"    {copy['role']}  {copy['path']}  [{copy['bundle_id'] or 'identity unavailable'}]")
+            if copy["holds"]:
+                print("      " + ", ".join(copy["holds"]))
+        for value in row["evidence"] + row["holds"]:
+            print(f"    {value}")

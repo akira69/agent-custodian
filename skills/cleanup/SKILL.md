@@ -49,6 +49,16 @@ Preserve rescue refs, receipts, local key files and independent verified copies.
 
 Check existing checkouts first and reuse one only if suitable and idle. Reserve scratch for peak writes. Keep outputs separate and create `.active` before writing. Keep working builds by target, platform, architecture and channel. Use private owner enrollment and record the exact tested inventory and UTC test time only after successful independent testing. Keep previous evidence when changing the working-build pin. Review and separately approve any managed `update-agents` proposal.
 
+Before creating a new Mac app package or staging copy, check the existing canonical local output directory for the same target, architecture and release channel. Substitute the exact effort, executable and existing working proof name in this example.
+
+```sh
+python3 -B "$HOME/.agents/skills/cleanup/scripts/agent_cleanup.py" queue prebuild \
+  --root "$HOME/work/example/mac-builds/arm64-review" --executable ExampleRunner \
+  --working-marker .example-working.json --growth-bytes 21474836480
+```
+
+Omit `--working-marker` when the project has no established proof. Exit 2 asks you to review exact paths and decide whether a copy already meets the need. Exit 1 means incomplete coverage and keeps uncertain copies in review. Report run and copy counts, allocation and any measured change separately. Keep proof-bearing, active, pinned and untested builds, source, editable assets, logs and saves. Treat superseded builds as review findings that require independent authorization for any action.
+
 Use `queue monitor --profile PRIVATE_LOCAL_JSON --json` only for an explicitly enrolled local scope. Its growth, free-space and hold output is advisory. Report partial coverage, an unknown baseline and local alert transitions. Keep schedules off unless explicitly requested by the operator. At handoff, record delivery and recovery details and offer a fresh read-only review.
 
 ## Independent and shared clients
