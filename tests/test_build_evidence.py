@@ -140,6 +140,19 @@ class BuildEvidence(unittest.TestCase):
                        "reference": {"kind": "test-runtime", "reference": str(reference)}}
         from queue_disk_policy import review_idle
 
+        with self.fixture_process(), patch(
+            "run_archive.idle", side_effect=AssertionError("recursive tree activity check")
+        ):
+            self.assertTrue(review_idle(runtime))
+            with tool.open("rb"):
+                result = build_evidence.classify(runtime, observation, self.policy)
+            self.assertFalse(result["rebuildable"])
+            self.assertTrue(result["holds"])
+            self.assertTrue(build_evidence.classify(runtime, observation, self.policy)["rebuildable"])
+            with patch("queue_disk_policy.ACTIVITY_ENTRIES", 0):
+                self.assertFalse(review_idle(runtime))
+
+    def fixture_process(self):
         real_scandir = os.scandir
 
         @contextmanager
@@ -151,17 +164,31 @@ class BuildEvidence(unittest.TestCase):
                 with real_scandir(path) as entries:
                     yield entries
 
-        with patch("queue_disk_policy.os.scandir", side_effect=visible_fixture_process), patch(
-            "run_archive.idle", side_effect=AssertionError("recursive tree activity check")
-        ):
-            self.assertTrue(review_idle(runtime))
-            with tool.open("rb"):
+        return patch("queue_disk_policy.os.scandir", side_effect=visible_fixture_process)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux proc evidence")
+    def test_runtime_holds_open_inode_reported_under_another_mount_path(self):
+        import build_evidence
+
+        tool = self.put(".vscode-test/vscode-linux-x64-1.100.0/tool")
+        runtime = tool.parent
+        reference = self.home / "runtime-reference"
+        shutil.copytree(runtime, reference)
+        observation = {"category": "test-runtime", "info": runtime.lstat(),
+                       "reference": {"kind": "test-runtime", "reference": str(reference)}}
+        real_readlink = os.readlink
+        with tool.open("rb") as opened, self.fixture_process():
+            descriptor = os.fsencode(f"/proc/{os.getpid()}/fd/{opened.fileno()}")
+
+            def reported_path(path, *args, **kwargs):
+                if path == descriptor:
+                    return os.fsencode(self.home / "alternate-mount/tool")
+                return real_readlink(path, *args, **kwargs)
+
+            with patch("queue_disk_policy.os.readlink", side_effect=reported_path):
                 result = build_evidence.classify(runtime, observation, self.policy)
-            self.assertFalse(result["rebuildable"])
-            self.assertTrue(result["holds"])
-            self.assertTrue(build_evidence.classify(runtime, observation, self.policy)["rebuildable"])
-            with patch("queue_disk_policy.ACTIVITY_ENTRIES", 0):
-                self.assertFalse(review_idle(runtime))
+        self.assertFalse(result["rebuildable"], result)
+        self.assertTrue(result["holds"])
 
     def test_unknown_profile_entry_rejected(self):
         path = self.home / "profile.json"

@@ -17,6 +17,7 @@ import recovery
 import run_archive
 import storage_space
 from queue_disk_policy import (
+    ACTIVITY_ENTRIES,
     ERRORS,
     HOLDS,
     MODELS,
@@ -452,6 +453,8 @@ class _Storage:
                     "category": kind, "info": info, "problems": set(),
                     "descriptor": self.unreal_projects.get(path.parent),
                 }
+                if kind == "unreal-intermediate":
+                    self.build_candidates[path]["identities"] = {(info.st_dev, info.st_ino)}
         candidate = self.build_candidates.get(build)
         owner = {} if self.dependencies_only else self._directory(path, names, parent)
         owner["volume"] = str(info.st_dev)
@@ -482,6 +485,11 @@ class _Storage:
                 st = child.lstat() if os.name == "nt" else entry.stat(follow_symlinks=False)
                 if candidate is not None and candidate["category"] == "unreal-intermediate":
                     import storage_unreal
+                    identities = candidate["identities"]
+                    if len(identities) < ACTIVITY_ENTRIES:
+                        identities.add((st.st_dev, st.st_ino))
+                    else:
+                        candidate["problems"].add("Build identity inventory limit exceeded")
                     try:
                         storage_unreal.check_cache_member(child, st, build)
                     except ValueError as exc:

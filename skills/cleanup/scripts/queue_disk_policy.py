@@ -92,8 +92,8 @@ ACTIVITY_ENTRIES = 200_000
 ACTIVITY_MAP_BYTES = 64 << 20
 
 
-def review_idle(*paths):
-    """Bound process and mapping reads without opening a candidate tree."""
+def review_idle(*paths, identities=frozenset()):
+    """Check names and inventoried inodes without walking candidate trees."""
     if not sys.platform.startswith("linux"):
         return False
     roots = tuple(os.fsencode(path) for path in paths)
@@ -102,6 +102,15 @@ def review_idle(*paths):
     def touches(raw):
         target = raw.removesuffix(b" (deleted)")
         return any(target == root or target.startswith(root + b"/") for root in roots)
+
+    def handle_touches(link):
+        target = os.readlink(os.fsencode(link))
+        if touches(target):
+            return True
+        if identities and target.startswith(b"/"):
+            info = os.stat(link)
+            return (info.st_dev, info.st_ino) in identities
+        return False
 
     try:
         with os.scandir("/proc") as processes:
@@ -115,7 +124,7 @@ def review_idle(*paths):
                 try:
                     for name in ("cwd", "root", "exe"):
                         try:
-                            if touches(os.readlink(os.fsencode(proc / name))):
+                            if handle_touches(proc / name):
                                 return False
                         except FileNotFoundError:
                             continue
@@ -125,7 +134,7 @@ def review_idle(*paths):
                             if entries < 0:
                                 return False
                             try:
-                                if touches(os.readlink(os.fsencode(descriptor.path))):
+                                if handle_touches(descriptor.path):
                                     return False
                             except FileNotFoundError:
                                 continue
@@ -138,10 +147,17 @@ def review_idle(*paths):
                             fields = line.split(None, 5)
                             if len(fields) == 6 and touches(fields[5][:-1].replace(b"\\012", b"\n")):
                                 return False
+                            if identities:
+                                inode = int(fields[4])
+                                if inode:
+                                    major, minor = fields[3].split(b":")
+                                    device = os.makedev(int(major, 16), int(minor, 16))
+                                    if (device, inode) in identities:
+                                        return False
                 except (FileNotFoundError, ProcessLookupError):
                     if proc.exists():
                         return False
-    except OSError:
+    except (OSError, ValueError, OverflowError, IndexError):
         return False
     return True
 

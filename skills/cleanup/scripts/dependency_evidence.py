@@ -292,7 +292,8 @@ def compare(path, reference, policy):
             differences.append({"path": name, "reason": "entry_differs"})
         for root in roots:
             check_root(root, policy, comparison_roots=roots)
-        if not queue_disk_policy.review_idle(*roots):
+        observed = {(stamp[3], stamp[4]) for inventory in (stamps, copy_stamps) for stamp in inventory.values()}
+        if not queue_disk_policy.review_idle(*roots, identities=observed):
             raise ValueError("Dependency activity changed or process visibility is unavailable")
         stable(stamps)
         stable(copy_stamps)

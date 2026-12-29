@@ -125,7 +125,7 @@ def _runtime(path, reference, policy, limits):
         raise ValueError("Runtime reference differs or shares identities")
     check_root(path, policy)
     check_root(copy, policy)
-    if not queue_disk_policy.review_idle(path, copy):
+    if not queue_disk_policy.review_idle(path, copy, identities=identities | other_ids):
         raise ValueError("Runtime activity changed or process visibility is unavailable")
     stable(stamps)
     stable(copy_stamps)
@@ -157,10 +157,12 @@ def classify(path, observation, policy):
         if kind == "unreal-intermediate":
             project = path.parent
             descriptor = observation.get("descriptor")
-            if descriptor is None or marked(project) or not queue_disk_policy.review_idle(project):
-                raise ValueError("Unreal project descriptor or idle proof unavailable")
+            if descriptor is None or marked(project):
+                raise ValueError("Unreal project descriptor unavailable or project held")
             storage_unreal.check_descriptor(descriptor)
             ignored = storage_unreal.check_git_cache(path, check_ignore=True)
+            if not queue_disk_policy.review_idle(project, identities=observation.get("identities", ())):
+                raise ValueError("Unreal project is active or process visibility is unavailable")
             result["details"] = {"project_owner_uid": project.stat().st_uid, "ignored": ignored}
             result["gaps"].append("Verify the engine, plugins, source and rebuild instructions")
             result["next_check"] = "Review with a separate storage unreal --project preview."
