@@ -115,8 +115,9 @@ copy safe to use.
 After an interruption, read `queue receipt` with the approval digest. Look at each outcome's phase,
 archive receipt, object and staged destination. An incomplete directory receipt may have an opaque
 object on the share and local scratch from the interrupted verification. Preserve both plus the original.
-A verified first member in a partial batch remains recoverable independently. Inspect a restore with an
-uncertain final commit before reusing its destination. Reconcile the exact batch only after inspection,
+A verified first member in a partial batch remains recoverable independently. Failed directory restores
+can leave a private staging directory for inspection. Use the recorded stage path and inspect a restore
+with an uncertain final commit before reusing its destination. Reconcile the exact batch only after inspection,
 then rescan and request fresh approval. Successful retries use different archive IDs. Do not delete partial
 objects to make a retry possible.
 

@@ -178,12 +178,9 @@ def _relocate(entries, source):
     for name, entry in entries.items():
         target = entry.get("target", "")
         if target.startswith("/"):
-            if target == source:
-                internal = "."
-            elif target.startswith(source + "/"):
-                internal = target[len(source) + 1:]
-            else:
+            if target != source and not target.startswith(source + "/"):
                 raise ValueError("Absolute directory link escapes its source")
+            internal = target[len(source):].lstrip("/") or "."
             # Keep lexical components, including any symlink followed by '..'.
             target = "../" * (len(Path(name).parts) - 1) + internal
             result[name] = dict(entry, target=target, size=len(os.fsencode(target)))

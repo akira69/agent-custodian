@@ -185,6 +185,16 @@ class Archive(unittest.TestCase):
         self.assertTrue(copy.exists())
         self.assertTrue(self.select("restore-archive"))
 
+    def test_unsafe_directory_namespace_does_not_hide_legacy_restore(self):
+        published = self.archive()
+        invalid = self.queue / "directory_archives"
+        invalid.symlink_to(self.other, target_is_directory=True)
+        rows = self.scan()
+        self.assertTrue(any(r["status"] == "unknown" and r["path"] == str(invalid) for r in rows))
+        restore = nas.apply(self.select("restore-archive"), self.profile)
+        self.assertEqual(restore["receipt"], published["receipt"])
+        self.assertTrue(self.source.exists())
+
     def test_legacy_receipt_restore_without_key_recovery_confirmation(self):
         shutil.copytree(self.source, self.other / self.source.name)
         published = self.archive()

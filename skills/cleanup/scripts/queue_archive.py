@@ -301,7 +301,18 @@ def scan(profile):
         with _access(profile) as (fd, key, access):
             import directory_archive
 
-            return [*_review(profile, fd, key, access), *directory_archive.review(profile, fd, key, access)]
+            rows = []
+            state = Path(profile["_state"])
+            namespaces = (
+                (state / "archives", "archive-receipt", _review),
+                (state / "directory_archives", "directory-receipt", directory_archive.review),
+            )
+            for folder, kind, provider in namespaces:
+                try:
+                    rows.extend(provider(profile, fd, key, access))
+                except ERRORS as exc:
+                    rows.append(row(folder, kind, "unknown", f"Archive receipt namespace unavailable. {exc}"))
+            return rows
     except ERRORS as exc:
         return [
             row(

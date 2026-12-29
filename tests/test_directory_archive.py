@@ -135,6 +135,51 @@ class DirectoryArchive(unittest.TestCase):
         self.assertFalse((portable / "bin/python").samefile(external))
         self.assertEqual((portable / "bin/python").stat().st_mode & 0o777, 0o755)
         self.assertEqual(receipt["confirmed_reclaimed"], 0)
+        self.assertEqual({p.name for p in f.restores.iterdir()}, {"exact", "portable"})
+
+    def test_displaced_restore_stage_preserves_replacement(self):
+        import directory_archive
+
+        f = self.fixture()
+        source = f.release(0)
+        f.publish()
+        destination = f.restores / "destination"
+        plan = f.restore_preview(source, destination)
+        compare = directory_archive._compare
+        replacement = []
+
+        def replace_stage(payload, root, *args, **kwargs):
+            result = compare(payload, root, *args, **kwargs)
+            stage = root.parent
+            stage.rename(f.restores / "displaced")
+            stage.mkdir(mode=0o700)
+            marker = stage / "sentinel"
+            marker.write_text("unrelated data")
+            replacement.append(marker)
+            return result
+
+        with patch.object(directory_archive, "_compare", side_effect=replace_stage):
+            result = f.apply(plan)
+        self.assertTrue(result["failed"])
+        self.assertEqual(result["states"], ["uncertain"])
+        self.assertFalse(destination.exists())
+        self.assertEqual(replacement[0].read_text(), "unrelated data")
+        self.assertTrue((f.restores / "displaced" / source.name / "bin/python").is_file())
+
+    def test_portable_root_links_with_boundary_separators(self):
+        f = self.fixture()
+        source = f.release(0)
+        (source / "root-link").symlink_to(str(source) + "/")
+        (source / "file-link").symlink_to(str(source) + "//bin//python")
+        f.publish()
+        exact, _ = f.restore(source, "exact")
+        self.assertEqual(os.readlink(exact / "root-link"), str(source) + "/")
+        self.assertEqual(os.readlink(exact / "file-link"), str(source) + "//bin//python")
+        source.rename(f.parent / "offline")
+        restored, _ = f.restore(source, "separator-links", portable=True)
+        self.assertTrue((restored / "root-link").samefile(restored))
+        self.assertEqual(os.readlink(restored / "file-link"), "bin//python")
+        self.assertEqual((restored / "file-link").read_text(), "synthetic runtime 0\n")
 
     def test_existing_destination(self):
         f = self.fixture()

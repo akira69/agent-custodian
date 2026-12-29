@@ -287,18 +287,25 @@ def private_stage(parent, parent_fd):
     """Stage an exclusive sibling on the destination filesystem."""
     name = ".custodian-restore-" + uuid.uuid4().hex
     os.mkdir(name, mode=0o700, dir_fd=parent_fd)
-    anchored = Path(f"/proc/self/fd/{parent_fd}") / name
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
-        try:
-            visible = parent / name
-            if not os.path.samestat(os.fstat(fd), visible.lstat()):
-                raise ValueError("Restore staging directory changed")
-            yield visible, fd
-        finally:
-            os.close(fd)
+        visible = parent / name
+        info = os.fstat(fd)
+        if (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700
+                or not os.path.samestat(info, visible.lstat())):
+            raise ValueError("Restore staging directory changed")
+        yield visible, fd
+        # An interrupted restore keeps its actual private stage for inspection.
+        # A completed restore has moved its only child out of this pinned stage.
+        with os.scandir(fd) as entries:
+            if next(entries, None) is not None:
+                raise ValueError("Unexpected content in completed restore staging directory")
+        if not os.path.samestat(info, os.stat(name, dir_fd=parent_fd, follow_symlinks=False)):
+            raise ValueError("Restore staging directory moved; inspect the action receipt")
+        os.rmdir(name, dir_fd=parent_fd)
+        os.fsync(parent_fd)
     finally:
-        shutil.rmtree(anchored)
+        os.close(fd)
 
 
 def rename_new(from_fd, source, to_fd, destination):
