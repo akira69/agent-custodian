@@ -2,12 +2,16 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"))
 import queue_core
@@ -99,6 +103,65 @@ class BuildEvidence(unittest.TestCase):
         self.policy.cwds = [str(cache)]
         result = build_evidence.classify(cache, {"category": "test-runtime"}, self.policy)
         self.assertTrue(result["holds"])
+
+    @unittest.skipUnless(shutil.which("git"), "Git index available")
+    def test_tracked_builds_are_held_even_with_matching_reference(self):
+        archive = self.root / "editor-install.zip"
+        with zipfile.ZipFile(archive, "w") as stream:
+            stream.writestr("tool", b"tool")
+        runtime_file = self.put(".vscode-test/vscode-linux-x64-1.100.0/resources/app/product.json")
+        runtime = runtime_file.parents[2]
+        reference = self.home / "runtime-reference"
+        shutil.copytree(runtime, reference)
+        for args in (["init", "-q"], ["add", "--", str(archive), str(runtime)]):
+            subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True)
+        report = self.scan(build_reviews=[
+            {"path": str(archive), "kind": "installer", "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+             "members": ["tool"]},
+            {"path": str(runtime), "kind": "test-runtime", "reference": str(reference)},
+        ])
+        found = [r for r in report["storage_review"]["rows"] if r["category"] in {"installer", "test-runtime"}]
+        self.assertEqual(len(found), 2)
+        for row in found:
+            self.assertEqual(row["disposition"], "hold", row)
+            self.assertTrue(any("Tracked " in reason for reason in row["holds"]), row)
+        self.assertTrue(archive.exists())
+        self.assertTrue(runtime_file.exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux proc evidence")
+    def test_activity_check_holds_open_runtime_without_recursive_walk(self):
+        import build_evidence
+
+        tool = self.put(".vscode-test/vscode-linux-x64-1.100.0/tool")
+        runtime = tool.parent
+        reference = self.home / "runtime-reference"
+        shutil.copytree(runtime, reference)
+        observation = {"category": "test-runtime", "info": runtime.lstat(),
+                       "reference": {"kind": "test-runtime", "reference": str(reference)}}
+        from queue_disk_policy import review_idle
+
+        real_scandir = os.scandir
+
+        @contextmanager
+        def visible_fixture_process(path):
+            if path == "/proc":
+                pid = str(os.getpid())
+                yield iter([SimpleNamespace(name=pid, path=f"/proc/{pid}")])
+            else:
+                with real_scandir(path) as entries:
+                    yield entries
+
+        with patch("queue_disk_policy.os.scandir", side_effect=visible_fixture_process), patch(
+            "run_archive.idle", side_effect=AssertionError("recursive tree activity check")
+        ):
+            self.assertTrue(review_idle(runtime))
+            with tool.open("rb"):
+                result = build_evidence.classify(runtime, observation, self.policy)
+            self.assertFalse(result["rebuildable"])
+            self.assertTrue(result["holds"])
+            self.assertTrue(build_evidence.classify(runtime, observation, self.policy)["rebuildable"])
+            with patch("queue_disk_policy.ACTIVITY_ENTRIES", 0):
+                self.assertFalse(review_idle(runtime))
 
     def test_unknown_profile_entry_rejected(self):
         path = self.home / "profile.json"

@@ -82,7 +82,7 @@ class SpaceStorage(_Storage):
             self.versions[path.parent, "copilot"].append((_version(match), item))
             return item
         if parent and parent["status"] == "keep":
-            return parent
+            return self._add(path, "storage", parent["reason"], "keep") if path in self.policy.roots else parent
         for suffix, reason in HELD.items():
             if path.match(suffix):
                 return self._add(path, "storage", reason, "keep")
@@ -94,7 +94,7 @@ class SpaceStorage(_Storage):
             or path.parent in self.policy.roots
             or path in self.policy.roots
         ):
-            if parent and parent["kind"] != "storage":
+            if parent and parent["kind"] != "storage" and path not in self.policy.roots:
                 return parent
             return self._add(
                 path,

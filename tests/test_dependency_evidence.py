@@ -6,9 +6,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"))
+import queue_core
 from queue_disk_policy import Policy
 
 
@@ -44,7 +46,7 @@ class DependencyEvidence(unittest.TestCase):
             from dependency_evidence import compare
         except ImportError:
             self.fail("Independent dependency comparison unavailable")
-        with patch("run_archive.idle", return_value=True), patch(
+        with patch("queue_disk_policy.review_idle", return_value=True), patch(
             "subprocess.Popen", side_effect=AssertionError("unexpected command")
         ):
             return compare(self.source, self.reference, self.policy)
@@ -74,6 +76,47 @@ class DependencyEvidence(unittest.TestCase):
         self.assertEqual(diff["vendor_markers"], ["example/.keep"])
         (self.source.parent / ".keep").touch()
         self.assertEqual(self.compare()["verdict"], "held")
+
+    def scan(self, **extra):
+        home = self.source.parents[1]
+        profile = home / "profile.json"
+        queue_core._write(profile, {"version": 1, "roots": [str(self.source.parent)],
+                                    "dependency_reviews": [{"path": str(self.source), "reference": str(self.reference)}],
+                                    **extra})
+        opts = SimpleNamespace(profile=profile, github=False, remote=False, operation="scan")
+        with patch("agent_cleanup.protected_paths", return_value=set()), patch(
+            "agent_cleanup.process_cwds", return_value=[]
+        ), patch("queue_disk_policy.review_idle", return_value=True):
+            return queue_core.run(opts, home / "state")
+
+    def test_profile_compares_internal_link_and_vendor_marker(self):
+        for tree in (self.source, self.reference):
+            (tree / ".bin").mkdir()
+            (tree / ".bin/example").symlink_to("../example/bin/tool")
+            (tree / "example/.keep").touch()
+        report = self.scan()
+        comparison, = [r for r in report["storage_review"]["rows"] if r["category"] == "dependency-tree"]
+        self.assertEqual(comparison["evidence"]["verdict"], "equivalent", comparison)
+        self.assertEqual(comparison["evidence"]["vendor_markers"], ["example/.keep"])
+        self.assertEqual(comparison["provider_savings"], 0)
+        self.assertTrue(any(r["status"] == "keep" for r in report["items"]))
+        self.assertFalse(any(r["action"] for r in report["items"]))
+
+        protected = self.scan(protected_paths=[str(self.source / "example/bin/tool")])
+        comparison, = [r for r in protected["storage_review"]["rows"] if r["category"] == "dependency-tree"]
+        self.assertEqual(comparison["disposition"], "hold")
+        self.assertEqual(comparison["evidence"]["verdict"], "held")
+
+    def test_comparison_preserves_external_dependency_pin(self):
+        for tree in (self.source, self.reference):
+            (tree / ".bin").mkdir()
+            (tree / ".bin/example").symlink_to("../example/bin/tool")
+        outside = self.source.parent / "shared"
+        outside.symlink_to(self.source / "example/bin/tool")
+        report = self.scan()
+        row, = [r for r in report["storage_review"]["rows"] if r["category"] == "dependency-tree"]
+        self.assertEqual(row["evidence"]["verdict"], "held")
+        self.assertEqual(row["disposition"], "hold")
 
     def test_external_link(self):
         outside = self.source.parents[1] / "outside"

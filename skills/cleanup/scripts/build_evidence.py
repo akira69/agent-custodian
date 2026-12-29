@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 import queue_core
+import queue_disk_policy
 import run_archive
 import storage_unreal
 from dependency_evidence import BYTES, Limits, check_root, stable, tree
@@ -116,12 +117,16 @@ def _runtime(path, reference, policy, limits):
         raise ValueError("Runtime reference must be independent")
     check_root(path, policy)
     check_root(copy, policy)
+    if not queue_disk_policy.review_idle(path, copy):
+        raise ValueError("Runtime roots are active or process visibility is unavailable")
     original, stamps, identities, _ = tree(path, limits)
     other, copy_stamps, other_ids, _ = tree(copy, limits)
     if original != other or not identities.isdisjoint(other_ids):
         raise ValueError("Runtime reference differs or shares identities")
     check_root(path, policy)
     check_root(copy, policy)
+    if not queue_disk_policy.review_idle(path, copy):
+        raise ValueError("Runtime activity changed or process visibility is unavailable")
     stable(stamps)
     stable(copy_stamps)
     return {"tree_digest": queue_core._digest(original), "provenance": "comparison_only"}
@@ -147,10 +152,12 @@ def classify(path, observation, policy):
         if run_archive.stamp(path.lstat()) != run_archive.stamp(info):
             raise ValueError("Build path changed during discovery")
         reference = observation.get("reference")
+        if kind != "unreal-intermediate":
+            storage_unreal.check_git_cache(path)
         if kind == "unreal-intermediate":
             project = path.parent
             descriptor = observation.get("descriptor")
-            if descriptor is None or marked(project) or not run_archive.idle(path):
+            if descriptor is None or marked(project) or not queue_disk_policy.review_idle(project):
                 raise ValueError("Unreal project descriptor or idle proof unavailable")
             storage_unreal.check_descriptor(descriptor)
             ignored = storage_unreal.check_git_cache(path, check_ignore=True)
@@ -164,6 +171,7 @@ def classify(path, observation, policy):
             limits = Limits(policy)
             result["details"] = (_installer(path, info, reference, limits) if kind == "installer"
                                  else _runtime(path, reference, policy, limits))
+            storage_unreal.check_git_cache(path)
             result["rebuildable"] = True
             result["next_check"] = "Confirm the exact download and retain required versions."
     except (*ERRORS, KeyError, TypeError, UnicodeError, zipfile.BadZipFile, struct.error) as exc:

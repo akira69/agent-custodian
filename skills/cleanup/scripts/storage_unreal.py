@@ -119,6 +119,7 @@ def check_git_cache(cache, *, check_ignore=False):
                 "git",
                 "-C",
                 str(cache.parent),
+                "--literal-pathspecs",
                 "-c",
                 "core.fsmonitor=false",
                 "ls-files",
@@ -132,7 +133,7 @@ def check_git_cache(cache, *, check_ignore=False):
             raise ValueError("Tracked cache contents or uncertain Git state")
         if check_ignore:
             ignore = run_archive.run_tool(
-                ["git", "-C", str(cache.parent), "-c", "core.fsmonitor=false", "check-ignore", "--quiet",
+                ["git", "-C", str(cache.parent), "--literal-pathspecs", "-c", "core.fsmonitor=false", "check-ignore", "--quiet",
                  "--", cache.name],
             )
             if ignore.returncode != 0 or ignore.stderr:

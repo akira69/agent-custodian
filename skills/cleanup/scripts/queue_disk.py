@@ -296,9 +296,12 @@ class _Storage:
     def _directory(self, path, names, parent):
         name = path.name
         policy = self.policy
-        if parent and parent["kind"] == "cache" and path not in policy.outputs | policy.tasks:
+        in_cache = parent and parent["kind"] == "cache" and path not in policy.outputs | policy.tasks
+        if in_cache and path not in policy.roots | policy.projects:
             return parent
-        if name == "workdir" and any(
+        if in_cache:
+            result = row(path, "storage", "investigate", "Inspected files in an enrolled directory")
+        elif name == "workdir" and any(
             path.is_relative_to(p) and len(path.relative_to(p).parts) in (2, 3) for p in policy.tasks
         ):
             result = row(
@@ -398,7 +401,7 @@ class _Storage:
     def _walk(self, path, info, parent=None):
         key = (info.st_dev, info.st_ino)
         if key in self.dirs:
-            self.policy.pins.add(path)
+            self.policy.pin(path)
             return
         self.dirs.add(key)
         if not stat.S_ISDIR(info.st_mode) or (parent is None and path.resolve() != path):
@@ -460,16 +463,15 @@ class _Storage:
                 owner["volume"] = str(info.st_dev)
                 self.rows.append(owner)
             owner.update(status="keep", reason="Active or held output. Check the retention marker.")
-            self.policy.pins.add(path)
+            self.policy.gap(path, vendor_marker=names & HOLDS == {".keep"})
             self.policy.excluded.add(path)
-            self.policy.dependency_gap = True
             return
         for entry in entries:
             child = path / entry.name
             if child in self.mounts:
                 if candidate is not None:
                     candidate["problems"].add("Build crosses a mount boundary")
-                self.policy.pins.add(child)
+                self.policy.pin(child)
                 self.rows.append(row(child, "boundary", "keep", "Separate mount or filesystem alias"))
                 continue
             try:
@@ -492,7 +494,7 @@ class _Storage:
                         if directory is not None
                         else os.readlink(child)
                     )
-                    self.policy.pins.add(Path(os.path.abspath(path / target)))
+                    self.policy.pin(Path(os.path.abspath(path / target)), origin=child)
                 if entry.name in HOLDS:
                     owner.update(status="keep", reason="Active, held or shared output")
                     continue
@@ -505,7 +507,7 @@ class _Storage:
                 if st.st_dev != info.st_dev or getattr(st, "st_file_attributes", 0) & 0x400:
                     if candidate is not None:
                         candidate["problems"].add("Build crosses a filesystem boundary")
-                    self.policy.pins.add(child)
+                    self.policy.pin(child)
                     self.rows.append(row(child, "boundary", "keep", "Separate filesystem or redirected path"))
                 elif stat.S_ISDIR(st.st_mode) and not recovery.database_kind(entry.name):
                     self._walk(child, st, owner)
@@ -514,8 +516,7 @@ class _Storage:
             except ERRORS:
                 if candidate is not None:
                     candidate["problems"].add("Build entry unavailable")
-                self.policy.dependency_gap = True
-                self.policy.pins.add(child)
+                self.policy.gap(child)
                 self.rows.append(row(child, "unavailable", "unknown", "Cannot inspect entry. Check access."))
 
     def collect(self, *, outputs_only=False):
@@ -531,7 +532,7 @@ class _Storage:
             try:
                 info = root.lstat()
                 if stat.S_ISLNK(info.st_mode):
-                    policy.pins.add(Path(os.path.abspath(root.parent / os.readlink(root))))
+                    policy.pin(Path(os.path.abspath(root.parent / os.readlink(root))))
                     self.rows.append(row(root, "alias", "keep", "Linked scan root skipped"))
                     continue
                 if sensitive(root.name):
@@ -540,8 +541,7 @@ class _Storage:
                 if (info.st_dev, info.st_ino) not in self.dirs:
                     self._walk(root, info)
             except ERRORS:
-                policy.dependency_gap = True
-                policy.pins.add(root)
+                policy.gap(root)
                 self.rows.append(
                     row(
                         root,

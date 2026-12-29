@@ -88,6 +88,64 @@ def in_repository(path):
     return False
 
 
+ACTIVITY_ENTRIES = 200_000
+ACTIVITY_MAP_BYTES = 64 << 20
+
+
+def review_idle(*paths):
+    """Bound process and mapping reads without opening a candidate tree."""
+    if not sys.platform.startswith("linux"):
+        return False
+    roots = tuple(os.fsencode(path) for path in paths)
+    entries, map_bytes = ACTIVITY_ENTRIES, ACTIVITY_MAP_BYTES
+
+    def touches(raw):
+        target = raw.removesuffix(b" (deleted)")
+        return any(target == root or target.startswith(root + b"/") for root in roots)
+
+    try:
+        with os.scandir("/proc") as processes:
+            for process in processes:
+                entries -= 1
+                if entries < 0:
+                    return False
+                if not process.name.isdecimal():
+                    continue
+                proc = Path(process.path)
+                try:
+                    for name in ("cwd", "root", "exe"):
+                        try:
+                            if touches(os.readlink(os.fsencode(proc / name))):
+                                return False
+                        except FileNotFoundError:
+                            continue
+                    with os.scandir(proc / "fd") as descriptors:
+                        for descriptor in descriptors:
+                            entries -= 1
+                            if entries < 0:
+                                return False
+                            try:
+                                if touches(os.readlink(os.fsencode(descriptor.path))):
+                                    return False
+                            except FileNotFoundError:
+                                continue
+                    with (proc / "maps").open("rb") as mappings:
+                        while line := mappings.readline(8193):
+                            entries -= 1
+                            map_bytes -= len(line)
+                            if entries < 0 or map_bytes < 0 or not line.endswith(b"\n"):
+                                return False
+                            fields = line.split(None, 5)
+                            if len(fields) == 6 and touches(fields[5][:-1].replace(b"\\012", b"\n")):
+                                return False
+                except (FileNotFoundError, ProcessLookupError):
+                    if proc.exists():
+                        return False
+    except OSError:
+        return False
+    return True
+
+
 class Policy:
     def __init__(self, profile):
         self.profile = profile
@@ -109,6 +167,9 @@ class Policy:
             self.pins.update(map(Path, config.get("independent_roots", ())))
             self.pins.update(self.excluded)
         self.dependency_gap = False
+        self.vendor_gaps = set()
+        self.other_gap = False
+        self.comparison_pins = {}
         self.git_markers = set()
         self.missing = False
         self.pin_parents = None
@@ -131,17 +192,48 @@ class Policy:
             root.is_relative_to(path) for root in self.roots | self.outputs | self.tasks | self.projects
         )
 
-    def hold(self, path):
+    def pin(self, path, *, origin=None):
+        if origin is not None and self.profile.get("dependency_reviews"):
+            if path not in self.pins or path in self.comparison_pins:
+                self.comparison_pins.setdefault(path, set()).add(origin)
+        else:
+            self.comparison_pins.pop(path, None)
+        self.pins.add(path)
+        self.pin_parents = None
+
+    def gap(self, path, *, vendor_marker=False):
+        self.dependency_gap = True
+        if vendor_marker and self.profile.get("dependency_reviews"):
+            self.vendor_gaps.add(path)
+            self.pin(path, origin=path / ".keep")
+        else:
+            self.other_gap = True
+            self.pin(path)
+
+    def _comparison_pin(self, pin, roots):
+        origins = self.comparison_pins.get(pin)
+        return origins and any(
+            pin != root and pin.is_relative_to(root) and all(o.is_relative_to(root) for o in origins)
+            for root in roots
+        )
+
+    def hold(self, path, *, comparison_roots=()):
         if self.cwds is not None and agent_cleanup.in_use(str(path), self.cwds):
             return "Active process in this path"
-        if self.dependency_gap:
+        if self.dependency_gap and (not comparison_roots or self.other_gap or not self.vendor_gaps or any(
+            not any(gap != root and gap.is_relative_to(root) for root in comparison_roots) for gap in self.vendor_gaps
+        )):
             return "Incomplete dependency coverage. Check inaccessible paths and rescan."
         if self.missing or self.cwds is None:
             return "Session or process visibility unavailable"
         # Construct once, after traversal adds all observed link dependencies.
         if self.pin_parents is None:
             self.pin_parents = {ancestor for pin in self.pins for ancestor in pin.parents}
-        if path in self.pins or path in self.pin_parents or any(p in self.pins for p in path.parents):
+        pinned = path in self.pins or path in self.pin_parents or any(p in self.pins for p in path.parents)
+        if pinned and (not comparison_roots or any(
+            not self._comparison_pin(pin, comparison_roots)
+            for pin in self.pins if path.is_relative_to(pin) or pin.is_relative_to(path)
+        )):
             return "Protected path, dependency, managed task or session"
         if any(
             sensitive(part)

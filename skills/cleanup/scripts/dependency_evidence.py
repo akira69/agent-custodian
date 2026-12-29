@@ -5,6 +5,7 @@ import stat
 from pathlib import Path, PurePosixPath
 
 import queue_core
+import queue_disk_policy
 import run_archive
 from queue_disk import HASH_BUDGET, _digest
 from queue_disk_policy import ERRORS, HOLDS, marked, mount_points, sensitive
@@ -74,10 +75,9 @@ class Limits:
         return data, json.loads(data, object_pairs_hook=queue_core._unique), expected
 
 
-def check_root(path, policy):
+def check_root(path, policy, *, comparison_roots=()):
     if (path.resolve(strict=True) != path or any(sensitive(p) for p in path.parts)
-            or policy.hold(path) or any(marked(p) for p in path.parents)
-            or not run_archive.idle(path)):
+            or policy.hold(path, comparison_roots=comparison_roots) or any(marked(p) for p in path.parents)):
         raise ValueError("Comparison location is linked, active, held or has unknown activity")
 
 
@@ -258,8 +258,11 @@ def compare(path, reference, policy):
         if (path.name != "node_modules" or reference.name != "node_modules"
                 or path.is_relative_to(reference) or reference.is_relative_to(path)):
             raise ValueError("Expected two distinct node_modules leaves")
-        for root in (path, reference):
-            check_root(root, policy)
+        roots = (path, reference)
+        for root in roots:
+            check_root(root, policy, comparison_roots=roots)
+        if not queue_disk_policy.review_idle(*roots):
+            raise ValueError("Dependency roots are active or process visibility is unavailable")
         limits = Limits(policy)
         source, stamps, identities, markers = tree(path, limits, vendor_markers=True)
         copy, copy_stamps, copy_ids, copy_markers = tree(reference, limits, vendor_markers=True)
@@ -287,11 +290,13 @@ def compare(path, reference, policy):
             if name in allowed_dirs and name not in copy and source[name][0] == "directory":
                 continue
             differences.append({"path": name, "reason": "entry_differs"})
-        for root in (path, reference):
-            check_root(root, policy)
+        for root in roots:
+            check_root(root, policy, comparison_roots=roots)
+        if not queue_disk_policy.review_idle(*roots):
+            raise ValueError("Dependency activity changed or process visibility is unavailable")
         stable(stamps)
         stable(copy_stamps)
-        result["vendor_markers"] = sorted(markers & copy_markers)
+        result["vendor_markers"] = sorted(marker for marker in markers & copy_markers if source[marker] == copy[marker])
         for marker in result["vendor_markers"]:
             if not any(marker.startswith(package + "/") for package in packages):
                 raise ValueError(f"Marker outside an installed package at {marker}")

@@ -62,6 +62,19 @@ class StorageReview(unittest.TestCase):
             self.assertEqual([(r["project"], r["allocated_bytes"]) for r in measured],
                              [(str(nested), file.stat().st_blocks * 512)])
 
+    @unittest.skipUnless(os.name == "posix", "POSIX file allocation")
+    def test_enrolled_root_inside_cache_keeps_separate_allocation(self):
+        cache = self.root / ".cache"
+        nested = cache / "pip" / "enrolled"
+        nested.mkdir(parents=True)
+        file = nested / "unique"
+        file.write_bytes(b"project data")
+        for report in self.scan_both([cache, cache / "pip", nested]):
+            rows = report["storage_review"]["rows"]
+            self.assertEqual(sum(r["allocated_bytes"] for r in rows), file.stat().st_blocks * 512)
+            measured, = [r for r in rows if r["allocated_bytes"]]
+            self.assertEqual((measured["path"], measured["project"]), (str(nested), str(nested)))
+
     def test_volume_pressure(self):
         try:
             import storage_review
