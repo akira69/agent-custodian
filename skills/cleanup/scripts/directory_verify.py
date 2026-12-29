@@ -59,7 +59,7 @@ def _trusted(executable):
             raise ValueError(f"Untrusted {executable.name} verifier")
 
 
-def _run(command, scratch, *, input=b"", pass_fds=(), limit=MAX_OUTPUT):
+def _run(command, scratch, *, input=b"", pass_fds=(), limit=MAX_OUTPUT, consume=None):
     """Bound both output pipes and wall time without writing untrusted logs."""
     env = dict(GIT_ENV, HOME=str(scratch), XDG_CONFIG_HOME=str(scratch), GNUPGHOME=str(scratch))
     deadline = time.monotonic() + 120
@@ -71,6 +71,7 @@ def _run(command, scratch, *, input=b"", pass_fds=(), limit=MAX_OUTPUT):
             stderr=subprocess.PIPE, pass_fds=pass_fds,
         ) as process, selectors.DefaultSelector() as pipes:
             streams = {process.stdout: bytearray(), process.stderr: bytearray()}
+            streamed = 0
             for stream in streams:
                 pipes.register(stream, selectors.EVENT_READ)
             try:
@@ -83,10 +84,18 @@ def _run(command, scratch, *, input=b"", pass_fds=(), limit=MAX_OUTPUT):
                         if not block:
                             pipes.unregister(key.fileobj)
                             continue
-                        output = streams[key.fileobj]
-                        output.extend(block)
-                        if len(output) > limit or time.monotonic() > deadline:
-                            raise ValueError("Offline verifier output or time limit exceeded")
+                        if time.monotonic() > deadline:
+                            raise ValueError("Offline verifier time limit exceeded")
+                        if key.fileobj is process.stdout and consume is not None:
+                            streamed += len(block)
+                            if streamed > limit:
+                                raise ValueError("Offline verifier output limit exceeded")
+                            consume(block)
+                        else:
+                            output = streams[key.fileobj]
+                            output.extend(block)
+                            if len(output) > min(limit, MAX_OUTPUT):
+                                raise ValueError("Offline verifier output limit exceeded")
                 code = process.wait(timeout=max(0, deadline - time.monotonic()))
             finally:
                 if process.poll() is None:
@@ -183,7 +192,8 @@ def _config(admin, scratch, bare):
     for record in records.decode("utf-8").strip("\0").split("\0"):
         key, _, value = record.partition("\n")
         if (key.startswith(("include.", "includeif.", "credential.", "http.", "fsck.", "filter."))
-                or key in {"core.worktree", "core.alternaterefscommand", "core.sparsecheckout"}
+                or key in {"core.worktree", "core.alternaterefscommand", "core.sparsecheckout",
+                           "core.excludesfile", "core.attributesfile"}
                 or key.endswith((".promisor", ".partialclonefilter"))):
             raise ValueError("Git configuration binds external, credential, filter or unsupported settings")
         if key.startswith("remote.") and key.endswith((".url", ".pushurl")) and "://" in value:
@@ -223,13 +233,7 @@ def _head(admin, refs, read):
     return {"kind": "detached", "ref": None, "oid": oid}
 
 
-def _check_object(data, kind, hash_bytes):
-    if kind == "blob":
-        if data.startswith(LFS_PREFIXES):
-            raise ValueError("Git history contains an unresolved LFS pointer")
-        if directory_evidence.PRIVATE_MATERIAL.search(data):
-            raise ValueError("Git history contains private key material")
-        return
+def _check_tree(data, hash_bytes):
     position = 0
     while position < len(data):
         end = data.index(b"\0", position)
@@ -244,20 +248,78 @@ def _check_object(data, kind, hash_bytes):
         raise ValueError("Invalid Git tree object")
 
 
+class _BlobScan:
+    """Check Git's batch framing and scan every blob without retaining its body."""
+
+    def __init__(self, blobs):
+        self.blobs = iter(blobs)
+        self.expected = next(self.blobs, None)
+        self.header = b""
+        self.remaining = None
+        self.tail = b""
+
+    def consume(self, block):
+        at = 0
+        while at < len(block):
+            if self.expected is None:
+                raise ValueError("Git blob inventory changed")
+            oid, size = self.expected
+            if self.remaining is None:
+                end = block.find(b"\n", at)
+                expected_header = f"{oid} blob {size}".encode("ascii")
+                if end < 0:
+                    if not expected_header.startswith(self.header + block[at:]):
+                        raise ValueError("Git blob inventory changed")
+                    self.header += block[at:]
+                    return
+                if self.header + block[at:end] != expected_header:
+                    raise ValueError("Git blob inventory changed")
+                self.header = self.tail = b""
+                self.remaining = size
+                at = end + 1
+            take = min(self.remaining, len(block) - at)
+            if take:
+                data = self.tail + block[at:at + take]
+                if size - self.remaining == len(self.tail) and data.startswith(LFS_PREFIXES):
+                    raise ValueError("Git history contains an unresolved LFS pointer")
+                if directory_evidence.PRIVATE_MATERIAL.search(data):
+                    raise ValueError("Git history contains private key material")
+                self.tail = data[-128:]
+                self.remaining -= take
+                at += take
+            if self.remaining == 0 and at < len(block):
+                if block[at] != 10:
+                    raise ValueError("Git blob inventory changed")
+                self.remaining = None
+                self.expected = next(self.blobs, None)
+                at += 1
+
+
 def _check_objects(read, objects, hash_bytes):
+    content_bytes = sum(size + 128 for _, kind, size in objects if kind in {"blob", "tree"})
+    if content_bytes > MAX_OBJECT_BYTES:
+        raise ValueError("Git object checks exceed the offline read limit")
+    blobs = [(oid, size) for oid, kind, size in objects if kind == "blob"]
+    if blobs:
+        scanner = _BlobScan(blobs)
+        read("cat-file", "--batch", input="".join(f"{oid}\n" for oid, _ in blobs).encode("ascii"),
+             limit=content_bytes, consume=scanner.consume)
+        if scanner.expected is not None:
+            raise ValueError("Git blob inventory changed")
+
     batch = []
-    total = batch_bytes = 0
+    batch_bytes = 0
     for oid, kind, size in objects:
-        if kind == "tree" or (kind == "blob" and size <= 65536):
-            total += size + 128
-            batch_bytes += size + 128
-            if total > MAX_OBJECT_BYTES or size > MAX_OUTPUT // 2:
-                raise ValueError("Git tree and pointer checks exceed the offline read limit")
-            batch.append((oid, kind, size))
-            if len(batch) >= 512 or batch_bytes >= MAX_OUTPUT // 4:
-                _object_batch(read, batch, hash_bytes)
-                batch.clear()
-                batch_bytes = 0
+        if kind != "tree":
+            continue
+        if size > MAX_OUTPUT // 2:
+            raise ValueError("Git tree checks exceed the offline read limit")
+        batch.append((oid, kind, size))
+        batch_bytes += size + 128
+        if len(batch) >= 512 or batch_bytes >= MAX_OUTPUT // 4:
+            _object_batch(read, batch, hash_bytes)
+            batch.clear()
+            batch_bytes = 0
     if batch:
         _object_batch(read, batch, hash_bytes)
 
@@ -270,7 +332,7 @@ def _object_batch(read, batch, hash_bytes):
         if raw[at:at + len(header)] != header:
             raise ValueError("Git object inventory changed")
         at += len(header)
-        _check_object(raw[at:at + size], kind, hash_bytes)
+        _check_tree(raw[at:at + size], hash_bytes)
         at += size + 1
     if at != len(raw):
         raise ValueError("Git object inventory changed")
@@ -306,11 +368,11 @@ def _checkout(source, snapshot, name, admin_path, bare, scratch):
     admin = _stage_admin(source, snapshot, admin_path, scratch)
     _config(admin, scratch, bare)
     with directory_evidence.member(source, snapshot, name, directory=True) as tree:
-        def read(*args, input=b"", notices=False):
+        def read(*args, input=b"", notices=False, limit=MAX_OUTPUT, consume=None):
             worktree = [] if bare else ["--work-tree", f"/proc/self/fd/{tree}"]
             code, data, error = _run(
                 [GIT, *GIT_FLAGS, "--git-dir", admin, *worktree, *args],
-                scratch, input=input, pass_fds=(tree,),
+                scratch, input=input, pass_fds=(tree,), limit=limit, consume=consume,
             )
             allowed = (b"notice: HEAD points to an unborn branch ", b"notice: No default references")
             if code or any(not notices or not line.startswith(allowed) for line in error.splitlines()):
@@ -320,7 +382,6 @@ def _checkout(source, snapshot, name, admin_path, bare, scratch):
         ref_records = read("for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)").decode().splitlines()
         refs = {ref: {"oid": oid, "target": target} for ref, oid, target in (line.split("\t") for line in ref_records)}
         head = _head(admin, refs, read)
-        read("fsck", "--full", "--strict", "--no-progress", notices=True)
         records = read("cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype) %(objectsize)")
         objects = [(oid, kind, int(size)) for oid, kind, size in (line.split() for line in records.decode().splitlines())]
         object_format = read("rev-parse", "--show-object-format").strip()
@@ -328,6 +389,7 @@ def _checkout(source, snapshot, name, admin_path, bare, scratch):
             raise ValueError("Git object format is unsupported")
         hash_bytes = 20 if object_format == b"sha1" else 32
         _check_objects(read, objects, hash_bytes)
+        read("fsck", "--full", "--strict", "--no-progress", notices=True)
         shallow = admin / "shallow"
         boundaries = sorted(shallow.read_text(encoding="ascii").splitlines()) if shallow.exists() else []
         reflogs, reflog_roots = _reflogs(admin, admin_path, snapshot["entries"], hash_bytes)

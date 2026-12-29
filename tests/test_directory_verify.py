@@ -6,6 +6,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"))
 
@@ -107,6 +108,46 @@ class DirectoryVerifyTest(unittest.TestCase):
         self.git("commit", "-qm", "synthetic historical credential")
         self.git("rm", "--cached", ".env.local")
         self.git("commit", "-qm", "remove fixture credential")
+        self.assertTrue(self.inspect()["holds"])
+
+    def pack_deleted_blob(self, contents):
+        self.commit("one")
+        oid = self.git("hash-object", "-w", "--stdin", input=contents)
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{oid},asset.bin")
+        self.git("commit", "-qm", "add synthetic blob")
+        self.git("rm", "--cached", "asset.bin")
+        self.git("commit", "-qm", "remove synthetic blob")
+        self.git("gc", "--quiet", "--prune=now")
+        objects = self.root / ".git/objects"
+        self.assertTrue(list((objects / "pack").glob("*.pack")))
+        self.assertFalse((objects / oid[:2] / oid[2:]).exists())
+
+    def test_packed_historical_private_key(self):
+        self.pack_deleted_blob(b"x" * 131072 + b"-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic")
+        self.assertIn("Git history contains private key material", self.inspect()["holds"])
+
+    def test_packed_history_budget(self):
+        import directory_verify
+
+        self.pack_deleted_blob(b"x" * 131072)
+        self.assertEqual([], self.inspect()["holds"])
+        with patch.object(directory_verify, "MAX_OBJECT_BYTES", 65536):
+            self.assertTrue(any("offline read limit" in hold for hold in self.inspect()["holds"]))
+
+    def test_external_status_config(self):
+        self.commit("one")
+        (self.root / "ignored.txt").write_text("fixture")
+        excludes = self.parent / "excludes"
+        excludes.write_text("ignored.txt\n")
+        self.assertIn("ignored.txt", self.git("status", "--porcelain"))
+        self.git("config", "core.excludesFile", str(excludes))
+        self.assertEqual("", self.git("status", "--porcelain"))
+        self.assertTrue(self.inspect()["holds"])
+
+        self.git("config", "--unset", "core.excludesFile")
+        attributes = self.parent / "attributes"
+        attributes.write_text("tracked text eol=crlf\n")
+        self.git("config", "core.attributesFile", str(attributes))
         self.assertTrue(self.inspect()["holds"])
 
     def test_external_alternate(self):
