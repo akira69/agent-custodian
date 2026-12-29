@@ -19,6 +19,7 @@ import queue_receipts
 import recovery
 import reporting
 import run_archive
+import storage_review
 import worker_roots
 
 ACTIONS = {
@@ -339,6 +340,7 @@ def _scan(root, profile, scope):
     report["receipts"] = [queue_receipts.summary(r) for r in _journals(root)]
     report["review"] = reviews
     report["totals"]["review"] = queue_accounting.summarize(report["review"])
+    report["storage_review"] = storage_review.build(report, profile, cache)
     _write(root / "current.json", report)
     if not partial:
         _write(root / "last-good.json", report)

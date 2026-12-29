@@ -2,13 +2,14 @@
 
 import os
 import re
-import shutil
 import sys
 import time
 from collections import defaultdict
 from pathlib import Path
 
+import queue_accounting
 import queue_core
+import storage_review
 from queue_disk import UNCERTAIN, _Storage
 from queue_disk_policy import ERRORS, HOLDS, MODELS, VM, Policy, in_repository, row
 
@@ -239,7 +240,10 @@ def scan(opts, state):
     if not roots or opts.include_defaults:
         roots.extend(default_roots(Path.home()))
     roots = list(dict.fromkeys(roots))
+    cache = {}
     profile = {
+        "_review_cache": cache,
+        "_space": True,
         "roots": list(map(str, roots)),
         "_state": str(state / "queue" / "space"),
         "min_bytes": opts.min_size,
@@ -259,14 +263,9 @@ def scan(opts, state):
         and r["status"] == "investigate"
     )
     totals["duplicate_bytes"] = sum(r.get("duplicate_bytes", 0) for r in items)
-    for path in roots:
-        try:
-            volume = totals["volumes"].get(str(path.lstat().st_dev))
-            if volume and "free" not in volume and path.resolve() == path:
-                usage = shutil.disk_usage(path)
-                volume.update(free=usage.free, capacity=usage.total)
-        except ERRORS:
-            continue
+    for fs, usage in cache.get("usage", {}).items():
+        if fs in totals["volumes"]:
+            totals["volumes"][fs].update(usage)
     now = time.time()
     partial = storage.policy.dependency_gap or any(
         i["kind"] == "unverified" for i in items
@@ -276,7 +275,7 @@ def scan(opts, state):
         if partial
         else ""
     )
-    return {
+    report = {
         "version": 1,
         "advisory": True,
         "space": True,
@@ -293,6 +292,11 @@ def scan(opts, state):
         "totals": totals,
         "sources": {"disk": {"at": now, "error": error}},
     }
+
+    report["review"] = queue_accounting.review(items, report["sources"], cache, partial)
+    totals["review"] = queue_accounting.summarize(report["review"])
+    report["storage_review"] = storage_review.build(report, profile, cache)
+    return report
 
 
 def summary(report):

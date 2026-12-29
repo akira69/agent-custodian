@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import os
+import shutil
 import stat
 import time
 from collections import defaultdict
@@ -35,7 +36,7 @@ CACHES = agent_cleanup.REGENERABLE | {".cache", "__pycache__", "cache", "_cacach
 LEGACY = agent_cleanup.BUILD_OUTPUT | {"staging", "releases", "agent-runs", "artifacts"}
 
 
-def _digest(path, expected):
+def _digest(path, expected, metrics=None):
     if path.resolve() != path:
         raise ValueError("Linked path")
     digest = hashlib.sha256()
@@ -49,6 +50,8 @@ def _digest(path, expected):
             if not block:
                 raise ValueError("Short read")
             digest.update(block)
+            if metrics is not None:
+                metrics["bytes_hashed"] += len(block)
             left -= len(block)
         if run_archive.stamp(os.fstat(fd)) != expected or run_archive.stamp(path.lstat()) != expected:
             raise ValueError("Changed file")
@@ -61,6 +64,7 @@ def _duplicates(policy, sizes):
     hints = {} if fresh else queue_core._read(cache, {})
     verified = {}
     remaining = policy.profile.get("_hash_budget", HASH_BUDGET)
+    metrics = policy.profile.get("_review_cache", {}).get("scan_metrics")
     for size, files in sorted(sizes.items(), reverse=True):
         if len(files) < 2:
             continue
@@ -78,7 +82,7 @@ def _duplicates(policy, sizes):
                     continue
                 remaining -= size
                 try:
-                    sha = _digest(path, stamp)
+                    sha = _digest(path, stamp, metrics)
                 except ERRORS:
                     yield row(path, "unverified", "unknown", "Changed or unreadable duplicate candidate")
                     continue
@@ -104,6 +108,8 @@ def _duplicates(policy, sizes):
                     duplicate_bytes=sum(allocations) - max(allocations),
                     uncertainty=UNCERTAIN,
                 )
+    if "_review_cache" in policy.profile:
+        policy.profile["_review_cache"]["hash_remaining"] = remaining
     if not fresh and hints != verified:
         queue_core._write(cache, verified)
 
@@ -262,6 +268,8 @@ class _Storage:
         policy.projects = {p for p in policy.projects if not any(p.is_relative_to(w) for w in workers)}
         review = policy.profile.get("_review_cache")
         self.measurements = review.setdefault("measurements", {}) if review is not None else None
+        self.usage = review.setdefault("usage", {}) if review is not None else None
+        self.metrics = review.setdefault("scan_metrics", {"files_visited": 0, "bytes_hashed": 0}) if review is not None else None
         self.dependencies_only = dependencies_only
         self.rows = []
         self.dirs = set()
@@ -340,6 +348,8 @@ class _Storage:
         return result
 
     def _file(self, path, info, owner):
+        if self.metrics is not None:
+            self.metrics["files_visited"] += 1
         key = (info.st_dev, info.st_ino)
         if info.st_nlink > 1:
             owner["hardlinks"] = True
@@ -391,6 +401,21 @@ class _Storage:
                 handle, current = path, path.lstat()
             if not os.path.samestat(current, info) or not stat.S_ISDIR(current.st_mode):
                 raise ValueError("Directory changed during scan")
+            if self.usage is not None and parent is None and str(info.st_dev) not in self.usage:
+                try:
+                    if isinstance(handle, int) and hasattr(os, "fstatvfs"):
+                        usage = os.fstatvfs(handle)
+                        free = usage.f_bavail * usage.f_frsize
+                        capacity = usage.f_blocks * usage.f_frsize
+                    else:
+                        usage = shutil.disk_usage(path)
+                        free, capacity = usage.free, usage.total
+                        if not os.path.samestat(path.lstat(), current) or path.resolve() != path:
+                            raise ValueError("Changed volume path")
+                    if 0 <= free <= capacity and capacity > 0:
+                        self.usage[str(info.st_dev)] = {"free": free, "capacity": capacity}
+                except ERRORS:
+                    pass
             with os.scandir(handle) as listing:
                 entries = sorted(listing, key=lambda e: e.name)
             self._children(path, info, parent, entries, handle if isinstance(handle, int) else None)
@@ -399,7 +424,7 @@ class _Storage:
         names = {e.name for e in entries}
         owner = {} if self.dependencies_only else self._directory(path, names, parent)
         owner["volume"] = str(info.st_dev)
-        if self.measurements is not None and names & HOLDS:
+        if self.measurements is not None and not self.policy.profile.get("_space") and names & HOLDS:
             if owner is parent:
                 owner = row(path, "boundary", "keep", "Retention marker")
                 owner["volume"] = str(info.st_dev)

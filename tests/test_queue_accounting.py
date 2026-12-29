@@ -96,6 +96,15 @@ class Accounting(unittest.TestCase):
         self.assertEqual(stats["volumes"]["two"]["eligible"], 4096)
         self.assertEqual(stats["reclaimed"], 0)
 
+    def test_unknown_sharing_withholds_storage_estimate(self):
+        import storage_review
+
+        item = {"id": "a", "kind": "storage", "path": "/left", "volume": "7", "status": "investigate"}
+        observed = accounting.rank([batch("a", file(1, 4096, shared=None), path="/left")], "")
+        block = storage_review.build({"items": [item], "review": observed}, {}, {})
+        self.assertIsNone(block["rows"][0]["estimated_bytes"])
+        self.assertEqual(block["volumes"][0]["unknown_estimates"], 1)
+
     def test_cross_volume_duplicate_stays_with_its_filesystem(self):
         observations = {
             "/a": ("/left", file(1, 10)),

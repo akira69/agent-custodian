@@ -56,6 +56,8 @@ def register(sub):
     space.add_argument("--min-size", type=parse_size, default=100 << 20, help="minimum duplicate size (default 100M)")
     space.add_argument("--hash-budget", type=parse_size, default=32 << 30, help="limit fresh duplicate reads (default 32G)")
     space.add_argument("--html", type=Path, help="create a new private offline report")
+    space.add_argument("--volume", help="filter the ranked storage review by filesystem ID")
+    space.add_argument("--details", metavar="ID", help="expand one storage review in terminal output")
     space.add_argument("--json", action="store_true", help="emit a read-only VS Code queue snapshot")
     for name, description in (
         ("scan", "save a read-only inventory and changes since the last complete scan"),
@@ -97,6 +99,32 @@ def register(sub):
             cmd.add_argument("--days", type=int, required=True)
 
 
+def storage_summary(report, details=None):
+    block = report.get("storage_review")
+    if block is None:
+        return False
+    if details and not any(r["finding_id"] == details for r in block["rows"]):
+        raise ValueError("Review ID unavailable in this scan")
+    print("Project storage review · bytes · read only")
+    for volume in block["volumes"]:
+        free = volume["free_fraction"]
+        pressure = f"{free:.1%} free" if free is not None else "Free space unknown"
+        print(review.safe(volume["filesystem_id"] or "Unassigned"), pressure,
+              volume["allocated_bytes"], "allocated,", volume["shared_bytes"], "shared,",
+              volume["estimated_bytes"], "estimated recoverable,",
+              volume["unknown_estimates"], "unknown estimates,", volume["archive_bytes"], "archive first,",
+              volume["held_bytes"], "held,", volume["provider_savings"], "provider savings")
+    for row in block["rows"]:
+        estimate = row["estimated_bytes"]
+        print(row["finding_id"], row["disposition"], review.safe(row["filesystem_id"] or "Unassigned"),
+              review.safe(row["project"] or "Unassigned"), review.safe(row["path"]),
+              row["allocated_bytes"], "allocated,", "unknown" if estimate is None else estimate, "estimated,",
+              review.safe(row["next_check"]))
+        if row["finding_id"] == details:
+            print(json.dumps(row, indent=2))
+    return True
+
+
 def _summary(report, details=None):
     totals = report["totals"]
     print(f"Last complete scan: {report['last_good']}   Branches: {totals['branches']}   "
@@ -124,8 +152,9 @@ def _summary(report, details=None):
             print(name, review.safe(source["error"]), file=sys.stderr)
     for volume, data in totals["volumes"].items():
         print(review.safe(volume), data["bytes"], "inspected bytes,", data["savings"], "potential bytes")
-    rows = report.get("review", [])
-    if details and not any(row["id"] == details for row in rows):
+    shown = storage_summary(report, details)
+    rows = [] if shown else report.get("review", [])
+    if not shown and details and not any(row["id"] == details for row in rows):
         raise ValueError("Review ID unavailable in this scan")
     if rows:
         print("Ranked storage review · bytes · read only")
@@ -148,14 +177,18 @@ def _summary(report, details=None):
 
 def _select_volume(report, volume):
     import queue_accounting
+    import storage_review
 
     rows = [r for r in report["review"] if volume in r["filesystems"]]
-    if not rows:
+    block = storage_review.select(report["storage_review"], volume) if "storage_review" in report else None
+    if not rows and not (block and block["volumes"]):
         raise ValueError("No review for that filesystem ID")
     totals = queue_accounting.summarize(rows)
-    totals["volumes"] = {volume: totals["volumes"][volume]}
+    totals["volumes"] = {fs: value for fs, value in totals["volumes"].items() if fs == volume}
     report["selected_volume"] = volume
     report["review"] = rows
+    if block is not None:
+        report["storage_review"] = block
     report["totals"]["review"] = totals
 
 
@@ -238,7 +271,7 @@ def command(opts, state):
         report = queue_space.scan(opts, state)
     else:
         report = queue_core.run(opts, state)
-    if opts.operation == "scan" and opts.volume:
+    if opts.operation in {"scan", "space"} and opts.volume:
         _select_volume(report, opts.volume)
     if opts.operation in {"scan", "space"} and opts.html:
         try:
@@ -250,6 +283,7 @@ def command(opts, state):
         queue_core._outside_repo(target)
         reporting._publish(target, queue_html.render(report))
     if opts.operation == "space" and not opts.json:
+        storage_summary(report, opts.details)
         queue_space.summary(report)
     elif opts.operation == "scan" and not opts.json:
         _summary(report, opts.details)

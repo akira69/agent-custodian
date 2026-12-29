@@ -25,6 +25,18 @@ class InstallTest(unittest.TestCase):
             self.assertIn(b'"holds": 0' if args == ["report"] else b'"items": []', result.stdout)
         self.assertFalse((self.home / "state").exists())
 
+    def test_installed_space_scan_has_advisory_projection(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        cli = self.home / ".agents/skills/cleanup/scripts/agent_cleanup.py"
+        fixture = self.home / "fixture"
+        fixture.mkdir()
+        (fixture / "asset").write_text("example")
+        result = subprocess.check_output(
+            [sys.executable, "-B", str(cli), "queue", "space", "--root", str(fixture), "--json"],
+            env=self.env, cwd=self.home,
+        )
+        self.assertEqual(json.loads(result).get("storage_review", {}).get("version"), 1)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

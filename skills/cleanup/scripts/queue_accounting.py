@@ -164,7 +164,7 @@ def review(items, sources, cache, partial):
             # A content group may cross volumes. Its allocations are already
             # assigned to their source files, never to a guessed shared volume.
             inventory = []
-        elif kind in {"unverified", "protected", "cache-review", "older-package"}:
+        elif not inventory and kind in {"unverified", "protected", "cache-review", "older-package"}:
             inventory = [measurements[p][1] for p in members if p in measurements]
         elif item["provider"] == "archive" and kind != "retire":
             inventory = []
