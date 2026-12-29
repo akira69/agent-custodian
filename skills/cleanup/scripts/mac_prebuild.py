@@ -264,7 +264,8 @@ class Scan:
             row["verified"] = current_stamp == stamped and current_proof == proof
             mismatch = (current_stamp is not None and current_stamp != stamped
                         or current_proof is not None and current_proof != proof)
-        if proof is not None and not row["verified"] and not row["holds"] & fs.PROTECTED:
+        blocked_proof = (row["holds"] & fs.PROTECTED) - PROOF_ALLOWED_HOLDS
+        if proof is not None and not row["verified"] and not blocked_proof:
             row["holds"].add("working_proof_changed" if mismatch else "working_proof_unavailable")
         row["allocated_bytes"] = sum(files.values()) if coverage else None
         return files

@@ -270,6 +270,22 @@ class PrebuildTest(unittest.TestCase):
         self.assertEqual(rows[str(pinned)]["status"], "working")
         self.assertIn(".keep", rows[str(pinned)]["holds"])
 
+    def test_pinned_proof_keeps_changed_and_unavailable_diagnostics(self):
+        changed, changed_app = self.package("changed", 100)
+        unavailable, unavailable_app = self.package("unavailable", 200)
+        for run, app in ((changed, changed_app), (unavailable, unavailable_app)):
+            (run / ".keep").touch()
+            working_marker(run, app)
+        write_bundle_file(changed_app / "Contents/MacOS" / EXECUTABLE, b"changed executable")
+        os.link(unavailable_app / "Contents/MacOS" / EXECUTABLE, self.scratch / "hard-link")
+
+        rows = {item["path"]: item for item in self.invoke()["runs"]}
+        for run, diagnosis in ((changed, "working_proof_changed"), (unavailable, "working_proof_unavailable")):
+            with self.subTest(diagnosis=diagnosis):
+                self.assertEqual(rows[str(run)]["status"], "protected")
+                self.assertIn(".keep", rows[str(run)]["holds"])
+                self.assertIn(diagnosis, rows[str(run)]["holds"])
+
     def test_protection_above_effort_root_is_inherited(self):
         older, _ = self.package("older", 100)
         latest, app = self.package("latest", 200)
