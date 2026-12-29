@@ -264,6 +264,8 @@ def review(opts, stack):
                 if opts.apply is not None:
                     stack.enter_context(graph.pop_all())
                     plans[number] = (repo, root, missing, files, stamp(lock_stat))
+            if checkout(repo, root) != missing:
+                raise ValueError("Checkout identity changed during graph review")
             evidence = [
                 missing,
                 stamp(lock_stat),
@@ -397,6 +399,14 @@ def command(opts):
                     ) from exc
                 result["removed"].append(number)
             result.update(approval=None, free_change_bytes=available(var) - before)
+    if opts.apply is None:
+        import queue_worker
+
+        checked = {row["checkout"] for row in result["eligible"]}
+        result["worker_correlation"] = queue_worker.correlate(
+            [*result["eligible"], *result["held"]], (), (),
+            lambda path: [] if path in checked else None,
+        )
     if opts.json:
         print(json.dumps(result, sort_keys=True))
     else:
@@ -415,6 +425,8 @@ def command(opts):
                 json.dumps(row["checkout"]),
             )
         print("Allocated bytes", result["allocated_bytes"])
+        if result.get("worker_correlation"):
+            print("Worker correlation held pending a trusted record of exact checkout retirement.")
         if result["approval"]:
             print(
                 "Preview valid for 15 minutes. After approval repeat with --apply",
