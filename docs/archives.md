@@ -114,9 +114,11 @@ the much smaller receipt, alongside the plaintext and ciphertext lengths and dig
 remote object identities. Back up the receipt and catalog as a pair. No sibling archive is needed.
 
 The queue reopens the encrypted object, decrypts it in private local scratch, and verifies exact and relocated
-trees before hashing the original again and rechecking its identity. Offline Git verification checks each standalone checkout, including shallow,
-detached and unborn states. Shared source file content is packaged independently. A hard-linked symlink
-whose aliases require different relative text to relocate stays held. Relative names, numeric ownership,
+trees. After rechecking the share, catalog and profile, it hashes the original again and checks its identity
+before signing the verified receipt. The receipt records the source as observed during that final inventory.
+Keep writers stopped throughout verification. Offline Git verification checks each standalone checkout,
+including shallow, detached and unborn states. Shared source file content is packaged independently.
+A hard-linked symlink whose aliases require different relative text to relocate stays held. Relative names, numeric ownership,
 mode and modification time must be representable on the verified local filesystem. Restores use an exclusive
 directory rename on Linux. Unrecognized filesystems, changed identities and unavailable tools hold recovery.
 

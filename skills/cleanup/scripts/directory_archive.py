@@ -325,11 +325,15 @@ def _access_matches(profile, approved):
             raise ValueError("Directory archive access changed")
 
 
-def _expire(profile):
-    if profile.get("_revalidate"):
-        profile["_revalidate"]()
+def _check_expiry(profile):
     if time.time() > profile.get("_expires", float("inf")):
         raise ValueError("Directory approval expired")
+
+
+def _validate_approval(profile):
+    if profile.get("_revalidate"):
+        profile["_revalidate"]()
+    _check_expiry(profile)
 
 
 def publish_verified(profile, item, notify):
@@ -360,7 +364,7 @@ def _publish(profile, item, notify, fd, key, state, source, snapshot, proof, bin
         raise ValueError("Directory catalog exceeds size limit")
     capacity = evidence.capacity(dict(snapshot, catalog_bytes=len(catalog_text)), state, state, fd)
     progress = profile.get("_archive_progress", lambda **fields: None)
-    _expire(profile)
+    _validate_approval(profile)
     progress(archive_receipt=str(receipt), package=package, phase="directory-receipt")
     folder.mkdir(mode=0o700, exist_ok=True)
     _folder(state)
@@ -388,7 +392,7 @@ def _publish(profile, item, notify, fd, key, state, source, snapshot, proof, bin
         with archive._access(profile) as (current, _, access):
             if access != item["access"]:
                 raise ValueError("Directory share changed before publication")
-            _expire(profile)
+            _validate_approval(profile)
             progress(phase="directory-upload")
             record["stamp"] = archive._publish(current, package, encrypted)
         encrypted.unlink()
@@ -400,16 +404,15 @@ def _publish(profile, item, notify, fd, key, state, source, snapshot, proof, bin
             checked.mkdir(mode=0o700)
             with archive._stage(notify, lambda: snapshot["logical_bytes"]):
                 _compare(payload, checked / source.name, catalog, work, portable=mode == "portable")
+        _access_matches(profile, item["access"])
+        transport.remote(fd, package, record["stamp"])
+        _catalog(catalog_path, record)
+        _validate_approval(profile)
         # Source stamps can miss a same-size write on a coarse-clock filesystem.
         current = _checked(evidence.inventory(source, profile))
         if current != snapshot:
             raise ValueError("Directory source changed during archive verification")
-        _access_matches(profile, item["access"])
-        transport.remote(fd, package, record["stamp"])
-        if profile.get("_revalidate"):
-            profile["_revalidate"]()
-        _catalog(catalog_path, record)
-        evidence.recheck(source, current, profile)
+        _check_expiry(profile)
         archive._save(receipt, record, "verified", key)
     peak = record["ciphertext_bytes"] + record["plaintext_bytes"] + 2 * snapshot["logical_bytes"]
     return {"source": str(source), "receipt": str(receipt), "catalog": str(catalog_path), "package": package,
@@ -456,7 +459,7 @@ def restore_directory(profile, item, destination, portable=False):
         location = plan_restore(profile, item, destination)
         if location != item["destination_parent"] or portable != (item["restore_mode"] == "portable"):
             raise ValueError("Directory restore parent or mode changed")
-        _expire(profile)
+        _validate_approval(profile)
         progress(archive_receipt=str(receipt), package=record["package"],
                  destination=str(destination), phase="directory-readback")
         with tempfile.TemporaryDirectory(dir=state, prefix="directory-restore-") as tmp:
@@ -492,7 +495,7 @@ def _restore_output(profile, item, destination, portable, record, catalog, paylo
                 transport.remote(fd, record["package"], record["stamp"])
             if destination_location(profile, record["source"], destination) != item["destination_parent"]:
                 raise ValueError("Directory restore parent changed")
-            _expire(profile)
+            _validate_approval(profile)
             progress(phase="directory-commit")
             os.fsync(stage_fd)
             transport.rename_new(stage_fd, root.name, pinned, destination.name)

@@ -243,30 +243,38 @@ class DirectoryArchive(unittest.TestCase):
         self.assertTrue(source.exists())
         self.assertFalse(list(f.target.iterdir()))
 
-    def test_final_inventory_catches_same_size_source_drift(self):
-        import directory_archive
-
+    def test_final_inventory_catches_same_size_source_drift_during_profile_revalidation(self):
         f = self.fixture()
         source = f.release(0)
         original = source / "bin/python"
         selected = f.preview("archive-directory", f.rows("archive-directory"))
-        compare, stamp = directory_archive._compare, directory_evidence._stamp
+        apply, stamp = nas.apply, directory_evidence._stamp
         info = original.stat()
         sealed = stamp(info)
         changed = False
 
-        def change_after_readback(*args, **kwargs):
-            nonlocal changed
-            result = compare(*args, **kwargs)
-            if kwargs["portable"]:
-                before = original.read_bytes()
-                after = before.replace(b"0", b"1")
-                self.assertNotEqual(before, after)
-                self.assertEqual(len(before), len(after))
-                original.write_bytes(after)
-                os.utime(original, ns=(info.st_atime_ns, info.st_mtime_ns))
-                changed = True
-            return result
+        def apply_with_late_write(item, profile):
+            progress, revalidate = profile["_archive_progress"], profile["_revalidate"]
+            phase = None
+
+            def remember_phase(**fields):
+                nonlocal phase
+                phase = fields.get("phase", phase)
+                progress(**fields)
+
+            def revalidate_with_source_write():
+                nonlocal changed
+                revalidate()
+                if phase == "directory-readback" and not changed:
+                    before = original.read_bytes()
+                    after = before.replace(b"0", b"1")
+                    self.assertNotEqual(before, after)
+                    self.assertEqual(len(before), len(after))
+                    original.write_bytes(after)
+                    os.utime(original, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    changed = True
+
+            return apply(item, dict(profile, _archive_progress=remember_phase, _revalidate=revalidate_with_source_write))
 
         def coarse_timestamp(member):
             actual = stamp(member)
@@ -274,13 +282,44 @@ class DirectoryArchive(unittest.TestCase):
                 actual[1] = sealed[1]
             return actual
 
-        with (patch.object(directory_archive, "_compare", side_effect=change_after_readback),
+        with (patch.object(nas, "apply", side_effect=apply_with_late_write),
               patch.object(directory_evidence, "_stamp", side_effect=coarse_timestamp)):
             result = f.apply(selected)
         self.assertTrue(changed)
         self.assertTrue(result["failed"])
+        self.assertEqual(result["states"], ["uncertain"])
         self.assertFalse(f.rows("restore-directory"))
         self.assertEqual(original.read_bytes(), b"synthetic runtime 1\n")
+
+    def test_expiry_during_final_inventory_holds_receipt(self):
+        import directory_archive
+
+        f = self.fixture()
+        source = f.release(0)
+        selected = f.preview("archive-directory", f.rows("archive-directory"))
+        catalog, collect = directory_archive._catalog, directory_evidence.inventory
+        reached_final_validation = False
+
+        def capture_catalog_check(*args, **kwargs):
+            nonlocal reached_final_validation
+            result = catalog(*args, **kwargs)
+            reached_final_validation = True
+            return result
+
+        def advance_after_final_inventory(root, *args, **kwargs):
+            result = collect(root, *args, **kwargs)
+            if root == source and reached_final_validation:
+                clock.return_value = selected["expires"] + 1
+            return result
+
+        with (patch.object(directory_archive.time, "time", return_value=selected["created"]) as clock,
+              patch.object(directory_archive, "_catalog", side_effect=capture_catalog_check),
+              patch.object(directory_evidence, "inventory", side_effect=advance_after_final_inventory)):
+            result = f.apply(selected)
+        self.assertTrue(reached_final_validation)
+        self.assertTrue(result["failed"])
+        self.assertFalse(f.rows("restore-directory"))
+        self.assertTrue(source.exists())
 
     def test_changed_original_and_interrupted_publication(self):
         f = self.fixture()
