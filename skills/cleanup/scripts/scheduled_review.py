@@ -161,12 +161,16 @@ def observe(mounts, roots, projects, deadline):
         nonlocal entries
         if depth > MAX_DEPTH or time.monotonic() >= deadline:
             raise ValueError("Monitor exceeded its scan budget")
-        if path in labels:
-            project = path
-            measured[str(project)] = {"filesystem_id": filesystem, "allocated_bytes": 0}
         directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         try:
             before = os.fstat(directory)
+            if path in labels:
+                project = path
+                measured[str(project)] = {
+                    "filesystem_id": filesystem,
+                    "directory_id": queue_core._digest([before.st_dev, before.st_ino]),
+                    "allocated_bytes": 0,
+                }
             with os.scandir(directory) as children:
                 names = []
                 for child in children:

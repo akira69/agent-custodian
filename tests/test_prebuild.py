@@ -239,6 +239,30 @@ class PrebuildTest(unittest.TestCase):
         copies = {copy["path"]: copy for copy in row["copies"]}
         self.assertIn(".git", copies[str(staged)]["holds"])
 
+    def test_redirected_staging_components_leave_review_incomplete(self):
+        cases = (
+            ("Saved", "StagedBuilds/Mac"),
+            ("Saved/StagedBuilds", "Mac"),
+            ("Saved/StagedBuilds/Mac", ""),
+            ("src", "project/Saved/StagedBuilds/Mac"),
+            ("src/project/Saved", "StagedBuilds/Mac"),
+            ("src/project/Saved/StagedBuilds", "Mac"),
+            ("src/project/Saved/StagedBuilds/Mac", ""),
+        )
+        for component, remaining_layout in cases:
+            with self.subTest(redirected=component), tempfile.TemporaryDirectory(dir=self.scratch) as fixture:
+                root = Path(fixture) / "revision"
+                (root / "logs").mkdir(parents=True)
+                link = root / component
+                link.parent.mkdir(parents=True, exist_ok=True)
+                target = Path(fixture) / "outside"
+                bundle(target / remaining_layout)
+                link.symlink_to(target, target_is_directory=True)
+
+                report = self.invoke(root=root, code=1)
+                self.assertEqual(report["status"], "incomplete")
+                self.assertEqual(report["copy_count"], 0)
+
     def test_stage_directory_scope_keeps_owner_inside_supplied_root(self):
         stage = self.root / "Saved/StagedBuilds/Mac"
         app = bundle(stage)

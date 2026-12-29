@@ -253,6 +253,68 @@ scheduled_review.run(Path(sys.argv[2]), Path(sys.argv[3]))
         self.assertIsNone(change["growth_bytes"])
         self.assertIsNone(report["monitor"]["volumes"][0]["free_delta_bytes"])
 
+    def write_allocation(self, path):
+        with path.open("wb") as stream:
+            stream.write(os.urandom(64 * 1024))
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def test_replaced_root_does_not_raise_growth_alert(self):
+        self.file.unlink()
+        self.assertEqual(self.invoke()[0], 0)
+        self.roots.rename(self.base / "retired-root")
+        self.roots.mkdir()
+        self.write_allocation(self.file)
+
+        code, report, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertEqual(report["alerts"], [])
+        change, = report["monitor"]["projects"]
+        self.assertIsNone(change["growth_bytes"])
+        self.assertIsInstance(report["monitor"]["volumes"][0]["free_delta_bytes"], int)
+
+    def test_replaced_nested_project_does_not_clear_growth_alert(self):
+        project = self.roots / "project"
+        project.mkdir()
+        self.profile["repositories"] = [str(project)]
+        self.profile["monitor"]["growth_bytes"] = {str(project): 1}
+        self.save()
+        self.assertEqual(self.invoke()[0], 0)
+        self.write_allocation(project / "grown")
+        self.assertEqual(self.invoke()[1]["alerts"][0]["event"], "raised")
+
+        project.rename(self.base / "retired-project")
+        project.mkdir()
+        code, report, _ = self.invoke()
+        self.assertEqual(code, 2)
+        (alert,) = report["alerts"]
+        self.assertTrue(alert["active"])
+        self.assertEqual(alert["event"], "")
+        change = next(row for row in report["monitor"]["projects"] if row["project"] == project.name)
+        self.assertIsNone(change["growth_bytes"])
+
+    def test_legacy_history_does_not_clear_growth_alert(self):
+        self.file.unlink()
+        self.assertEqual(self.invoke()[0], 0)
+        self.write_allocation(self.file)
+        self.assertEqual(self.invoke()[1]["alerts"][0]["event"], "raised")
+        latest, = (self.state / "monitor").glob("*/latest.json")
+        state = json.loads(latest.read_bytes())
+        for sample in state["history"]:
+            for project in sample["projects"].values():
+                project.pop("directory_id", None)
+        queue_core._write(latest, state)
+
+        self.file.unlink()
+        code, report, _ = self.invoke()
+        self.assertEqual(code, 2)
+        (alert,) = report["alerts"]
+        self.assertTrue(alert["active"])
+        self.assertEqual(alert["event"], "")
+        change, = report["monitor"]["projects"]
+        self.assertIsNone(change["growth_bytes"])
+        self.assertIsInstance(report["monitor"]["volumes"][0]["free_delta_bytes"], int)
+
     def test_remote_mount_refused_before_opening_scan_root(self):
         probe = scheduled_review.worker_roots.LinuxProbe()
         mountinfo = probe.mountinfo()

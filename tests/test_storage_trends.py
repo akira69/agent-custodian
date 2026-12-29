@@ -12,8 +12,9 @@ BASE = 100 * DAY
 
 def snapshot(scope="scope", volume="volume", at=BASE, allocated=2, free=20, partial=False):
     return trends.sample({
-        "partial": partial, "host": "host", "projects": {"project": {"filesystem_id": volume,
-                                                                  "allocated_bytes": allocated * MIB}},
+        "partial": partial, "host": "host",
+        "projects": {"project": {"filesystem_id": volume, "directory_id": "directory",
+                                 "allocated_bytes": allocated * MIB}},
         "volumes": {volume: {"free_bytes": free * MIB}},
     }, scope, at)
 

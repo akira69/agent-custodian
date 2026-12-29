@@ -19,7 +19,7 @@ def sample(report, scope, now):
     current = {
         "host": report["host"], "scope": scope, "at": now, "coverage": COVERAGE, "basis": BASIS,
         "projects": {
-            project: {"filesystem_id": row["filesystem_id"], "allocated_bytes": row["allocated_bytes"]}
+            project: {key: row[key] for key in ("filesystem_id", "directory_id", "allocated_bytes")}
             for project, row in report["projects"].items()
         },
         "volumes": {volume: {"free_bytes": row["free_bytes"]} for volume, row in report["volumes"].items()},
@@ -35,8 +35,11 @@ def valid(row):
             and isinstance(row["volumes"], dict) and isinstance(row["projects"], dict)
             and all(isinstance(k, str) and k and isinstance(v, dict) and v.keys() == {"free_bytes"}
                     and _bytes(v["free_bytes"]) for k, v in row["volumes"].items())
-            and all(isinstance(k, str) and k and isinstance(v, dict) and v.keys() == {"filesystem_id", "allocated_bytes"}
+            and all(isinstance(k, str) and k and isinstance(v, dict)
+                    and v.keys() in ({"filesystem_id", "allocated_bytes"},
+                                     {"filesystem_id", "allocated_bytes", "directory_id"})
                     and isinstance(v["filesystem_id"], str) and v["filesystem_id"] in row["volumes"]
+                    and ("directory_id" not in v or isinstance(v["directory_id"], str) and v["directory_id"])
                     and _bytes(v["allocated_bytes"]) for k, v in row["projects"].items()))
 
 
@@ -62,8 +65,13 @@ def compare(previous, current):
     for name, project in current["projects"].items():
         old = previous["projects"].get(name) if previous else None
         problem = reason or ("new_project" if not old else "")
-        if not problem and old["filesystem_id"] != project["filesystem_id"]:
-            problem = "filesystem_changed"
+        if not problem:
+            if old["filesystem_id"] != project["filesystem_id"]:
+                problem = "filesystem_changed"
+            elif not old.get("directory_id") or not project.get("directory_id"):
+                problem = "directory_identity_unavailable"
+            elif old["directory_id"] != project["directory_id"]:
+                problem = "directory_changed"
         projects[name] = {
             "growth_bytes": None if problem else project["allocated_bytes"] - old["allocated_bytes"],
             "elapsed_seconds": elapsed if elapsed is not None and elapsed > 0 else None, "reason": problem,

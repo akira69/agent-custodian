@@ -147,8 +147,12 @@ class Scan:
             try:
                 info = self.tree.info_at(fd, name, child)
                 if not stat.S_ISDIR(info.st_mode):
-                    if name == "archive" and stat.S_ISLNK(info.st_mode):
-                        self.issues.add("redirected_archive")
+                    if stat.S_ISLNK(info.st_mode):
+                        if name == "archive":
+                            self.issues.add("redirected_archive")
+                        elif (name == STAGE[0] or child.parts[-2:] == STAGE[:2]
+                              or child.parts[-3:] == STAGE or name.casefold() == "src"):
+                            self.issues.add("redirected_staging")
                     continue
                 with self.tree.opened(fd, name, info) as sub:
                     if name == "archive":
