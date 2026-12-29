@@ -45,6 +45,7 @@ STRUCTURAL_CONFIG = {
     "core.checkstat": {"default", "minimal"}, "extensions.objectformat": {"sha1", "sha256"},
 }
 LFS_PREFIXES = (b"version https://git-lfs.github.com/spec/v1", b"version https://hawser.github.com/spec/v1")
+BLOB_OVERLAP = max(directory_evidence.PRIVATE_KEY_OVERLAP, max(map(len, LFS_PREFIXES)) - 1)
 SIGNATURE_FILES = {
     "release.tar", "release.tar.sig", "release-manifest.json", "release-manifest.json.sig", "publisher.asc",
 }
@@ -282,9 +283,9 @@ class _BlobScan:
                 data = self.tail + block[at:at + take]
                 if size - self.remaining == len(self.tail) and data.startswith(LFS_PREFIXES):
                     raise ValueError("Git history contains an unresolved LFS pointer")
-                if directory_evidence.PRIVATE_MATERIAL.search(data):
+                if directory_evidence.contains_private_key_marker(data):
                     raise ValueError("Git history contains private key material")
-                self.tail = data[-128:]
+                self.tail = data[-BLOB_OVERLAP:]
                 self.remaining -= take
                 at += take
             if self.remaining == 0 and at < len(block):

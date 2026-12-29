@@ -21,9 +21,17 @@ MAX_BYTES = run_archive.MAX_BYTES
 MAX_CATALOG = 128 << 20
 MAX_DEPTH = 128
 ARCHIVE_LOCKFILES = {"cargo.lock", "deno.lock", "gemfile.lock", "pdm.lock", "poetry.lock", "uv.lock", "yarn.lock"}
-PRIVATE_MATERIAL = re.compile(
-    rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-[23]:"
+# A key label can have an arbitrarily long prefix. Match its finite ending
+# so an armor delimiter remains detectable across any read boundary.
+PRIVATE_KEY_MARKERS = (
+    b"PRIVATE KEY-----", b"PRIVATE KEY BLOCK-----",
+    b"PuTTY-User-Key-File-2:", b"PuTTY-User-Key-File-3:",
 )
+PRIVATE_KEY_OVERLAP = max(map(len, PRIVATE_KEY_MARKERS)) - 1
+
+
+def contains_private_key_marker(data):
+    return any(marker in data for marker in PRIVATE_KEY_MARKERS)
 
 
 def _canonical(value):
@@ -119,9 +127,10 @@ def _hash(stream, size):
         block = stream.read(min(remaining, 1 << 20))
         if not block:
             raise ValueError("File size changed while hashing")
-        if PRIVATE_MATERIAL.search(tail + block):
+        data = tail + block
+        if contains_private_key_marker(data):
             raise ValueError("Directory contains private key material")
-        tail = block[-96:]
+        tail = data[-PRIVATE_KEY_OVERLAP:]
         digest.update(block)
         remaining -= len(block)
     if stream.read(1):

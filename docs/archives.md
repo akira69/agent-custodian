@@ -83,7 +83,9 @@ a `kind` of `release` or `checkout`. Set `publisher_fingerprint` on a release en
 
 Directory evidence requires owner-controlled local files and an idle source. Managed paths, generated runs,
 protected paths, live locks, recognized credentials, linked parents, special files, nested mounts and
-extended metadata such as ACLs block evidence. The limit is 200,000 entries and 64 GiB of logical file data.
+extended metadata such as ACLs block evidence. Local files and Git blobs are held for recognizable
+private-key armor endings or PuTTY key headers, even when the start of an armor delimiter is absent.
+The limit is 200,000 entries and 64 GiB of logical file data.
 Internal hard links are recorded as groups. Links shared with files elsewhere count as source evidence.
 Each copy must contain the full content independently. The inventory checks symlink chains against the
 directory entries and holds broken, escaping or cyclic links. Capacity checks reserve space for full logical

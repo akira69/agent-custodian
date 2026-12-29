@@ -126,6 +126,26 @@ class DirectoryVerifyTest(unittest.TestCase):
         self.pack_deleted_blob(b"x" * 131072 + b"-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic")
         self.assertIn("Git history contains private key material", self.inspect()["holds"])
 
+    def test_split_private_key_marker_in_git_batch(self):
+        import directory_verify
+
+        oid = "f" * 40
+        first = b"-----BEGIN " + b"SYNTHETIC " * 25 + b"PRIVATE K"
+        second = b"EY BLOCK-----\nsynthetic"
+        size = len(first) + len(second)
+        scanner = directory_verify._BlobScan([(oid, size)])
+        scanner.consume(f"{oid} blob {size}\n".encode("ascii") + first)
+        with self.assertRaisesRegex(ValueError, "private key material"):
+            scanner.consume(second + b"\n")
+
+    def test_split_private_key_marker_in_local_file(self):
+        import directory_evidence
+
+        first = b"-----BEGIN " + b"SYNTHETIC " * 25 + b"PRIVATE K"
+        second = b"EY-----\nsynthetic"
+        (self.root / "asset.bin").write_bytes(b"x" * ((1 << 20) - len(first)) + first + second)
+        self.assertIn("Directory contains private key material", directory_evidence.inventory(self.root)["holds"])
+
     def test_packed_history_budget(self):
         import directory_verify
 
