@@ -6,6 +6,7 @@ from pathlib import Path, PurePosixPath
 
 import queue_core
 import queue_disk_policy
+import recovery
 import run_archive
 from queue_disk import HASH_BUDGET, _digest
 from queue_disk_policy import ERRORS, HOLDS, marked, mount_points, sensitive
@@ -30,17 +31,19 @@ def validate(entries):
 
 class Limits:
     """Charge comparison reads to the remaining disk scan budget."""
-    def __init__(self, policy):
+    def __init__(self, policy, *, recoverable=False, byte_limit=BYTES, member_limit=MEMBERS):
         self.cache = policy.profile.get("_review_cache", {})
         self.metrics = self.cache.setdefault("scan_metrics", {"files_visited": 0, "bytes_hashed": 0})
-        self.remaining = min(BYTES, self.cache.get("hash_remaining", policy.profile.get("_hash_budget", HASH_BUDGET)))
+        self.remaining = min(byte_limit, self.cache.get("hash_remaining", policy.profile.get("_hash_budget", HASH_BUDGET)))
+        self.recoverable = recoverable
+        self.member_limit = member_limit
         self.mounts = mount_points()
         self.entries = 0
 
     def entry(self):
         self.entries += 1
         self.metrics["files_visited"] += 1
-        if self.entries > MEMBERS:
+        if self.entries > self.member_limit:
             raise ValueError("Comparison member limit exceeded")
 
     def reserve(self, info):
@@ -59,6 +62,8 @@ class Limits:
         info = path.lstat()
         if info.st_size > DOCUMENT or info.st_nlink != 1 or path in self.mounts:
             raise ValueError("Unsupported comparison JSON")
+        if self.recoverable:
+            _recoverable(path, info)
         self.reserve(info)
         expected = run_archive.stamp(info)
         if path.resolve(strict=True) != path:
@@ -81,6 +86,12 @@ def check_root(path, policy, *, comparison_roots=()):
         raise ValueError("Comparison location is linked, active, held or has unknown activity")
 
 
+def _recoverable(path, info):
+    if (not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+            or info.st_mode & 0o022 or not recovery._plain_metadata(path, info)):
+        raise ValueError(f"Unsupported recovery metadata at {path}")
+
+
 def tree(path, limits, *, vendor_markers=False):
     root = path.lstat()
     if (not stat.S_ISDIR(root.st_mode) or path.resolve(strict=True) != path or path in limits.mounts):
@@ -97,6 +108,8 @@ def tree(path, limits, *, vendor_markers=False):
                 or getattr(info, "st_file_attributes", 0) & 0x400
                 or item.parent.resolve(strict=True) != item.parent):
             raise ValueError(f"Aliased path or mount boundary at {relative}")
+        if limits.recoverable:
+            _recoverable(item, info)
         stamp = run_archive.stamp(info)
         stamps[item] = stamp
         identity = (info.st_dev, info.st_ino)
@@ -108,13 +121,13 @@ def tree(path, limits, *, vendor_markers=False):
                     or info.st_size or not stat.S_ISREG(info.st_mode)):
                 raise ValueError(f"Retention marker at {relative}")
             markers.add(relative)
-        if (relative not in markers and not (relative == ".package-lock.json" and vendor_markers)
+        if (relative not in markers and not (relative == ".package-lock.json" and (vendor_markers or limits.recoverable))
                 and (sensitive(item.name) or item.name == ".git")):
             raise ValueError(f"Sensitive or nested repository path at {relative}")
         if stat.S_ISDIR(info.st_mode):
             with os.scandir(item) as listing:
                 for child in listing:
-                    if limits.entries + len(stack) >= MEMBERS:
+                    if limits.entries + len(stack) >= limits.member_limit:
                         raise ValueError("Comparison member limit exceeded")
                     stack.append(item / child.name)
             entries[relative] = ("directory", mode)
@@ -129,6 +142,13 @@ def tree(path, limits, *, vendor_markers=False):
             entries[relative] = ("link", mode, text)
         else:
             raise ValueError(f"Unsupported entry at {relative}")
+    if limits.recoverable and any(
+        (name + "/objects").removeprefix("./") in entries
+        and (name + "/refs").removeprefix("./") in entries
+        and (name + "/HEAD").removeprefix("./") in entries
+        for name, entry in entries.items() if entry[0] == "directory"
+    ):
+        raise ValueError("Nested bare repository")
     return entries, stamps, identities, markers
 
 

@@ -153,10 +153,15 @@ def validate(rows: list, evidence: dict, action: str) -> dict:
                 location = _location(
                     path, action in {"update-agents", "restore-worktree", "restore-output", "restore-archive"}
                 )
-            if action in {"retire", "retire-cache-file", "retire-checkout"} and any(
+            if row.get("kind") == "dependency-rebuild" and (
+                row["rebuild_inputs"]["source"] != location or action == "quarantine" and not row.get("rebuild_receipt")
+            ):
+                raise ValueError("Changed secondary dependency location or missing rebuild receipt")
+            if (action in {"retire", "retire-cache-file", "retire-checkout", "verify-dependencies"}
+                    or action == "quarantine" and any(r.get("kind") == "dependency-rebuild" for r in rows)) and any(
                 _overlap(path, other) or location["identity"] == item["identity"] for other, item in selected
             ):
-                raise ValueError("Overlapping retirement sources")
+                raise ValueError("Overlapping mutation sources")
             selected.append((path, location))
         members = []
         for row, (_, location) in zip(rows, selected):

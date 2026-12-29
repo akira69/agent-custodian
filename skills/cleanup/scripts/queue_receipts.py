@@ -79,6 +79,8 @@ def _member(row, proof, outcome):
         "exclusions": row.get("exclusions", []),
     }
 
+    if row.get("rebuild_receipt"):
+        member["dependency_rebuild_receipt"] = row["rebuild_receipt"]
     if row.get("format") == "directory-v1":
         member.update(format=row["format"], archive_id=row.get("archive_id", row.get("identity")),
                       archive_status=result.get("archive_status", row["archive_status"]),

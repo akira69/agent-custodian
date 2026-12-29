@@ -84,7 +84,10 @@ def _restore(policy, summary):
     if worktree:
         if not policy.checkout_scope(path):
             return None
-    elif path.parent not in policy.outputs or summary["kind"] not in recovery.FILE_KINDS:
+    elif summary["kind"] not in recovery.FILE_KINDS or (
+        path.parent not in policy.outputs
+        and not any(spec["path"] == str(path) for spec in policy.profile.get("dependency_rebuilds", ()))
+    ):
         return None
     kind = "restore-worktree" if worktree else "restore-output"
     item = row(
@@ -175,6 +178,12 @@ def execute(item, policy, recheck):
                 os.fsync(stream.fileno())
             recovery._sync(path.parent)
             return {"appended": str(path), "original_bytes": item["original_bytes"]}
+        if item["kind"] == "dependency-rebuild":
+            import dependency_rebuild
+
+            if action == "verify-dependencies":
+                return dependency_rebuild.rebuild(policy.profile, item)
+            recheck = dependency_rebuild.quarantine_guard(policy.profile, item, recheck)
         if action == "quarantine":
             recovery.host_id(policy.state, create=True)
             entry = {"kind": "artifacts", "path": str(path)}

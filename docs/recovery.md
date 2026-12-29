@@ -86,6 +86,61 @@ python3 "$S" purge --plan "$PURGE_PLAN" 2 4 --apply
 
 The plan is local and valid for up to 24 hours. Purge checks the whole selection before removal and each item again before acting. Changes, holds, open files and unverified copies block removal. A failure after removal starts can leave a partial batch. Inspect `history --json` and records marked `needs-review` before retrying.
 
+## Verify and quarantine a secondary npm installation
+
+In the private version 1 queue profile, enroll the parent project in `roots`. Add one
+`dependency_rebuilds` entry per idle, disposable secondary install. Use canonical
+absolute paths for the exact `node_modules` directory and its independent owner-only
+local npm cache. This enrollment is the owner's confirmation that the installation
+is secondary. Keep primary, shared and active installations out of the list.
+
+```json
+{
+  "version": 1,
+  "roots": ["/home/me/secondary-test"],
+  "dependency_rebuilds": [
+    {"path": "/home/me/secondary-test/node_modules", "cache": "/home/me/offline-npm"}
+  ]
+}
+```
+
+A `dependency_reviews` reference remains comparison evidence and existing comparison
+holds still apply. To verify an independently rebuilt copy, use a fresh queue scan and the displayed `verify-dependencies` ID.
+
+```sh
+python3 "$S" queue scan --profile "$PROFILE"
+python3 "$S" queue preview --profile "$PROFILE" --id "$ID" --action verify-dependencies
+python3 "$S" queue apply --profile "$PROFILE" --id "$ID" --action verify-dependencies --approve "$DIGEST"
+```
+
+The Linux verifier uses root-owned system Node and npm at `/usr/bin/node` and
+`/usr/bin/npm`. It copies the project manifest and lockfile to private local scratch
+and stages only the cache blobs matching the lock's SHA-512 tarball entries. The
+public npm registry tarballs must already be in the approved cache. The rebuild runs
+offline, with no lifecycle scripts, credentials, project npm config, audit, funding
+or version checks. It leaves the original project and cache in place. Simple npm tar
+files are supported within 1,024 lock records, 25,000 entries, 256 MiB and a two-minute
+cache and npm budget. Custom registries, linked dependencies, unsupported tar metadata
+and installations requiring lifecycle output or generated binary links stay on hold.
+Incomplete process visibility can also hold a project that otherwise compares exactly.
+
+The private receipt binds the two manifests, installed metadata, filesystem and file
+identities, trusted tool identity, retained cache blobs and matching tree digests. Rescan to see a
+`quarantine` offer for the unchanged folder, then use that scan's ID and a separate
+preview and approval. Each approval is single-use and expires in 900 seconds.
+Quarantine rechecks live inputs and the rebuild receipt, verifies a local recovery
+copy, and reports zero reclaimed bytes. Another scan can offer a separately approved
+`restore-output` to the absent original path. Follow the same preview and apply
+commands with those action names and the new IDs and digests. Retention, holds and
+separately approved manual purge follow the existing recovery policy above.
+
+For an interrupted batch, inspect `queue receipt` and local recovery history before
+reconciling the batch or retrying. To disable new dependency offers, remove
+`dependency_rebuilds` from the profile. Retain local quarantine manifests and payloads.
+Use `restore` with the local recovery ID if the enrollment has been removed. Keep the
+1.6 reader and private state for any outstanding directory archive restore before
+returning to 1.5. Use a fresh scan and preview after either upgrade or rollback.
+
 ## Private queue archive recovery
 
 Keep the exact private profile path and its `queue/<profile-id>/` state. For each `directory-v1` archive,

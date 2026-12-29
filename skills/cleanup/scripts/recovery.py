@@ -725,13 +725,13 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None
                 repo = _pin(record)
                 if _registration(source, repo, registration["branch"], registration["head"]) != registration:
                     raise ValueError("Worktree registration changed")
-            elif recheck:
-                recheck(source)
             _idle(source)
             if (inventory(source, permissions=permissions, worktree=bool(worktree)) != (record["files"], stamps)
                     or permissions != record["permissions"]):
                 raise ValueError("Source changed before removal")
             guard_multica(root.parent, source, root, entry.get("repo"))
+            if recheck and not worktree:
+                recheck(source)
             if worktree:
                 _git(repo, "worktree", "remove", "--", str(source))
                 if os.path.lexists(source) or os.path.lexists(registration["admin"]):

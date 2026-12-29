@@ -1,5 +1,12 @@
 # Agent Custodian changelog
 
+## 1.6.0 · 2026-12-29
+
+- Archive each enrolled Linux release directory or standalone Git checkout as its own encrypted object. A verified receipt follows independent readback, extraction, offline checks and a final source comparison.
+- Approve exact or portable directory restore to a new location, including when the original is absent. Portable restore relocates internal absolute links. Keep runnable releases and checkouts protected from retirement.
+- Require separately confirmed key recovery for generated-run retirement. Restore retained archives with a historical key through the same private profile.
+- Independently verify a nominated secondary npm install using a private offline cache. Approve quarantine separately and restore through the existing local recovery workflow. Rebuild and quarantine both report zero reclaimed bytes.
+
 ## 1.5.0 · 2026-12-29
 
 - Rank storage findings by filesystem pressure and enrolled project in the terminal, private JSON, standalone HTML and VS Code. Count shared file identities once and leave unknown recoverable bytes visible.

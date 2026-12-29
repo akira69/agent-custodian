@@ -136,7 +136,7 @@ class InstallTest(unittest.TestCase):
                 skill = home / folder / "skills/cleanup"
                 for name in ("SKILL.md", "scripts/agent_cleanup.py", "scripts/run_archive.py",
                              "scripts/recovery.py", "scripts/diagnostics.py", "scripts/inventory.py", "scripts/multica_inventory.py",
-                             "scripts/reporting.py", "scripts/review.py"):
+                             "scripts/reporting.py", "scripts/review.py", "scripts/dependency_rebuild.py"):
                     self.assertTrue((skill / name).is_file())
                 self.assertIn(b"0 updated", self.install("--agent", agent).stdout)
                 (skill / "SKILL.md").write_text("custom")

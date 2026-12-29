@@ -601,7 +601,7 @@ def dependencies(profile):
 def scan(profile):
     import queue_disk_actions
 
-    if profile.get("cache_files") and "_review_cache" not in profile:
+    if (profile.get("cache_files") or profile.get("dependency_rebuilds")) and "_review_cache" not in profile:
         profile = dict(profile, _review_cache={})
     policy = Policy(profile)
     storage = _Storage(policy)
@@ -620,6 +620,9 @@ def scan(profile):
                                 reason="Exact cache file and independent recovery verified")
     if "_scan_cache" in profile:
         profile["_scan_cache"].update(policy=policy, generated=[r for r in rows if r["kind"] == "generated"])
+    if profile.get("_queue_actions") and profile.get("dependency_rebuilds"):
+        import dependency_rebuild
+        rows.extend(dependency_rebuild.offers(policy, rows))
     rows.extend(queue_disk_actions.offers(policy))
     return rows
 

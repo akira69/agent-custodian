@@ -23,7 +23,7 @@ import storage_review
 import worker_roots
 
 ACTIONS = {
-    "disk": {"retire-cache-file", "quarantine", "update-agents", "restore-worktree", "restore-output"},
+    "disk": {"retire-cache-file", "verify-dependencies", "quarantine", "update-agents", "restore-worktree", "restore-output"},
     "git": {"remove-local", "remove-remote", "remove-worktree", "restore-local", "restore-remote"},
     "archive": {"archive", "archive-directory", "restore-archive", "restore-directory", "retire"},
     "worker": set(),
@@ -109,7 +109,7 @@ def _path(value):
 def load_profile(path):
     _outside_repo(path)
     profile = _read(path)
-    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "directory_archives", "worker_roots", "cache_files", "dependency_reviews", "build_reviews", "worker_reviews", "worker_release", "multica_connection", "worker_scratch_layout"}
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "directory_archives", "worker_roots", "cache_files", "dependency_rebuilds", "dependency_reviews", "build_reviews", "worker_reviews", "worker_release", "multica_connection", "worker_scratch_layout"}
             or type(profile.get("version")) is not int or profile["version"] != 1
             or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
             or not isinstance(profile.get("multica", False), bool)):
@@ -117,6 +117,9 @@ def load_profile(path):
     if "build_reviews" in profile:
         import build_evidence
         build_evidence.validate(profile["build_reviews"])
+    if "dependency_rebuilds" in profile:
+        import dependency_rebuild
+        dependency_rebuild.validate(profile["dependency_rebuilds"])
     if "dependency_reviews" in profile:
         import dependency_evidence
         dependency_evidence.validate(profile["dependency_reviews"])
@@ -332,6 +335,8 @@ def _scan(root, profile, scope):
     last = _read(root / "last-good.json", {})
     previous = {r["id"]: r["fingerprint"] for r in last.get("items", [])}
     cache = {}
+    if profile.get("dependency_rebuilds"):
+        cache["journals"] = list(_journals(root))
     items, sources = _collect(dict(profile, _review_cache=cache, _storage_review=True))
     deferred = _read(root / "deferred.json", {})
     now = time.time()
@@ -358,7 +363,7 @@ def _scan(root, profile, scope):
                   partial=partial, sources=sources, items=items, totals=_totals(items),
                   protected_paths=profile["protected_paths"], protected_branches=profile["protected_branches"])
     report["scan_id"] = uuid.uuid4().hex
-    report["receipts"] = [queue_receipts.summary(r) for r in _journals(root)]
+    report["receipts"] = [queue_receipts.summary(r) for r in cache.get("journals", _journals(root))]
     report["review"] = reviews
     report["totals"]["review"] = queue_accounting.summarize(report["review"])
     report["storage_review"] = storage_review.build(report, profile, cache)
