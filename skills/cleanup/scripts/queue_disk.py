@@ -653,6 +653,8 @@ def apply(row, profile):
         }
         if not expected.get("action") or expected not in scan(profile):
             raise ValueError("Missing or changed disk evidence")
+        if profile.get("_revalidate"):
+            profile["_revalidate"]()
         return expected
 
     return queue_disk_actions.execute(recheck(), Policy(profile), recheck)

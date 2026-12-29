@@ -21,7 +21,7 @@ import queue_core
 import queue_disk_policy as disk
 import run_archive
 import worker_roots
-from directory_verify import _trusted
+from directory_verify import GIT, GIT_FLAGS, _run, _trusted
 
 NODE, NPM = Path("/usr/bin/node"), Path("/usr/bin/npm")
 CONTENT = ("_cacache", "content-v2", "sha512")
@@ -125,6 +125,54 @@ def _snapshot(path, policy, limits):
     return documents, entries, stamps
 
 
+def _index_state(marker):
+    if os.path.lexists(marker / "index.lock"):
+        raise ValueError("The Git index is being written")
+    try:
+        info = (marker / "index").lstat()
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+            or info.st_mode & 0o022):
+        raise ValueError("Unsupported Git index identity")
+    return run_archive.stamp(info)
+
+
+def _untracked(path, state):
+    """Check every enclosing index, including an outer checkout above a nested one."""
+    repositories = []
+    for parent in path.parents:
+        marker = parent / ".git"
+        try:
+            info = marker.lstat()
+        except FileNotFoundError:
+            if (parent / "HEAD").is_file() and (parent / "objects").is_dir():
+                raise ValueError("Unsupported bare Git repository") from None
+            continue
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+                or marker.resolve(strict=True) != marker or len(repositories) >= 8):
+            raise ValueError("Unverified repository or linked Git worktree")
+        repositories.append((parent, marker, run_archive.stamp(info)))
+
+    def tracked(_):
+        raise ValueError("The Git index tracks files in the nominated dependency directory")
+
+    if repositories:
+        _trusted(GIT)
+    for parent, marker, identity in repositories:
+        index = _index_state(marker)
+        code, _, error = _run(
+            [str(GIT), *GIT_FLAGS, f"--git-dir={marker}", f"--work-tree={parent}",
+             "--literal-pathspecs", "ls-files", "-z", "--cached", "--", str(path.relative_to(parent))],
+            state, consume=tracked,
+        )
+        if code or error or _index_state(marker) != index or run_archive.stamp(marker.lstat()) != identity:
+            raise ValueError("The Git index could not be verified")
+    if any(os.path.lexists(parent / ".git") for parent in path.parents
+           if all(parent != repo for repo, _, _ in repositories)):
+        raise ValueError("A repository appeared during the dependency review")
+
+
 def _live(policy, path, cache):
     if not sys.platform.startswith("linux") or not policy.checkout_scope(path):
         raise ValueError("Dependency rebuild requires a secondary install below an enrolled Linux root")
@@ -140,6 +188,7 @@ def _live(policy, path, cache):
     limits = evidence.Limits(policy, recoverable=True, byte_limit=MAX_BYTES, member_limit=MAX_MEMBERS)
     documents, entries, stamps = _snapshot(path, policy, limits)
     packages = _lock_inputs(documents)
+    _untracked(path, policy.state)
     return {
         "version": 1,
         "source": queue_batch._location(path),
@@ -406,6 +455,8 @@ def quarantine_guard(profile, row, recheck):
         _ready(profile)
         if (target is not None and str(target) != row["path"]) or recheck() != row:
             raise ValueError("Changed secondary quarantine target or receipt")
+        if target is not None:
+            _untracked(target, state)
         if queue_batch._location(state) != location:
             raise ValueError("Local quarantine storage changed")
         _ready(profile)

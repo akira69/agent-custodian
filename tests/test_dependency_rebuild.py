@@ -114,6 +114,22 @@ class DependencyRebuild(unittest.TestCase):
         self.assertEqual(plan["expires"] - plan["created"], 900)
         return (*args, "--approve", plan["digest"])
 
+    def manual(self, *args, success=True, hook=""):
+        result = subprocess.run([sys.executable, "-B", "-c", hook + REVIEW, str(self.cli), *args],
+                                env=self.env, cwd=self.home, capture_output=True, timeout=45)
+        if success:
+            self.assertEqual(result.returncode, 0, (result.stderr, result.stdout))
+        else:
+            self.assertNotEqual(result.returncode, 0, (result.stderr, result.stdout))
+        return result.stdout
+
+    def git_project(self):
+        git = ["/usr/bin/git", "-C", str(self.project), "--no-optional-locks"]
+        subprocess.check_output([*git, "init", "--quiet", "--template="], env=self.env)
+        (self.project / ".gitignore").write_text("node_modules/\n")
+        subprocess.check_output([*git, "add", ".gitignore", "package.json", "package-lock.json"], env=self.env)
+        return git
+
     def snapshot(self):
         return {str(path.relative_to(self.project)): path.read_bytes()
                 for path in self.project.rglob("*") if path.is_file() and ".git" not in path.parts}
@@ -211,11 +227,62 @@ class DependencyRebuild(unittest.TestCase):
         self.assertTrue(self.modules.is_dir())
         self.assertTrue(self.lock.read_bytes().endswith(b"\n"))
 
+    def test_tracked_dependency_holds_verification(self):
+        git = self.git_project()
+        subprocess.check_output([*git, "add", "-f", "--", "node_modules/custodian-test/asset.txt"], env=self.env)
+        self.assertEqual(self.actions(), {})
+
+    def test_staged_dependency_after_preview_holds_quarantine(self):
+        git = self.git_project()
+        self.queue("apply", *self.preview("verify-dependencies"))
+        args = self.preview("quarantine")
+        subprocess.check_output([*git, "add", "-f", "--", "node_modules/custodian-test/asset.txt"], env=self.env)
+        status = [*git, "status", "--porcelain"]
+        before_status = subprocess.check_output(status, env=self.env)
+        self.queue("apply", *args, success=False)
+        self.assertTrue(self.modules.is_dir())
+        self.assertEqual(subprocess.check_output(status, env=self.env), before_status)
+
+    def test_directory_enrollment_holds_dependency_quarantine(self):
+        self.queue("apply", *self.preview("verify-dependencies"))
+        args = self.preview("quarantine")
+        share = self.home / "share"
+        destination = share / "archives"
+        destination.mkdir(parents=True)
+        key = self.home / "archive-key"
+        key.write_text("synthetic-offline-key-12345678900")
+        key.chmod(0o600)
+        self.write_profile(dict(self.config,
+                                archive={"mount": str(share), "destination": str(destination),
+                                         "export": "synthetic:/offline", "key_file": str(key)},
+                                directory_archives=[{"path": str(self.project), "kind": "release"}]))
+        self.assertNotIn("quarantine", self.actions())
+        self.assertNotIn("verify-dependencies", self.actions())
+        self.queue("apply", *args, success=False)
+        self.assertTrue(self.modules.is_dir())
+
+    def test_manual_recovery_hold_and_purge_after_unenrollment(self):
+        self.queue("apply", *self.preview("verify-dependencies"))
+        action = self.queue("apply", *self.preview("quarantine"))
+        record = self.queue("receipt", "--receipt", action["receipt_id"])["members"][0]["recovery_id"]
+        self.write_profile({"version": 1, "roots": self.config["roots"]})
+        self.manual("restore", record)
+        self.manual("restore", record, "--apply")
+        self.assertEqual((self.modules / "custodian-test/asset.txt").read_bytes(), b"synthetic")
+        future = "import time\noriginal_clock = time.time\ntime.time = lambda: original_clock() + 31*86400\n"
+        self.manual("hold", record)
+        held = json.loads(self.manual("purge", "--expired", "--json", hook=future))
+        self.assertEqual(held["items"], [])
+        self.manual("unhold", record)
+        plan = json.loads(self.manual("purge", "--expired", "--json", hook=future))
+        self.assertEqual([r["record"] for r in plan["items"]], [record])
+        apply = ("purge", "--plan", plan["plan_id"], "1", "--apply")
+        self.manual(*apply, hook=future)
+        self.manual(*apply, success=False, hook=future)
+        self.assertEqual((self.modules / "custodian-test/asset.txt").read_bytes(), b"synthetic")
+
     def test_quarantine_and_restore(self):
-        git = ["/usr/bin/git", "-C", str(self.project), "--no-optional-locks"]
-        subprocess.check_output([*git, "init", "--quiet", "--template="], env=self.env)
-        (self.project / ".gitignore").write_text("node_modules/\n")
-        subprocess.check_output([*git, "add", ".gitignore", "package.json", "package-lock.json"], env=self.env)
+        git = self.git_project()
         status = [*git, "status", "--porcelain"]
         before_status = subprocess.check_output(status, env=self.env)
         before_blobs = sorted(path.relative_to(self.cache) for path in self.cache.rglob("*"))
@@ -237,6 +304,12 @@ class DependencyRebuild(unittest.TestCase):
         receipt = self.queue("receipt", "--receipt", result["receipt_id"])
         self.assertEqual(receipt["members"][0]["dependency_rebuild_receipt"], rebuild_receipt)
         self.assertEqual(set(self.snapshot()), {".gitignore", "package.json", "package-lock.json"})
+        original_profile = self.profile
+        self.profile = self.home / "unrelated-profile.json"
+        self.write_profile(self.config)
+        self.assertNotIn("restore-output", self.actions())
+        self.profile = original_profile
+        self.write_profile({"version": 1, "roots": self.config["roots"]})
         self.queue("apply", *self.preview("restore-output"))
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(subprocess.check_output(status, env=self.env), before_status)

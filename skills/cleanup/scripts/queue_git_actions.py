@@ -82,6 +82,8 @@ def _check_local(row, profile):
         or queue_git._pinned(repo, Policy(profile))
     ):
         raise ValueError("Local branch, owner, target, reservation or transport changed")
+    if profile.get("_revalidate"):
+        profile["_revalidate"]()
 
 
 def _fresh(row, profile):

@@ -84,6 +84,9 @@ def _restore(policy, summary):
     if worktree:
         if not policy.checkout_scope(path):
             return None
+    elif "queue_profile" in summary:
+        if summary["queue_profile"] != Path(policy.profile["_state"]).name or not policy.checkout_scope(path):
+            return None
     elif summary["kind"] not in recovery.FILE_KINDS or (
         path.parent not in policy.outputs
         and not any(spec["path"] == str(path) for spec in policy.profile.get("dependency_rebuilds", ()))
@@ -187,6 +190,8 @@ def execute(item, policy, recheck):
         if action == "quarantine":
             recovery.host_id(policy.state, create=True)
             entry = {"kind": "artifacts", "path": str(path)}
+            if item["kind"] == "dependency-rebuild":
+                entry["queue_profile"] = Path(policy.profile["_state"]).name
             result = recovery.quarantine(entry, root, queue_core._digest(item)[:24],
                                          recheck=recheck, staging=policy.profile.get("_staging"))
             return {"quarantine": result, "freed": 0}
@@ -238,6 +243,8 @@ def retire_cache_file(row, policy, recheck):
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
                     or list(run_archive.stamp(info)) != row["file_stamp"]):
                 raise ValueError("Cache identity changed before removal")
+            if profile.get("_revalidate"):
+                profile["_revalidate"]()
             os.unlink(path.name, dir_fd=parent)
             os.fsync(parent)
         finally:

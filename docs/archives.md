@@ -93,7 +93,9 @@ expansion in local staging, private verification scratch and the share.
 
 The inventory records numeric ownership, modes, nanosecond modification times, link text and file digests.
 Keep the bounded catalog and source identity with private archive records. Review source activity and mount
-identity again before trusting earlier evidence. Directory evidence grants no retirement eligibility.
+identity again before trusting earlier evidence. An enrolled directory protects its source, ancestors
+and members from queue removal. Independent archive copies and restores remain available through their
+own approvals. Directory evidence grants no retirement eligibility.
 
 ### Publish one independently recoverable directory
 
@@ -130,8 +132,10 @@ worker uploads stay disabled.
 ### Restore exact or portable links
 
 Run a new `queue scan` for the `restore-directory` ID. You can remove the enrollment after upload and still
-restore from the same private profile and receipt namespace. Select an unused absolute path with an
-existing, private local parent outside the original, archive state and managed paths. An exact restore preserves
+restore from the same private profile and receipt namespace. If you place a new protection on
+the old source, remove any conflicting source nomination while retaining its receipt. Select an
+unused absolute path with an existing, private local parent outside the original, archive state,
+and protected or managed paths. An exact restore preserves
 absolute link text. It may refer to the unavailable original path, so use a separate portable restore to use
 internal absolute links after relocating the tree.
 

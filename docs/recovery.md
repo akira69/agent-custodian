@@ -93,7 +93,9 @@ In the private version 1 queue profile, enroll the parent project in `roots`. Ad
 absolute paths for the exact `node_modules` directory and its independent owner-only
 local npm cache. This enrollment is the owner's confirmation that the installation
 is secondary. Nominated caches stay protected from disk actions in this profile.
-Keep primary, shared and active installations out of the list.
+Keep primary, shared and active installations out of the list. A directory archive
+nomination protects the entire source. Queue removal cannot select that source,
+its parent or any member, including an enrolled dependency install.
 
 ```json
 {
@@ -124,6 +126,9 @@ files are supported within 1,024 lock records, 25,000 entries, 256 MiB and a two
 cache and npm budget. Custom registries, linked dependencies, unsupported tar metadata
 and installations requiring lifecycle output or generated binary links stay on hold.
 Incomplete process visibility can also hold a project that otherwise compares exactly.
+The verifier checks every enclosing Git index. A tracked dependency, a changing or
+unreadable index, or a linked Git worktree holds the install. Quarantine checks
+the index again immediately before removing the original.
 
 The private receipt binds the two manifests, installed metadata, filesystem and file
 identities, trusted tool identity, retained cache blobs and matching tree digests. Rescan to see a
@@ -132,15 +137,18 @@ preview and approval. Each approval is single-use and expires in 900 seconds.
 Quarantine rechecks live inputs and the rebuild receipt, verifies a local recovery
 copy, and reports zero reclaimed bytes. Another scan can offer a separately approved
 `restore-output` to the absent original path. Follow the same preview and apply
-commands with those action names and the new IDs and digests. Retention, holds and
-separately approved manual purge follow the existing recovery policy above.
+commands with those action names and the new IDs and digests. This offer uses the
+original private profile and stays available while the original path is within
+an enrolled root, even after removing the `dependency_rebuilds` nomination.
+`queue receipt` includes the local recovery ID. The copy is also visible in ordinary
+`history` and supports the existing `restore`, `hold`, `unhold` and separately
+approved manual `purge` commands above.
 
 For an interrupted batch, inspect `queue receipt` and local recovery history before
 reconciling the batch or retrying. To disable new dependency offers, remove
 `dependency_rebuilds` from the profile. Retain local quarantine manifests and payloads.
-Use `restore` with the local recovery ID if the enrollment has been removed. Keep the
-1.6 reader and private state for any outstanding directory archive restore before
-returning to 1.5. Use a fresh scan and preview after either upgrade or rollback.
+Keep the 1.6 reader and private state for outstanding dependency quarantine or
+directory archive recovery before returning to 1.5. Use a fresh scan and preview after either upgrade or rollback.
 
 ## Private queue archive recovery
 

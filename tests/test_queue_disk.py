@@ -210,6 +210,20 @@ class DiskQueue(unittest.TestCase):
         disk.apply(restore, self.profile)
         self.assertEqual(output.read_bytes(), importlib.util.MAGIC_NUMBER + bytes(32))
 
+    def test_changed_profile_after_staging_blocks_quarantine(self):
+        output = self.cache()
+        self.complete(one(self.scan(), "cache"))
+        action = one(self.scan(), "cache")
+        root = self.state / "recovery"
+
+        def revalidate():
+            if any(root.glob("*/payload")):
+                raise ValueError("Changed profile")
+
+        with self.assertRaisesRegex(ValueError, "Changed profile"):
+            disk.apply(action, dict(self.profile, _revalidate=revalidate))
+        self.assertTrue(output.exists())
+
     def test_new_content_or_pin_invalidates_quarantine_even_with_old_approval(self):
         output = self.cache()
         self.complete(one(self.scan(), "cache"))

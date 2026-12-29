@@ -225,7 +225,9 @@ def _finding(source, raw, profile):
             reason = "Remote changes require --github and --remote"
         if source == "git" and any(fnmatch.fnmatchcase(row["name"], p) for p in profile["protected_branches"]):
             reason = "Protected branch"
-        if row["path"]:
+        # This path is historical receipt metadata. Preview and apply pin
+        # restore-directory's independently selected, protected destination.
+        if row["path"] and row["action"] != "restore-directory":
             path = Path(row["path"]).resolve()
             holds = profile["protected_paths"] + profile["managed_roots"] + [profile["_state"]]
             if any(path.is_relative_to(p) or p.is_relative_to(path) for p in map(Path.resolve, map(Path, holds))):

@@ -263,6 +263,9 @@ class Policy:
         self.cache_files = {Path(r["path"]): r for r in profile.get("cache_files", [])}
         for record in self.cache_files.values():
             self.pins.update(Path(record[k]) for k in ("copy_root", "selection", "extensions") if k in record)
+        for record in profile.get("directory_archives", ()):
+            source = Path(record["path"])
+            self.pins.update({source, source.resolve()})
         self.excluded = {self.state}
         for record in profile.get("dependency_rebuilds", ()):
             cache = Path(record["cache"])

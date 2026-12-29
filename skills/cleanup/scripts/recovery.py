@@ -20,7 +20,7 @@ import run_archive
 PRODUCT = "agent-custodian"
 SCHEMA = 1
 IDENTIFIER = re.compile("[0-9a-f]{32}")
-FIELDS = ("id", "at", "kind", "state", "agent", "project", "path", "destination", "plan_id", "host_id")
+FIELDS = ("id", "at", "kind", "state", "agent", "project", "path", "destination", "plan_id", "host_id", "queue_profile")
 STATES = ("preparing", "verified", "quarantined", "restored", "purged", "needs-review", "archived", "indexed")
 
 
@@ -102,6 +102,10 @@ def _summary(record, key, *, audit=False):
             or any(not isinstance(record.get(k), str) or not record[k] for k in ("kind", "at", "state"))
             or any(k in record and not isinstance(record[k], str) for k in FIELDS)):
         raise ValueError("Invalid recovery record")
+    if "queue_profile" in record and (
+        record["kind"] != "artifacts" or not re.fullmatch("[0-9a-f]{24}", record["queue_profile"])
+    ):
+        raise ValueError("Invalid dependency recovery profile")
     dt.datetime.fromisoformat(record["at"])
     if not audit and (record["state"] not in STATES or not IDENTIFIER.fullmatch(record.get("host_id", ""))
                       or not re.fullmatch("[0-9a-f]{24}", record.get("plan_id", ""))):
@@ -611,6 +615,8 @@ def _pin(record):
 
 def _key(record):
     immutable = {k: record[k] for k in ("nonce", "host_id", "path", "files", "permissions", "plan_id", "kind", "at")}
+    if "queue_profile" in record:
+        immutable["queue_profile"] = record["queue_profile"]
     if "retention_days" in record:
         immutable.update(retention_days=record["retention_days"], expires=record.get("expires"))
     if record["kind"] == "worktree":
@@ -679,6 +685,8 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None
                 "project": entry.get("repo") or str(source.parent),
                 "agent": entry.get("agent") or entry.get("owner") or "",
             }
+            if "queue_profile" in entry:
+                record["queue_profile"] = entry["queue_profile"]
             if worktree:
                 record["git"] = registration
             else:

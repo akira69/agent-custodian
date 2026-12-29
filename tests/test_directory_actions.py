@@ -101,6 +101,32 @@ class DirectoryActions(unittest.TestCase):
         self.assertFalse(f.rows("retire"))
         self.assertTrue(source.exists())
 
+    def test_directory_nomination_protects_parent_and_children(self):
+        from queue_disk_policy import Policy
+        from test_directory_archive import queue_core
+
+        f = self.fixture()
+        source = f.release(0)
+        profile = dict(queue_core.load_profile(f.profile), _state=str(f.state / "queue/test"))
+        policy = Policy(profile)
+        self.assertTrue(policy.hold(source.parent))
+        self.assertTrue(policy.hold(source / "bin"))
+        self.assertTrue(f.publish())
+
+    def test_archived_source_hold_allows_independent_restore(self):
+        f = self.fixture()
+        source = f.release(0)
+        f.publish()
+        f.config.pop("directory_archives")
+        f.config["protected_paths"] = [str(source), str(f.restores / "protected")]
+        f.save()
+        with self.assertRaises(ValueError):
+            f.restore_preview(source, f.restores / "protected")
+        destination, result = f.restore(source, "unprotected")
+        self.assertFalse(result["failed"])
+        self.assertTrue((destination / "bin/python").is_file())
+        self.assertTrue(source.exists())
+
     def test_interrupted_publication(self):
         from test_directory_archive import nas
 
