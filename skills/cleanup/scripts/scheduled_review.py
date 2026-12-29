@@ -250,6 +250,26 @@ def _previous(file):
     return data
 
 
+def _backup_previous(path, backup):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as source:
+        queue_core._private(path)
+        info = os.fstat(source.fileno())
+        if not os.path.samestat(info, path.lstat()) or info.st_size > MAX_STATE:
+            raise ValueError("Monitor state changed or exceeds size limit")
+        data = source.read(MAX_STATE + 1)
+        current = os.fstat(source.fileno())
+        if (len(data) != info.st_size or info.st_mtime_ns != current.st_mtime_ns
+                or info.st_ctime_ns != current.st_ctime_ns):
+            raise ValueError("Monitor state changed while backing it up")
+    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def publish(path, record):
     data = queue_core._json(record)
     if len(data) > MAX_STATE:
@@ -265,8 +285,7 @@ def publish(path, record):
             os.fsync(stream.fileno())
         had_previous = os.path.lexists(path)
         if had_previous:
-            queue_core._private(path)
-            os.link(path, previous, follow_symlinks=False)
+            _backup_previous(path, previous)
         os.replace(candidate, path)
         try:
             recovery._sync(path.parent)

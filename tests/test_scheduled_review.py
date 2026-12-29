@@ -137,6 +137,47 @@ class ScheduledReview(unittest.TestCase):
         self.assertEqual(current.read_bytes(), old)
         self.assertEqual(self.invoke()[1]["alerts"][0]["event"], "raised")
 
+    def test_restart_after_interrupted_publication_keeps_single_linked_state(self):
+        self.assertEqual(self.invoke()[0], 0)
+        current, = (self.state / "monitor").glob("*/latest.json")
+        old = current.read_bytes()
+        self.profile["monitor"]["min_free_bytes"][str(self.roots)] = 2**62
+        self.save()
+
+        # Terminate at the actual replacement boundary so Python cannot clean up staging.
+        interrupt = """
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import scheduled_review
+
+replace = os.replace
+def stop(source, destination):
+    if Path(source).name == "candidate" and Path(destination).name == "latest.json":
+        os._exit(77)
+    return replace(source, destination)
+os.replace = stop
+scheduled_review.run(Path(sys.argv[2]), Path(sys.argv[3]))
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", interrupt, str(SCRIPTS), str(self.path), str(self.state)],
+                                capture_output=True, check=False, timeout=15)
+        self.assertEqual(result.returncode, 77, result.stderr)
+        backup, = current.parent.glob("*/previous")
+        self.assertEqual(current.read_bytes(), old)
+        self.assertEqual(current.stat().st_nlink, 1)
+        self.assertEqual(backup.read_bytes(), old)
+        self.assertEqual(backup.stat().st_nlink, 1)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(backup.stat().st_uid, os.getuid())
+        self.assertNotEqual(backup.stat().st_ino, current.stat().st_ino)
+
+        code, report, _ = self.invoke()
+        self.assertEqual(code, 2)
+        self.assertEqual(report["alerts"][0]["event"], "raised")
+        self.assertEqual(len(json.loads(current.read_bytes())["history"]), 2)
+
     def test_deadline_enforced_before_each_entry_probe(self):
         (self.roots / "second").write_text("next entry")
         expired = False
