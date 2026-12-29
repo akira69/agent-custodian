@@ -91,6 +91,7 @@ def in_repository(path):
 ACTIVITY_ENTRIES = 200_000
 ACTIVITY_READ_BYTES = 64 << 20
 ACTIVITY_FDINFO_BYTES = 4096
+ACTIVITY_LINE_BYTES = 8192
 
 
 def review_idle(*paths, identities=frozenset()):
@@ -101,13 +102,57 @@ def review_idle(*paths, identities=frozenset()):
     # Btrfs subvolume devices and the devices in proc mapping records can
     # differ for the same inode. Keep ambiguous cross-device matches held.
     inodes = {inode for _, inode in identities if inode}
-    if inodes and not hasattr(os, "O_PATH"):
-        return False
     entries, read_bytes = ACTIVITY_ENTRIES, ACTIVITY_READ_BYTES
+
+    def inside(target, root):
+        return target == root or target.startswith(root.rstrip(b"/") + b"/")
 
     def touches(raw):
         target = raw.removesuffix(b" (deleted)")
-        return any(target == root or target.startswith(root + b"/") for root in roots)
+        return any(inside(target, root) for root in roots)
+
+    def activity_lines(stream):
+        nonlocal entries, read_bytes
+        while line := stream.readline(min(ACTIVITY_LINE_BYTES, read_bytes) + 1):
+            entries -= 1
+            read_bytes -= len(line)
+            if (entries < 0 or read_bytes < 0 or len(line) > ACTIVITY_LINE_BYTES
+                    or not line.endswith(b"\n")):
+                raise ValueError("Process activity read limit exceeded")
+            yield line
+
+    def mount_table():
+        mounts = {}
+        with Path("/proc/self/mountinfo").open("rb") as table:
+            for line in activity_lines(table):
+                before, separator, after = line.partition(b" - ")
+                if not separator:
+                    raise ValueError("Process mount metadata unavailable")
+                device, origin, point = before.split()[2:5]
+                origin, point = (
+                    re.sub(rb"\\([0-7]{3})", lambda match: bytes([int(match[1], 8)]), field)
+                    for field in (origin, point)
+                )
+                kind = after.split()[0]
+                if not origin.startswith(b"/") or not point.startswith(b"/"):
+                    raise ValueError("Process mount path unavailable")
+                # Stacked mounts at a single path make its backing path ambiguous.
+                mounts[point] = None if point in mounts else (device, kind, origin)
+        if b"/" not in mounts:
+            raise ValueError("Process root mount unavailable")
+        return mounts
+
+    def backing_path(target, mounts):
+        if not target.startswith(b"/") or os.path.normpath(target) != target:
+            raise ValueError("Process path unavailable")
+        point = target
+        while point not in mounts:
+            point = point.rpartition(b"/")[0] or b"/"
+        if mounts[point] is None:
+            raise ValueError("Process mount path ambiguous")
+        device, kind, origin = mounts[point]
+        relative = target[len(point):].lstrip(b"/")
+        return device, kind, os.path.join(origin, relative).rstrip(b"/") or b"/"
 
     def recorded_inode(fdinfo):
         nonlocal read_bytes
@@ -123,31 +168,24 @@ def review_idle(*paths, identities=frozenset()):
                     return inode
         raise ValueError("Process handle inode unavailable")
 
-    def handle_touches(link, fdinfo=None):
+    def descriptor_touches(link, fdinfo):
         target = os.readlink(os.fsencode(link))
         if touches(target):
             return True
         if not inodes or not target.startswith(b"/"):
             return False
-        if fdinfo is not None:
-            try:
-                return recorded_inode(fdinfo) in inodes
-            except FileNotFoundError as exc:
-                # A descriptor can close between readlink and fdinfo. If
-                # the link still exists, missing metadata is a visibility gap.
-                os.readlink(link)
-                raise ValueError("Process descriptor metadata unavailable") from exc
-        # cwd, root and exe have no fdinfo entry. O_PATH on the proc magic
-        # link acquires the kernel's path without fetching file attributes.
-        fd = os.open(link, os.O_PATH | os.O_CLOEXEC)
         try:
-            return recorded_inode(Path("/proc/self/fdinfo") / str(fd)) in inodes
+            return recorded_inode(fdinfo) in inodes
         except FileNotFoundError as exc:
-            raise ValueError("Process path metadata unavailable") from exc
-        finally:
-            os.close(fd)
+            # A descriptor can close between readlink and fdinfo. If
+            # the link still exists, missing metadata is a visibility gap.
+            os.readlink(link)
+            raise ValueError("Process descriptor metadata unavailable") from exc
 
     try:
+        mounts = mount_table()
+        locations = [backing_path(root, mounts) for root in roots]
+        namespace = os.readlink("/proc/self/ns/mnt")
         with os.scandir("/proc") as processes:
             for process in processes:
                 entries -= 1
@@ -157,31 +195,40 @@ def review_idle(*paths, identities=frozenset()):
                     continue
                 proc = Path(process.path)
                 try:
+                    same_namespace = False
                     for name in ("cwd", "root", "exe"):
                         entries -= 1
                         if entries < 0:
                             return False
                         try:
-                            if handle_touches(proc / name):
-                                return False
+                            target = os.readlink(os.fsencode(proc / name))
                         except FileNotFoundError:
                             continue
+                        if touches(target) or target.endswith(b" (deleted)"):
+                            return False
+                        if not same_namespace:
+                            if os.readlink(proc / "ns/mnt") != namespace:
+                                return False
+                            same_namespace = True
+                        # A mount alias can change the displayed path. Translate
+                        # it with local proc metadata without opening its target.
+                        device, kind, backing = backing_path(target, mounts)
+                        for root_device, root_kind, root in locations:
+                            same_fs = device == root_device or kind == root_kind == b"btrfs"
+                            if same_fs and inside(backing, root):
+                                return False
                     with os.scandir(proc / "fd") as descriptors:
                         for descriptor in descriptors:
                             entries -= 1
                             if entries < 0:
                                 return False
                             try:
-                                if handle_touches(descriptor.path, proc / "fdinfo" / descriptor.name):
+                                if descriptor_touches(descriptor.path, proc / "fdinfo" / descriptor.name):
                                     return False
                             except FileNotFoundError:
                                 continue
                     with (proc / "maps").open("rb") as mappings:
-                        while line := mappings.readline(min(8193, read_bytes + 1)):
-                            entries -= 1
-                            read_bytes -= len(line)
-                            if entries < 0 or read_bytes < 0 or not line.endswith(b"\n"):
-                                return False
+                        for line in activity_lines(mappings):
                             fields = line.split(None, 5)
                             if len(fields) == 6 and touches(fields[5][:-1].replace(b"\\012", b"\n")):
                                 return False

@@ -242,6 +242,66 @@ class BuildEvidence(unittest.TestCase):
                     with patch.object(Path, "open", unavailable_fdinfo):
                         self.assertFalse(review_idle(tool.parent, identities=identities))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux proc evidence")
+    def test_activity_does_not_open_process_magic_links(self):
+        from queue_disk_policy import review_idle
+
+        tool = self.put("runtime/tool")
+        info = tool.stat()
+        proc = Path(f"/proc/{os.getpid()}")
+        real_open = os.open
+        real_readlink = os.readlink
+        identities = {(info.st_dev, info.st_ino)}
+
+        def prevent_handle_open(path, *args, **kwargs):
+            path = Path(os.fsdecode(path))
+            if path.parent == proc / "fd" or (path.parent == proc and path.name in {"cwd", "root", "exe"}):
+                raise AssertionError(f"open would follow a process magic link: {path}")
+            return real_open(path, *args, **kwargs)
+
+        def removed_cwd(path, *args, **kwargs):
+            if path == os.fsencode(proc / "cwd"):
+                return b"/remote/workdir (deleted)"
+            return real_readlink(path, *args, **kwargs)
+
+        with self.fixture_process(), patch("queue_disk_policy.os.open", side_effect=prevent_handle_open):
+            self.assertTrue(review_idle(tool.parent, identities=identities))
+            with patch("queue_disk_policy.os.readlink", side_effect=removed_cwd):
+                self.assertFalse(review_idle(tool.parent, identities=identities))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux proc evidence")
+    def test_activity_holds_process_directory_under_bind_alias(self):
+        from queue_disk_policy import review_idle
+
+        tool = self.put("runtime/current/tool")
+        runtime = tool.parents[1]
+        info = tool.stat()
+        proc = Path(f"/proc/{os.getpid()}")
+        runtime_root = os.fsencode(runtime)
+        mountinfo = (
+            b"1 0 0:1 / / rw - ext4 /dev/fixture rw\n"
+            b"2 1 0:1 " + runtime_root + b" /alternate\\040mount rw - ext4 /dev/fixture rw\n"
+        )
+        real_open = Path.open
+        real_readlink = os.readlink
+
+        def reported_mounts(path, *args, **kwargs):
+            if path == Path("/proc/self/mountinfo"):
+                return io.BytesIO(mountinfo)
+            return real_open(path, *args, **kwargs)
+
+        for name in ("cwd", "root"):
+            with self.subTest(name=name):
+                def reported_path(path, *args, **kwargs):
+                    if path == os.fsencode(proc / name):
+                        return b"/alternate mount/current"
+                    return real_readlink(path, *args, **kwargs)
+
+                with self.fixture_process(), patch.object(Path, "open", reported_mounts), patch(
+                    "queue_disk_policy.os.readlink", side_effect=reported_path
+                ):
+                    self.assertFalse(review_idle(runtime, identities={(info.st_dev, info.st_ino)}))
+
     def test_unknown_profile_entry_rejected(self):
         path = self.home / "profile.json"
         path.write_text(json.dumps({"version": 1, "build_reviews": [{"path": "relative", "kind": "installer"}]}))
