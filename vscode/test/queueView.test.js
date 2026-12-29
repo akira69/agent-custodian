@@ -75,7 +75,10 @@ test('Orbit review shows only escaped display fields and never offers removal',(
 
 test('packaged and standalone storage reviews preserve ordered IDs and totals safely',()=>{
   const {queueDashboard} = require('../dashboard')
-  const {projectReview} = require('../../skills/cleanup/scripts/queue')
+  const {existsSync} = require('node:fs')
+  const {join} = require('node:path')
+  const shipped = join(__dirname,'../queue.js')
+  const {projectReview} = require(existsSync(shipped) ? shipped : '../../skills/cleanup/scripts/queue.js')
   const hostile = '</script><img src=x>'
   const rows = ['b','a'].map((letter,i)=>({
     finding_id:letter.repeat(20),project:'/fixture/'+hostile, path:'/fixture/'+letter,
