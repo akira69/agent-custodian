@@ -15,6 +15,7 @@ FILES = ("SKILL.md", "scripts/storage_space.py", "scripts/run_archive.py", "scri
          "scripts/review.py", "scripts/agent_cleanup.py", "scripts/worker_roots.py",
          "scripts/multica_setup.py", "scripts/multica_live.py", "scripts/worker_review.py", "scripts/worker_release.py", "scripts/worker_confirmation.py", "scripts/queue_worker.py", "scripts/checkout_evidence.py",
          "scripts/checkout_archive.py", "scripts/cache_evidence.py", "scripts/package_evidence.py",
+         "scripts/directory_evidence.py", "scripts/directory_verify.py",
          "scripts/queue_cli.py", "scripts/queue_core.py", "scripts/queue_batch.py", "scripts/queue_receipts.py", "scripts/queue_accounting.py",
          "scripts/storage_review.py", "scripts/dependency_evidence.py", "scripts/build_evidence.py",
          "scripts/queue_capacity.py", "scripts/queue_git.py", "scripts/queue_git_actions.py",

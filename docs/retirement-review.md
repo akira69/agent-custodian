@@ -73,6 +73,23 @@ authenticator must independently verify the result and bind it to the restored m
 Self-reported success flags have no authority. **No production runner is enabled.** Scans never
 launch applications. Package retirement stays disabled even after a successful archive check.
 
+### Independent directory evidence
+
+Standalone checkout verification runs Git offline using private staged administration files. It compares the
+HEAD form, refs, index, working-tree status, local object inventory, shallow boundary and reflog evidence.
+Detached HEAD and unborn branches can pass. Full Git fsck must succeed. Linked worktrees, alternate object
+stores, partial clones, submodules and unresolved LFS pointers hold verification. Git reads use a trusted
+local executable with repository hooks, custom filters and lazy fetching disabled.
+
+A release entry can request OpenPGP proof by setting the publisher's full primary-key fingerprint in the
+private queue profile. Get the fingerprint independently from the publisher. The supported layout contains
+`publisher.asc`, `release.tar`, `release.tar.sig`, `release-manifest.json` and
+`release-manifest.json.sig` at the directory root. The manifest is a JSON object with integer `version` 1,
+`archive` set to `release.tar` and `sha256` set to the lowercase hexadecimal SHA-256 of the archive.
+Both detached signatures must verify under the pinned publisher. A missing trusted verifier, unsupported
+layout or signer mismatch holds verification. The proof covers the signed archive bytes and manifest.
+Launch, readiness and retirement eligibility remain separate facts for runnable packages.
+
 ## P1 · Approval, recovery and accounting
 
 - One preview and one approval per exact action and ordered membership. Never silently expand a filter or substitute another candidate. Archive, local retirement, worktree removal, branch operations and restore are distinct actions. Recompute eligibility after each.

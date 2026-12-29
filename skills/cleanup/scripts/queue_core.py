@@ -109,7 +109,7 @@ def _path(value):
 def load_profile(path):
     _outside_repo(path)
     profile = _read(path)
-    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "dependency_reviews", "build_reviews", "worker_reviews", "worker_release", "multica_connection", "worker_scratch_layout"}
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "directory_archives", "worker_roots", "cache_files", "dependency_reviews", "build_reviews", "worker_reviews", "worker_release", "multica_connection", "worker_scratch_layout"}
             or type(profile.get("version")) is not int or profile["version"] != 1
             or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
             or not isinstance(profile.get("multica", False), bool)):
@@ -160,6 +160,9 @@ def load_profile(path):
                 or not _text(config.get("export")) or not isinstance(config.get("independent_roots", []), list)
                 or not all(_path(x) for x in config.get("independent_roots", []))):
             raise ValueError("Invalid archive configuration")
+    if "directory_archives" in profile:
+        import directory_evidence
+        directory_evidence.validate(profile)
     return profile
 
 

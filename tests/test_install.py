@@ -25,6 +25,22 @@ class InstallTest(unittest.TestCase):
             self.assertIn(b'"holds": 0' if args == ["report"] else b'"items": []', result.stdout)
         self.assertFalse((self.home / "state").exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux mount identity")
+    def test_installed_directory_evidence(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        scripts = self.home / ".agents/skills/cleanup/scripts"
+        fixture = self.home / "fixture"
+        fixture.mkdir()
+        (fixture / "release.txt").write_text("example")
+        command = ("import directory_evidence as tree; import directory_verify as proof; "
+                   "from pathlib import Path; root = Path.cwd(); "
+                   "snapshot = tree.inventory(root); assert not snapshot['holds'], snapshot; "
+                   "result = proof.inspect_source(root, snapshot, {'kind': 'release'}); "
+                   "assert not result['holds'], result")
+        result = subprocess.run([sys.executable, "-B", "-c", command], cwd=fixture,
+                                env=dict(self.env, PYTHONPATH=str(scripts)), capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_installed_space_scan_has_advisory_projection(self):
         self.assertEqual(self.install("--agent", "agents").returncode, 0)
         cli = self.home / ".agents/skills/cleanup/scripts/agent_cleanup.py"

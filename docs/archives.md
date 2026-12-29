@@ -72,6 +72,27 @@ Receipt indexing with `--apply` is disabled. Legacy receipt paths are ignored.
 python3 "$S" history --import-receipt "$RECEIPT" --sha256 "$TRUSTED_SHA256"
 ```
 
+
+## Directory archive enrollment
+
+An optional `directory_archives` list in the private version 1 queue profile nominates exact, nonoverlapping
+Linux release directories and standalone Git checkouts. Configure the existing `archive` mount,
+destination, export and private local key first. Each entry contains an absolute canonical `path` and
+a `kind` of `release` or `checkout`. Set `publisher_fingerprint` on a release entry to require the
+[publisher signature check](retirement-review.md#independent-directory-evidence).
+
+Directory evidence requires owner-controlled local files and an idle source. Managed paths, generated runs,
+protected paths, live locks, recognized credentials, linked parents, special files, nested mounts and
+extended metadata such as ACLs block evidence. The limit is 200,000 entries and 64 GiB of logical file data.
+Internal hard links are recorded as groups. Links shared with files elsewhere count as source evidence.
+Each copy must contain the full content independently. The inventory checks symlink chains against the
+directory entries and holds broken, escaping or cyclic links. Capacity checks reserve space for full logical
+expansion in local staging, private verification scratch and the share.
+
+The inventory records numeric ownership, modes, nanosecond modification times, link text and file digests.
+Keep the bounded catalog and source identity with private archive records. Review source activity and mount
+identity again before trusting earlier evidence. Directory evidence grants no retirement eligibility.
+
 ---
 
 [Large files and development caches](storage-maintenance.md) · [History and holds](recovery.md)
