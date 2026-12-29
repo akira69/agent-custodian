@@ -198,6 +198,45 @@ class DirectoryArchive(unittest.TestCase):
         self.assertTrue(source.exists())
         self.assertFalse(list(f.target.iterdir()))
 
+    def test_final_inventory_catches_same_size_source_drift(self):
+        import directory_archive
+
+        f = self.fixture()
+        source = f.release(0)
+        original = source / "bin/python"
+        selected = f.preview("archive-directory", f.rows("archive-directory"))
+        compare, stamp = directory_archive._compare, directory_evidence._stamp
+        info = original.stat()
+        sealed = stamp(info)
+        changed = False
+
+        def change_after_readback(*args, **kwargs):
+            nonlocal changed
+            result = compare(*args, **kwargs)
+            if kwargs["portable"]:
+                before = original.read_bytes()
+                after = before.replace(b"0", b"1")
+                self.assertNotEqual(before, after)
+                self.assertEqual(len(before), len(after))
+                original.write_bytes(after)
+                os.utime(original, ns=(info.st_atime_ns, info.st_mtime_ns))
+                changed = True
+            return result
+
+        def coarse_timestamp(member):
+            actual = stamp(member)
+            if changed and (member.st_dev, member.st_ino) == (info.st_dev, info.st_ino):
+                actual[1] = sealed[1]
+            return actual
+
+        with (patch.object(directory_archive, "_compare", side_effect=change_after_readback),
+              patch.object(directory_evidence, "_stamp", side_effect=coarse_timestamp)):
+            result = f.apply(selected)
+        self.assertTrue(changed)
+        self.assertTrue(result["failed"])
+        self.assertFalse(f.rows("restore-directory"))
+        self.assertEqual(original.read_bytes(), b"synthetic runtime 1\n")
+
     def test_changed_original_and_interrupted_publication(self):
         f = self.fixture()
         source = f.release(0)

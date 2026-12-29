@@ -75,6 +75,8 @@ class DirectoryEvidenceTest(unittest.TestCase):
         import directory_evidence
 
         digest = directory_evidence._hash
+        # Let the real write advance mtime even on a coarse-clock filesystem.
+        os.utime(self.payload, (1, 1))
 
         def change(stream, size):
             result = digest(stream, size)

@@ -403,12 +403,16 @@ def _publish(profile, item, notify, fd, key, state, source, snapshot, proof, bin
             checked.mkdir(mode=0o700)
             with archive._stage(notify, lambda: snapshot["logical_bytes"]):
                 _compare(payload, checked / source.name, catalog, work, portable=mode == "portable")
-        evidence.recheck(source, snapshot, profile)
+        # Source stamps can miss a same-size write on a coarse-clock filesystem.
+        current = _checked(evidence.inventory(source, profile))
+        if current != snapshot:
+            raise ValueError("Directory source changed during archive verification")
         _access_matches(profile, item["access"])
         transport.remote(fd, package, record["stamp"])
         if profile.get("_revalidate"):
             profile["_revalidate"]()
         _catalog(catalog_path, record)
+        evidence.recheck(source, current, profile)
         archive._save(receipt, record, "verified", key)
     peak = record["ciphertext_bytes"] + record["plaintext_bytes"] + 2 * snapshot["logical_bytes"]
     return {"source": str(source), "receipt": str(receipt), "catalog": str(catalog_path), "package": package,
