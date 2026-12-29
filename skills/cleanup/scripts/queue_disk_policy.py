@@ -89,7 +89,8 @@ def in_repository(path):
 
 
 ACTIVITY_ENTRIES = 200_000
-ACTIVITY_MAP_BYTES = 64 << 20
+ACTIVITY_READ_BYTES = 64 << 20
+ACTIVITY_FDINFO_BYTES = 4096
 
 
 def review_idle(*paths, identities=frozenset()):
@@ -97,20 +98,54 @@ def review_idle(*paths, identities=frozenset()):
     if not sys.platform.startswith("linux"):
         return False
     roots = tuple(os.fsencode(path) for path in paths)
-    entries, map_bytes = ACTIVITY_ENTRIES, ACTIVITY_MAP_BYTES
+    # Btrfs subvolume devices and the devices in proc mapping records can
+    # differ for the same inode. Keep ambiguous cross-device matches held.
+    inodes = {inode for _, inode in identities if inode}
+    if inodes and not hasattr(os, "O_PATH"):
+        return False
+    entries, read_bytes = ACTIVITY_ENTRIES, ACTIVITY_READ_BYTES
 
     def touches(raw):
         target = raw.removesuffix(b" (deleted)")
         return any(target == root or target.startswith(root + b"/") for root in roots)
 
-    def handle_touches(link):
+    def recorded_inode(fdinfo):
+        nonlocal read_bytes
+        with fdinfo.open("rb") as stream:
+            data = stream.read(min(ACTIVITY_FDINFO_BYTES, read_bytes) + 1)
+        read_bytes -= len(data)
+        if read_bytes < 0 or len(data) > ACTIVITY_FDINFO_BYTES:
+            raise ValueError("Process activity read limit exceeded")
+        for line in data.splitlines():
+            if line.startswith(b"ino:"):
+                inode = int(line[4:])
+                if inode > 0:
+                    return inode
+        raise ValueError("Process handle inode unavailable")
+
+    def handle_touches(link, fdinfo=None):
         target = os.readlink(os.fsencode(link))
         if touches(target):
             return True
-        if identities and target.startswith(b"/"):
-            info = os.stat(link)
-            return (info.st_dev, info.st_ino) in identities
-        return False
+        if not inodes or not target.startswith(b"/"):
+            return False
+        if fdinfo is not None:
+            try:
+                return recorded_inode(fdinfo) in inodes
+            except FileNotFoundError as exc:
+                # A descriptor can close between readlink and fdinfo. If
+                # the link still exists, missing metadata is a visibility gap.
+                os.readlink(link)
+                raise ValueError("Process descriptor metadata unavailable") from exc
+        # cwd, root and exe have no fdinfo entry. O_PATH on the proc magic
+        # link acquires the kernel's path without fetching file attributes.
+        fd = os.open(link, os.O_PATH | os.O_CLOEXEC)
+        try:
+            return recorded_inode(Path("/proc/self/fdinfo") / str(fd)) in inodes
+        except FileNotFoundError as exc:
+            raise ValueError("Process path metadata unavailable") from exc
+        finally:
+            os.close(fd)
 
     try:
         with os.scandir("/proc") as processes:
@@ -123,6 +158,9 @@ def review_idle(*paths, identities=frozenset()):
                 proc = Path(process.path)
                 try:
                     for name in ("cwd", "root", "exe"):
+                        entries -= 1
+                        if entries < 0:
+                            return False
                         try:
                             if handle_touches(proc / name):
                                 return False
@@ -134,26 +172,21 @@ def review_idle(*paths, identities=frozenset()):
                             if entries < 0:
                                 return False
                             try:
-                                if handle_touches(descriptor.path):
+                                if handle_touches(descriptor.path, proc / "fdinfo" / descriptor.name):
                                     return False
                             except FileNotFoundError:
                                 continue
                     with (proc / "maps").open("rb") as mappings:
-                        while line := mappings.readline(8193):
+                        while line := mappings.readline(min(8193, read_bytes + 1)):
                             entries -= 1
-                            map_bytes -= len(line)
-                            if entries < 0 or map_bytes < 0 or not line.endswith(b"\n"):
+                            read_bytes -= len(line)
+                            if entries < 0 or read_bytes < 0 or not line.endswith(b"\n"):
                                 return False
                             fields = line.split(None, 5)
                             if len(fields) == 6 and touches(fields[5][:-1].replace(b"\\012", b"\n")):
                                 return False
-                            if identities:
-                                inode = int(fields[4])
-                                if inode:
-                                    major, minor = fields[3].split(b":")
-                                    device = os.makedev(int(major, 16), int(minor, 16))
-                                    if (device, inode) in identities:
-                                        return False
+                            if inodes and int(fields[4]) in inodes:
+                                return False
                 except (FileNotFoundError, ProcessLookupError):
                     if proc.exists():
                         return False

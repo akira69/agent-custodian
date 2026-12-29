@@ -1,5 +1,6 @@
 """Discovery and classification of test runtimes, installers and Unreal output."""
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -189,6 +190,57 @@ class BuildEvidence(unittest.TestCase):
                 result = build_evidence.classify(runtime, observation, self.policy)
         self.assertFalse(result["rebuildable"], result)
         self.assertTrue(result["holds"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux proc evidence")
+    def test_mapping_holds_when_kernel_and_inventory_devices_differ(self):
+        from queue_disk_policy import review_idle
+
+        tool = self.put("runtime/tool")
+        info = tool.stat()
+        mapping = Path(f"/proc/{os.getpid()}/maps")
+        real_open = Path.open
+        mapped = f"1000-2000 r--p 00000000 00:00 {info.st_ino} /alternate-mount/tool\n".encode()
+
+        def reported_maps(path, *args, **kwargs):
+            if path == mapping:
+                return io.BytesIO(mapped)
+            return real_open(path, *args, **kwargs)
+
+        with self.fixture_process(), patch.object(Path, "open", reported_maps):
+            self.assertFalse(review_idle(tool.parent, identities={(info.st_dev, info.st_ino)}))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux proc evidence")
+    def test_activity_does_not_stat_process_handles(self):
+        from queue_disk_policy import review_idle
+
+        tool = self.put("runtime/tool")
+        unrelated = self.put("unrelated/tool")
+        info = tool.stat()
+        identities = {(info.st_dev, info.st_ino)}
+        real_stat = os.stat
+        real_open = Path.open
+        proc = Path(f"/proc/{os.getpid()}")
+
+        def prevent_handle_stat(path, *args, **kwargs):
+            path = Path(os.fsdecode(path))
+            if path.parent in {proc, proc / "fd"}:
+                raise AssertionError(f"stat would follow an unrelated process handle: {path}")
+            return real_stat(path, *args, **kwargs)
+
+        with unrelated.open("rb") as opened, self.fixture_process():
+            with patch("queue_disk_policy.os.stat", side_effect=prevent_handle_stat):
+                self.assertTrue(review_idle(tool.parent, identities=identities))
+            unreadable = proc / "fdinfo" / str(opened.fileno())
+
+            for error in (PermissionError, FileNotFoundError):
+                with self.subTest(error=error.__name__):
+                    def unavailable_fdinfo(path, *args, exc_type=error, **kwargs):
+                        if path == unreadable:
+                            raise exc_type(path)
+                        return real_open(path, *args, **kwargs)
+
+                    with patch.object(Path, "open", unavailable_fdinfo):
+                        self.assertFalse(review_idle(tool.parent, identities=identities))
 
     def test_unknown_profile_entry_rejected(self):
         path = self.home / "profile.json"
