@@ -142,17 +142,24 @@ def review_idle(*paths, identities=frozenset()):
             raise ValueError("Process root mount unavailable")
         return mounts
 
-    def backing_path(target, mounts):
+    def backing_paths(target, mounts):
+        nonlocal entries
         if not target.startswith(b"/") or os.path.normpath(target) != target:
             raise ValueError("Process path unavailable")
         point = target
-        while point not in mounts:
+        while True:
+            entries -= 1
+            if entries < 0:
+                raise ValueError("Process activity read limit exceeded")
+            if point in mounts:
+                if mounts[point] is None:
+                    raise ValueError("Process mount path ambiguous")
+                device, kind, origin = mounts[point]
+                relative = target[len(point):].lstrip(b"/")
+                yield device, kind, os.path.join(origin, relative).rstrip(b"/") or b"/"
+            if point == b"/":
+                break
             point = point.rpartition(b"/")[0] or b"/"
-        if mounts[point] is None:
-            raise ValueError("Process mount path ambiguous")
-        device, kind, origin = mounts[point]
-        relative = target[len(point):].lstrip(b"/")
-        return device, kind, os.path.join(origin, relative).rstrip(b"/") or b"/"
 
     def recorded_inode(fdinfo):
         nonlocal read_bytes
@@ -184,7 +191,7 @@ def review_idle(*paths, identities=frozenset()):
 
     try:
         mounts = mount_table()
-        locations = [backing_path(root, mounts) for root in roots]
+        locations = [next(backing_paths(root, mounts)) for root in roots]
         namespace = os.readlink("/proc/self/ns/mnt")
         with os.scandir("/proc") as processes:
             for process in processes:
@@ -210,13 +217,13 @@ def review_idle(*paths, identities=frozenset()):
                             if os.readlink(proc / "ns/mnt") != namespace:
                                 return False
                             same_namespace = True
-                        # A mount alias can change the displayed path. Translate
-                        # it with local proc metadata without opening its target.
-                        device, kind, backing = backing_path(target, mounts)
-                        for root_device, root_kind, root in locations:
-                            same_fs = device == root_device or kind == root_kind == b"btrfs"
-                            if same_fs and inside(backing, root):
-                                return False
+                        # An overmount can hide a process's original path.
+                        # Check mount ancestors using local proc metadata.
+                        for device, kind, backing in backing_paths(target, mounts):
+                            for root_device, root_kind, root in locations:
+                                same_fs = device == root_device or kind == root_kind == b"btrfs"
+                                if same_fs and inside(backing, root):
+                                    return False
                     with os.scandir(proc / "fd") as descriptors:
                         for descriptor in descriptors:
                             entries -= 1

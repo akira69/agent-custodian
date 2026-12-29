@@ -278,7 +278,7 @@ class BuildEvidence(unittest.TestCase):
         info = tool.stat()
         proc = Path(f"/proc/{os.getpid()}")
         runtime_root = os.fsencode(runtime)
-        mountinfo = (
+        base_mountinfo = (
             b"1 0 0:1 / / rw - ext4 /dev/fixture rw\n"
             b"2 1 0:1 " + runtime_root + b" /alternate\\040mount rw - ext4 /dev/fixture rw\n"
         )
@@ -290,17 +290,19 @@ class BuildEvidence(unittest.TestCase):
                 return io.BytesIO(mountinfo)
             return real_open(path, *args, **kwargs)
 
+        overmount = b"3 2 0:2 / /alternate\\040mount/current rw - tmpfs tmpfs rw\n"
         for name in ("cwd", "root"):
-            with self.subTest(name=name):
-                def reported_path(path, *args, **kwargs):
-                    if path == os.fsencode(proc / name):
-                        return b"/alternate mount/current"
-                    return real_readlink(path, *args, **kwargs)
+            def reported_path(path, *args, **kwargs):
+                if path == os.fsencode(proc / name):
+                    return b"/alternate mount/current"
+                return real_readlink(path, *args, **kwargs)
 
-                with self.fixture_process(), patch.object(Path, "open", reported_mounts), patch(
-                    "queue_disk_policy.os.readlink", side_effect=reported_path
-                ):
-                    self.assertFalse(review_idle(runtime, identities={(info.st_dev, info.st_ino)}))
+            for overmounted, mountinfo in ((False, base_mountinfo), (True, base_mountinfo + overmount)):
+                with self.subTest(name=name, overmounted=overmounted):
+                    with self.fixture_process(), patch.object(Path, "open", reported_mounts), patch(
+                        "queue_disk_policy.os.readlink", side_effect=reported_path
+                    ):
+                        self.assertFalse(review_idle(runtime, identities={(info.st_dev, info.st_ino)}))
 
     def test_unknown_profile_entry_rejected(self):
         path = self.home / "profile.json"
