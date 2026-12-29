@@ -24,6 +24,8 @@ def _projects(profile):
 
 
 def _row(item, measured, projects, partial, evidence):
+    if evidence.get("finding_kind", item["kind"]) != item["kind"]:
+        evidence = {}
     path = item["path"]
     volume = measured.get("filesystem_id", item.get("filesystem_id", item["volume"]))
     holds = list(measured.get("holds", ()))

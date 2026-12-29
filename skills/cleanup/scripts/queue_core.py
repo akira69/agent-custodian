@@ -109,11 +109,14 @@ def _path(value):
 def load_profile(path):
     _outside_repo(path)
     profile = _read(path)
-    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "worker_reviews", "worker_release", "multica_connection", "worker_scratch_layout"}
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "worker_roots", "cache_files", "dependency_reviews", "worker_reviews", "worker_release", "multica_connection", "worker_scratch_layout"}
             or type(profile.get("version")) is not int or profile["version"] != 1
             or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
             or not isinstance(profile.get("multica", False), bool)):
         raise ValueError("Invalid queue profile, expected version 1 and known fields")
+    if "dependency_reviews" in profile:
+        import dependency_evidence
+        dependency_evidence.validate(profile["dependency_reviews"])
     if "cache_files" in profile:
         import cache_evidence
         cache_evidence.validate(profile["cache_files"])

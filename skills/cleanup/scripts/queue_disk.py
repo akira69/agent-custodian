@@ -556,6 +556,9 @@ def scan(profile):
     if storage.measurements is not None:
         import queue_space
         rows = queue_space.profile_findings(policy, storage.measurements, rows)
+        if profile.get("dependency_reviews"):
+            import dependency_evidence
+            dependency_evidence.discover(policy, rows)
         if profile.get("_queue_actions"):
             for item in rows:
                 if (item["kind"] == "cache-review" and item["status"] == "investigate"
