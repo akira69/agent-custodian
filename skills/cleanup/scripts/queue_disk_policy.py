@@ -264,6 +264,11 @@ class Policy:
         for record in self.cache_files.values():
             self.pins.update(Path(record[k]) for k in ("copy_root", "selection", "extensions") if k in record)
         self.excluded = {self.state}
+        for record in profile.get("dependency_rebuilds", ()):
+            cache = Path(record["cache"])
+            locations = {cache, cache.resolve()}
+            self.pins.update(locations)
+            self.excluded.update(locations)
         if "archive" in profile:
             config = profile["archive"]
             self.excluded.update(map(Path, (config["mount"], config["key_file"])))

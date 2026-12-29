@@ -92,7 +92,8 @@ In the private version 1 queue profile, enroll the parent project in `roots`. Ad
 `dependency_rebuilds` entry per idle, disposable secondary install. Use canonical
 absolute paths for the exact `node_modules` directory and its independent owner-only
 local npm cache. This enrollment is the owner's confirmation that the installation
-is secondary. Keep primary, shared and active installations out of the list.
+is secondary. Nominated caches stay protected from disk actions in this profile.
+Keep primary, shared and active installations out of the list.
 
 ```json
 {

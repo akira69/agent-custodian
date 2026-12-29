@@ -170,6 +170,12 @@ class DependencyRebuild(unittest.TestCase):
         self.assertNotIn("quarantine", self.actions())
         self.assertTrue(link.is_symlink())
 
+    def test_independent_cache_stays_protected(self):
+        nested_cache = {"path": str(self.home / "other/node_modules"),
+                        "cache": str(self.modules / "custodian-test")}
+        self.write_profile(dict(self.config, dependency_rebuilds=self.config["dependency_rebuilds"] + [nested_cache]))
+        self.assertEqual(self.actions(), {})
+
     def test_lost_cache_holds_quarantine(self):
         self.queue("apply", *self.preview("verify-dependencies"))
         args = self.preview("quarantine")
