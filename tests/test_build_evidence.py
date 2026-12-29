@@ -1,0 +1,108 @@
+"""Discovery and classification of test runtimes, installers and Unreal output."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"))
+import queue_core
+from queue_disk_policy import Policy
+
+CLI = Path(__file__).resolve().parents[1] / "skills/cleanup/scripts/agent_cleanup.py"
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX file identities")
+class BuildEvidence(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name).resolve()
+        self.root = self.home / "workspace"
+        self.root.mkdir()
+        self.policy = Policy({"_state": str(self.home / "state/queue/test"), "roots": [str(self.root)]})
+        self.policy.cwds, self.policy.missing = set(), False
+
+    def scan(self, **extra):
+        profile = self.home / "profile.json"
+        profile.write_text(json.dumps({"version": 1, "roots": [str(self.root)], **extra}))
+        profile.chmod(0o600)
+        report = subprocess.run(
+            [sys.executable, "-B", CLI, "queue", "scan", "--profile", profile, "--json"],
+            cwd=self.home, env=dict(os.environ, HOME=str(self.home), XDG_STATE_HOME=str(self.home / "state")),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(report.returncode, 0, report.stderr)
+        return json.loads(report.stdout)
+
+    def put(self, path, content=b"fixture"):
+        path = self.root / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def test_versioned_test_runtime(self):
+        app = self.put(".vscode-test/vscode-linux-x64-1.100.0/resources/app/product.json")
+        profile_data = self.put(".vscode-test/user-data/settings.json")
+        report = self.scan()
+        by_path = {r["path"]: r for r in report["storage_review"]["rows"]}
+        runtime = app.parents[2]
+        self.assertIn(str(runtime), by_path)
+        self.assertEqual(by_path[str(runtime)]["category"], "test-runtime")
+        self.assertNotEqual(by_path[str(runtime)]["disposition"], "ready")
+        self.assertFalse(any(r["category"] == "test-runtime" and r["path"] == str(profile_data.parent)
+                             for r in by_path.values()))
+
+    def test_installer_extra_member(self):
+        archive = self.root / "editor-install.zip"
+        with zipfile.ZipFile(archive, "w") as stream:
+            stream.writestr("tool", b"tool")
+            stream.writestr(".complete", b"")
+        entry = {"path": str(archive), "kind": "installer", "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                 "members": ["tool"]}
+        report = self.scan(build_reviews=[entry])
+        row, = [r for r in report["storage_review"]["rows"] if r["category"] == "installer"]
+        self.assertEqual(row["disposition"], "rebuildable")
+        with zipfile.ZipFile(archive, "a") as stream:
+            stream.writestr("private.dat", b"unique")
+        entry["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        report = self.scan(build_reviews=[entry])
+        row, = [r for r in report["storage_review"]["rows"] if r["category"] == "installer"]
+        self.assertEqual(row["disposition"], "hold")
+        self.assertEqual(report["totals"]["savings"], 0)
+
+    def test_mixed_unreal_project(self):
+        self.put("game/game.uproject", b'{"FileVersion":3}')
+        object_file = self.put("game/Intermediate/object.o")
+        self.put("game/Binaries/runner")
+        self.put("game/Saved/Autosaves/changes")
+        self.put("game/Source/main.cpp")
+        report = self.scan()
+        by_path = {r["path"]: r for r in report["storage_review"]["rows"]}
+        cache = str(object_file.parent)
+        self.assertIn(cache, by_path)
+        self.assertEqual(by_path[cache]["category"], "unreal-intermediate")
+        for name in ("Binaries", "Saved", "Source"):
+            self.assertEqual(by_path[str(object_file.parents[1] / name)]["disposition"], "hold")
+        self.assertEqual(report["totals"]["savings"], 0)
+
+    def test_busy_build_tool(self):
+        try:
+            import build_evidence
+        except ImportError:
+            self.fail("Build evidence unavailable")
+        cache = self.put(".vscode-test/vscode-linux-x64-1.100.0/tool").parent
+        self.policy.cwds = [str(cache)]
+        result = build_evidence.classify(cache, {"category": "test-runtime"}, self.policy)
+        self.assertTrue(result["holds"])
+
+    def test_unknown_profile_entry_rejected(self):
+        path = self.home / "profile.json"
+        path.write_text(json.dumps({"version": 1, "build_reviews": [{"path": "relative", "kind": "installer"}]}))
+        path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            queue_core.load_profile(path)

@@ -103,7 +103,7 @@ class SpaceStorage(_Storage):
             )
         return parent
 
-    def _file(self, path, info, owner):
+    def _file(self, path, info, owner, build=None):
         if path.parent.match(".cache/code-server") and (
             match := INSTALLER.fullmatch(path.name)
         ):
@@ -115,7 +115,7 @@ class SpaceStorage(_Storage):
             )
             owner["volume"] = str(info.st_dev)
             self.versions[path.parent, match[2]].append((_version(match), owner))
-        super()._file(path, info, owner)
+        super()._file(path, info, owner, build)
 
     def review(self):
         items = self.collect()

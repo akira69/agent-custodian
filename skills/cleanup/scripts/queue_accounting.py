@@ -63,7 +63,12 @@ def rank(rows: list, volume: str) -> list:
         candidates.append(row)
 
     def priority(row):
-        tier = 3 if row["partial"] else 2 if row["holds"] else 0 if row["eligible"] else 1
+        if row["eligible"]:
+            tier = 0
+        elif row["kind"] == "build-review":
+            tier = 1
+        else:
+            tier = 4 if row["partial"] else 3 if row["holds"] else 2
         return tier, -row["eligible"], -row["proof"], row["id"]
 
     # An unselected row's eligible bytes can only decrease as the union grows.
@@ -156,6 +161,8 @@ def review(items, sources, cache, partial):
             continue
         members = item.get("paths") or [p["path"] for p in job.get("paths", [])] or ([path] if path else [])
         inventory = files.get(path, [])
+        if kind == "build-review":
+            inventory = cache.get("scope_measurements", {}).get(path, [])
         if kind == "worker-review":
             inventory = cache["comparisons"][path]
         if details:

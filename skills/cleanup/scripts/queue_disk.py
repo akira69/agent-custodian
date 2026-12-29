@@ -270,6 +270,10 @@ class _Storage:
         self.measurements = review.setdefault("measurements", {}) if review is not None else None
         self.usage = review.setdefault("usage", {}) if review is not None else None
         self.metrics = review.setdefault("scan_metrics", {"files_visited": 0, "bytes_hashed": 0}) if review is not None else None
+        self.build_candidates = {}
+        self.unreal_projects = {}
+        self.build_references = {Path(r["path"]): r for r in policy.profile.get("build_reviews", ())}
+        self.scope = review.setdefault("scope_measurements", {}) if review is not None else None
         self.dependencies_only = dependencies_only
         self.rows = []
         self.dirs = set()
@@ -347,7 +351,10 @@ class _Storage:
         self.rows.append(result)
         return result
 
-    def _file(self, path, info, owner):
+    def _file(self, path, info, owner, build=None):
+        if self.scope is not None and self.build_references.get(path, {}).get("kind") == "installer":
+            build = path
+            self.build_candidates[path] = {"category": "installer", "info": info, "problems": set()}
         if self.metrics is not None:
             self.metrics["files_visited"] += 1
         key = (info.st_dev, info.st_ino)
@@ -363,6 +370,8 @@ class _Storage:
             if private is not None:
                 observation["shared"] = allocated - private
             self.measurements[str(path)] = owner["path"], observation
+            if build is not None:
+                self.scope.setdefault(str(build), []).append(observation)
         if allocated < info.st_size:
             owner["sparse_or_unknown"] = True
         owner["bytes"] += allocated
@@ -384,7 +393,7 @@ class _Storage:
         ):
             self.sizes[info.st_size].append((path, run_archive.stamp(info), allocated))
 
-    def _walk(self, path, info, parent=None):
+    def _walk(self, path, info, parent=None, build=None):
         key = (info.st_dev, info.st_ino)
         if key in self.dirs:
             self.policy.pins.add(path)
@@ -418,12 +427,29 @@ class _Storage:
                     pass
             with os.scandir(handle) as listing:
                 entries = sorted(listing, key=lambda e: e.name)
-            self._children(path, info, parent, entries, handle if isinstance(handle, int) else None)
+            self._children(path, info, parent, entries, handle if isinstance(handle, int) else None, build)
 
-    def _children(self, path, info, parent, entries, directory):
+    def _children(self, path, info, parent, entries, directory, build):
         names = {e.name for e in entries}
+        if self.scope is not None and not self.dependencies_only:
+            import build_evidence
+            descriptors = sorted(name for name in names if name.endswith(".uproject"))
+            if descriptors:
+                self.unreal_projects[path] = path / descriptors[0] if len(descriptors) == 1 else None
+            kind = build_evidence.category(path, path.parent in self.unreal_projects)
+            if kind:
+                if build is not None:
+                    self.build_candidates[build]["problems"].add("Nested build review boundary")
+                build = path
+                self.build_candidates[path] = {
+                    "category": kind, "info": info, "problems": set(),
+                    "descriptor": self.unreal_projects.get(path.parent),
+                }
+        candidate = self.build_candidates.get(build)
         owner = {} if self.dependencies_only else self._directory(path, names, parent)
         owner["volume"] = str(info.st_dev)
+        if candidate is not None and names & HOLDS:
+            candidate["problems"].add("Retention or activity marker inside the build scope")
         if self.measurements is not None and not self.policy.profile.get("_space") and names & HOLDS:
             if owner is parent:
                 owner = row(path, "boundary", "keep", "Retention marker")
@@ -437,6 +463,8 @@ class _Storage:
         for entry in entries:
             child = path / entry.name
             if child in self.mounts:
+                if candidate is not None:
+                    candidate["problems"].add("Build crosses a mount boundary")
                 self.policy.pins.add(child)
                 self.rows.append(row(child, "boundary", "keep", "Separate mount or filesystem alias"))
                 continue
@@ -446,6 +474,12 @@ class _Storage:
                 # Windows DirEntry metadata can omit device, file ID and link count.
                 # Fetch those from the path without following the final link.
                 st = child.lstat() if os.name == "nt" else entry.stat(follow_symlinks=False)
+                if candidate is not None and candidate["category"] == "unreal-intermediate":
+                    import storage_unreal
+                    try:
+                        storage_unreal.check_cache_member(child, st, build)
+                    except ValueError as exc:
+                        candidate["problems"].add(str(exc))
                 if entry.name == ".git" and (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
                     self.policy.git_markers.add(child)
                 if stat.S_ISLNK(st.st_mode):
@@ -465,13 +499,17 @@ class _Storage:
                 ):
                     continue
                 if st.st_dev != info.st_dev or getattr(st, "st_file_attributes", 0) & 0x400:
+                    if candidate is not None:
+                        candidate["problems"].add("Build crosses a filesystem boundary")
                     self.policy.pins.add(child)
                     self.rows.append(row(child, "boundary", "keep", "Separate filesystem or redirected path"))
                 elif stat.S_ISDIR(st.st_mode) and not recovery.database_kind(entry.name):
-                    self._walk(child, st, owner)
+                    self._walk(child, st, owner, build)
                 elif not self.dependencies_only and stat.S_ISREG(st.st_mode):
-                    self._file(child, st, owner)
+                    self._file(child, st, owner, build)
             except ERRORS:
+                if candidate is not None:
+                    candidate["problems"].add("Build entry unavailable")
                 self.policy.dependency_gap = True
                 self.policy.pins.add(child)
                 self.rows.append(row(child, "unavailable", "unknown", "Cannot inspect entry. Check access."))
@@ -524,6 +562,9 @@ class _Storage:
         if outputs_only:
             return [r for r in self.rows if r["kind"] == "generated"]
         self.rows.extend(_duplicates(policy, self.sizes))
+        if self.scope is not None and (self.build_candidates or self.build_references):
+            import build_evidence
+            build_evidence.finish(policy, self.build_candidates, self.build_references, self.rows)
         return self.rows
 
 
