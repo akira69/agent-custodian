@@ -2,10 +2,12 @@
 import json
 import os
 import re
+import shutil
 import stat
 import sys
+import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import build_retention
@@ -173,6 +175,8 @@ def observe(mounts, roots, projects, deadline):
                         raise ValueError("Monitor exceeded its scan budget")
                     names.append(child.name)
             for name in sorted(names):
+                if time.monotonic() >= deadline:
+                    raise ValueError("Monitor exceeded its scan budget")
                 child = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
                 try:
                     info = os.fstat(child)
@@ -247,9 +251,40 @@ def _previous(file):
 
 
 def publish(path, record):
-    if len(queue_core._json(record)) > MAX_STATE:
+    data = queue_core._json(record)
+    if len(data) > MAX_STATE:
         raise ValueError("Monitor state exceeds size limit")
-    queue_core._write(path, record)
+    staging = Path(tempfile.mkdtemp(dir=path.parent))
+    previous, candidate = staging / "previous", staging / "candidate"
+    preserve_backup = False
+    try:
+        with candidate.open("x", encoding="ascii") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        had_previous = os.path.lexists(path)
+        if had_previous:
+            queue_core._private(path)
+            os.link(path, previous, follow_symlinks=False)
+        os.replace(candidate, path)
+        try:
+            recovery._sync(path.parent)
+        except OSError:
+            # A failed directory sync occurs after publication. Restore the
+            # old visible state so retries can still deliver its transition.
+            preserve_backup = had_previous
+            if had_previous:
+                os.replace(previous, path)
+            else:
+                path.unlink()
+            preserve_backup = False
+            with suppress(OSError):
+                recovery._sync(path.parent)
+            raise
+    finally:
+        if not preserve_backup:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def transitions(limits, free, growth, prior):
@@ -287,11 +322,10 @@ def _retention_details(row):
     }
 
 
-def _complete(state, path, profile, mounts, roots, projects, config, families, directory, before, now):
+def _complete(state, path, profile, mounts, roots, projects, config, families, scope, directory, before, now):
     deadline = time.monotonic() + MAX_SECONDS
     observed = observe(mounts, roots, projects, deadline)
     identifiers = {name: queue_core._digest(name) for name in observed["projects"]}
-    scope = queue_core._digest([list(map(str, roots)), list(map(str, projects))])
     current = storage_trends.sample(dict(observed, projects={
         identifiers[name]: info for name, info in observed["projects"].items()
     }), scope, now)
@@ -300,8 +334,6 @@ def _complete(state, path, profile, mounts, roots, projects, config, families, d
     history = before["history"]
     previous = history[-1] if history else None
     changes = storage_trends.compare(previous, current)
-    if storage_trends.record(history, current) is history:
-        raise ValueError("Monitor clock did not move forward")
     free = {root: observed["volumes"][volume]["free_bytes"] for root, volume in observed["roots"].items()}
     alerts, active = transitions(config, free, {
         name: changes["projects"][key]["growth_bytes"] for name, key in identifiers.items()
@@ -338,7 +370,8 @@ def run(path, state):
         mounts.local(path, state)
         profile = _profile(path)
         roots, projects, config = _configuration(profile, path, state)
-        directory = state / "monitor" / queue_core._digest(str(path))[:24]
+        scope = queue_core._digest([list(map(str, roots)), list(map(str, projects))])
+        directory = state / "monitor" / scope[:24]
         for root in roots:
             mounts._confirm(root, tree=True)
         queue_core._outside_repo(directory / "latest.json")
@@ -350,9 +383,12 @@ def run(path, state):
             before = _previous(directory / "latest.json")
             last = before["history"][-1]["at"] if before["history"] else None
             active = before["active"]
+            if last is not None and now <= last:
+                reason = "clock_reversed"
+                raise ValueError("Monitor clock did not move forward")
             reason = "observation_or_state_write_failed"
             return _complete(state, path, profile, mounts, roots, projects, config, profile.get("build_families", []),
-                             directory, before, now)
+                             scope, directory, before, now)
     except ERRORS:
         print("Local monitor incomplete. Check enrollment, storage or a concurrent run.", file=sys.stderr)
         continuing = [

@@ -80,6 +80,19 @@ class BuildRetention(unittest.TestCase):
             self.assertEqual(build_retention.inspect(self.state, old, now=self.now)["decision"], "protect")
         self.assertIsNone(build_retention.inspect(self.base / "legacy", old, now=self.now))
 
+    def test_historical_age_survives_original_path_reuse(self):
+        self.family["min_days"] = 60
+        self.publish()
+        self.make("failed-a", 10)
+        self.make("failed-b", 9)
+        replacement = self.make("reused-name", 100)
+        self.assertEqual(build_retention.inspect(self.state, replacement, now=self.now)["decision"], "review")
+        receipt = build_retention.inspect(self.state, replacement, now=self.now, origin_time=self.now - 40 * DAY)
+        self.assertEqual(receipt["decision"], "protect")
+        self.assertIn("minimum_age", receipt["reasons"])
+        old = build_retention.inspect(self.state, replacement, now=self.now, origin_time=self.now - 95 * DAY)
+        self.assertEqual(old["decision"], "review")
+
     def test_equal_timestamp(self):
         builds = [self.make("newest", 12), self.make("tie-a", 15), self.make("tie-b", 15)]
         rows = [{"id": p.name, "path": str(p), "mtime": p.stat().st_mtime, "owned": True}

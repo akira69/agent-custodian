@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import patch
@@ -101,6 +102,38 @@ class RetentionTests(Fixture):
         queue_core._write(index / "families.json", {"version": 1, "build_families": [family]})
         self.assertEqual(self.preview()["items"], [])
         self.assertNotEqual(self.apply(plan, "1").returncode, 0)
+        self.assertTrue((self.root / key / "payload" / "saved").is_file())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "local build inventory requires Linux")
+    def test_purge_uses_receipt_age_when_original_build_path_is_reused(self):
+        import build_retention
+        import queue_core
+
+        root = self.dev / "builds"
+        root.mkdir()
+        key = self.make("builds/reused", age=40, kind="backup")
+        previous = self.preview()
+        self.assertEqual(previous["items"][0]["record"], key)
+        now = time.time()
+        for name, age in (("tested", 80), ("failed-a", 10), ("failed-b", 9), ("reused", 100)):
+            directory = root / name
+            directory.mkdir()
+            (directory / "artifact").write_text(name)
+            os.utime(directory, (now - age * DAY,) * 2)
+        index = self.state / "build-retention"
+        index.mkdir(mode=0o700)
+        tested = root / "tested"
+        success = self.tmp / "success.json"
+        family = dict(project="editor", target="desktop", platform="linux", architecture="x64", channel="stable",
+                      root=str(root), keep_count=2, min_days=60, success_record=str(success))
+        queue_core._write(index / "families.json", {"version": 1, "build_families": [family]})
+        queue_core._write(success, {
+            "version": 1, "family": {field: family[field] for field in build_retention.IDENTITY},
+            "path": str(tested), "inventory_digest": build_retention.inventory_digest(tested),
+            "tested_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        })
+        self.assertEqual(self.preview()["items"], [])
+        self.assertNotEqual(self.apply(previous, "1").returncode, 0)
         self.assertTrue((self.root / key / "payload" / "saved").is_file())
 
     def test_expiry_hold_and_changed_preview(self):

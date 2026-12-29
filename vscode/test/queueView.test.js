@@ -126,13 +126,32 @@ test('monitor snapshots open with no action controls and invalid monitor rows fa
   }]}})))
 })
 
+test('an incomplete monitor shows the last successful observation when the clock moved backwards',()=>{
+  const {queueDashboard} = require('../dashboard')
+  const monitor = {...emptyMonitor,last_observation:emptyMonitor.sampled_at+1}
+  const report = {...sample,monitor,items:[],partial:true,advisory:true,github:false}
+  assert.ok(queueDashboard(JSON.stringify(report)).includes('id="monitor-view"'))
+  assert.throws(()=>queueDashboard(JSON.stringify({...report,partial:false,monitor:{
+    ...monitor,status:'healthy',coverage:{complete:true,reason:'',roots:1,entries:1}
+  }})))
+})
+
 const {existsSync,readFileSync} = require('node:fs')
 const {join} = require('node:path')
-const monitorFixture = join(process.cwd(),'monitor.json')
-test('Show Cleanup Review opens real monitor output from the installed VSIX',
-  {skip:!existsSync(monitorFixture)}, ()=>{
+for (const [filename, title] of [
+  ['monitor.json','real monitor output'],
+  ['monitor-clock.json','real clock-reversal output']
+]) {
+  const monitorFixture = join(process.cwd(),filename)
+  test('Show Cleanup Review opens '+title+' from the installed VSIX', {skip:!existsSync(monitorFixture)}, ()=>{
     const h = host(register)
     h.doc.text = readFileSync(monitorFixture,'utf8')
+    const report = JSON.parse(h.doc.text)
+    if (filename==='monitor-clock.json') {
+      assert.equal(report.monitor.coverage.reason,'clock_reversed')
+      assert.equal(report.partial,true)
+      assert.ok(report.monitor.last_observation>report.monitor.sampled_at)
+    }
     h.api.ViewColumn = {Beside:2}
     const panel = {webview:{},onDidDispose(){},dispose(){}}
     h.api.window.createWebviewPanel = () => panel
@@ -141,5 +160,6 @@ test('Show Cleanup Review opens real monitor output from the installed VSIX',
     assert.match(panel.webview.html,/id="monitor-view"/)
     assert.doesNotMatch(panel.webview.html,/id="basket"|command:/)
     const data = JSON.parse(panel.webview.html.match(/<script type="application\/json" id="report">(.*?)<\/script>/s)[1])
-    assert.deepEqual(data.monitor,JSON.parse(h.doc.text).monitor)
+    assert.deepEqual(data.monitor,report.monitor)
   })
+}

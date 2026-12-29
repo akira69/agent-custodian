@@ -182,7 +182,8 @@ function queueDashboard(text) {
     (row[field]===null || !row.reason && Number.isSafeInteger(row[field]))
   const monitorId = id => typeof id==='string' && /^[a-f0-9]{12}$/.test(id)
   const validMonitorRows = m => record(m) && m.version===1 && m.sampled_at===data.scanned_at &&
-    epoch(m.sampled_at) && (m.last_observation===null || epoch(m.last_observation) && m.last_observation<=m.sampled_at) &&
+    epoch(m.sampled_at) && (m.last_observation===null ||
+      epoch(m.last_observation) && (data.partial || m.last_observation<=m.sampled_at)) &&
     ['healthy','warning','incomplete'].includes(m.status) &&
     data.partial===(m.status==='incomplete') && record(m.coverage) &&
     m.coverage.complete===!data.partial && typeof m.coverage.reason==='string' &&

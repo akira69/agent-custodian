@@ -221,19 +221,22 @@ class Snapshot:
             return _assessment(family, ["overlapping_build_family"])
         try:
             if root not in self.cache:
-                builds = self._builds(root)
-                self.cache[root] = (builds, evaluate(family, list(builds.values()), self.now,
-                                                     stop_at=self.stop_at, local=self.local))
+                self.cache[root] = self._builds(root), {}
             builds, assessments = self.cache[root]
-            if path in builds:
-                return assessments[str(path)]
-            if origin_time is None:
+            if origin_time is not None:
+                # The quarantine date is an upper bound for age. A newer
+                # occupant of this path has its own age and rank.
+                receipt_id = "receipt:" + str(path)
+                historical = {"id": receipt_id, "path": str(path), "mtime": origin_time, "owned": True,
+                              "held": builds.get(path, {}).get("held", False)}
+                return evaluate(family, [*builds.values(), historical], self.now,
+                                stop_at=self.stop_at, local=self.local)[receipt_id]
+            if path not in builds:
                 raise ValueError("Build is missing")
-            # The quarantine date is an upper bound for age. Evaluate an
-            # absent original against current siblings without using payload age.
-            historical = {"id": str(path), "path": str(path), "mtime": origin_time, "owned": True}
-            return evaluate(family, [*builds.values(), historical], self.now,
-                            stop_at=self.stop_at, local=self.local)[str(path)]
+            if not assessments:
+                assessments.update(evaluate(family, list(builds.values()), self.now,
+                                            stop_at=self.stop_at, local=self.local))
+            return assessments[str(path)]
         except ERRORS:
             return _assessment(family, ["build_inventory_unavailable"])
 

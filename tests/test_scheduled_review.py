@@ -38,9 +38,9 @@ class ScheduledReview(unittest.TestCase):
     def save(self):
         queue_core._write(self.path, self.profile)
 
-    def invoke(self):
+    def invoke(self, profile=None):
         output, errors = io.StringIO(), io.StringIO()
-        opts = argparse.Namespace(operation="monitor", profile=self.path, json=True)
+        opts = argparse.Namespace(operation="monitor", profile=profile or self.path, json=True)
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             code = queue_cli.command(opts, self.state)
         return code, json.loads(output.getvalue()), errors.getvalue()
@@ -83,6 +83,25 @@ class ScheduledReview(unittest.TestCase):
         with scheduled_review.writer(directory):
             self.assertEqual(self.invoke()[0], 1)
 
+    def test_equivalent_profiles_share_lock_history_and_alerts(self):
+        other_root = self.base / "second-root"
+        other_root.mkdir()
+        self.profile["roots"].append(str(other_root))
+        self.profile["monitor"]["min_free_bytes"][str(self.roots)] = 2**62
+        self.save()
+        other_profile = self.base / "other-profile.json"
+        queue_core._write(other_profile, dict(self.profile, roots=list(reversed(self.profile["roots"]))))
+        first = self.invoke()[1]
+        self.assertEqual(first["alerts"][0]["event"], "raised")
+        directory, = (self.state / "monitor").iterdir()
+        with scheduled_review.writer(directory):
+            self.assertEqual(self.invoke(other_profile)[0], 1)
+        code, next_report, _ = self.invoke(other_profile)
+        self.assertEqual(code, 2)
+        self.assertEqual(next_report["alerts"][0]["event"], "")
+        self.assertEqual(len(json.loads((directory / "latest.json").read_bytes())["history"]), 2)
+        self.assertEqual(list((self.state / "monitor").iterdir()), [directory])
+
     def test_full_state_volume(self):
         self.assertEqual(self.invoke()[0], 0)
         current, = (self.state / "monitor").glob("*/latest.json")
@@ -93,6 +112,50 @@ class ScheduledReview(unittest.TestCase):
         self.assertTrue(report["partial"])
         self.assertNotIn("private path", errors)
         self.assertEqual(current.read_bytes(), old)
+
+        self.profile["monitor"]["min_free_bytes"][str(self.roots)] = 2**62
+        self.save()
+        sync = scheduled_review.recovery._sync
+        failed = False
+
+        def fail_after_replacement(directory):
+            nonlocal failed
+            if directory == current.parent and not failed:
+                staged = json.loads(current.read_bytes())
+                self.assertEqual(staged["report"]["alerts"][0]["event"], "raised")
+                failed = True
+                raise OSError(errno.ENOSPC, "private path")
+            sync(directory)
+
+        with patch("scheduled_review.recovery._sync", side_effect=fail_after_replacement):
+            code, report, errors = self.invoke()
+        self.assertTrue(failed)
+        self.assertEqual(code, 1)
+        self.assertTrue(report["partial"])
+        self.assertEqual(report["alerts"], [])
+        self.assertNotIn("private path", errors)
+        self.assertEqual(current.read_bytes(), old)
+        self.assertEqual(self.invoke()[1]["alerts"][0]["event"], "raised")
+
+    def test_deadline_enforced_before_each_entry_probe(self):
+        (self.roots / "second").write_text("next entry")
+        expired = False
+        opened = os.open
+        probes = []
+
+        def instrument(path, flags, *args, **kwargs):
+            nonlocal expired
+            if path in ("first", "second"):
+                probes.append(path)
+                expired = True
+            return opened(path, flags, *args, **kwargs)
+
+        with contextlib.ExitStack() as hooks:
+            hooks.enter_context(patch("os.open", side_effect=instrument))
+            hooks.enter_context(patch("scheduled_review.time.monotonic", side_effect=lambda: 10 if expired else 0))
+            with self.assertRaisesRegex(ValueError, "scan budget"):
+                scheduled_review.observe(scheduled_review.LocalMounts(), [self.roots], [], 5)
+        self.assertEqual(probes, ["first"])
 
     def test_restart_dedup(self):
         self.profile["monitor"]["min_free_bytes"][str(self.roots)] = 2**62
