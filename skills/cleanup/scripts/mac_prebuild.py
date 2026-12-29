@@ -20,6 +20,7 @@ EXCLUDED = {
     "logs", "plugins", "source", "tmp",
 }
 STAGE = ("Saved", "StagedBuilds", "Mac")
+PROOF_ALLOWED_HOLDS = {"working_proof", ".keep"}
 IDENTITY_ERRORS = fs.ERRORS + (plistlib.InvalidFileException, ExpatError, OverflowError, RecursionError, TypeError)
 COMPARISON_ERRORS = fs.ERRORS + (RuntimeError, TypeError)
 INSTRUCTION = ("Review the exact paths and evidence before packaging. Reuse an existing copy only if it "
@@ -124,7 +125,10 @@ class Scan:
         if not source and {"archive", "logs"} & set(names):
             owner = path
         if path.parts[-len(STAGE):] == STAGE:
-            self._apps(fd, path, "staged", owner or path.parents[2], holds, names)
+            fallback = path.parents[2]
+            if not fallback.is_relative_to(self.tree.root):
+                fallback = self.tree.root
+            self._apps(fd, path, "staged", owner or fallback, holds, names)
             return
         for name in names:
             if name.startswith(".") or name.casefold().endswith(".app") or name.casefold() in EXCLUDED:
@@ -208,12 +212,7 @@ class Scan:
         for directory in protected:
             try:
                 with self.tree.directory(directory) as fd:
-                    for marker in fs.PROTECTED:
-                        try:
-                            os.stat(marker, dir_fd=fd, follow_symlinks=False)
-                        except FileNotFoundError:
-                            continue
-                        row["holds"].add(marker)
+                    row["holds"].update(fs.protection(fd))
             except fs.ERRORS:
                 row["holds"].add("protection_check_unavailable")
                 self.issues.add("protection_check_unavailable")
@@ -233,8 +232,10 @@ class Scan:
         row["packaged_ns"] = self._package_stamp(path, row) if len(archive) == 1 and identity else None
         proof = self._marker(path, row)
         self._refresh_holds(path, row)
-        prove = (proof is not None and row["packaged_ns"] == proof["packaged"]
-                 and row["holds"] == {"working_proof"})
+        stamped = row["packaged_ns"]
+        mismatch = proof is not None and stamped is not None and stamped != proof["packaged"]
+        prove = (proof is not None and stamped is not None and not mismatch
+                 and row["holds"] <= PROOF_ALLOWED_HOLDS)
         row["verified"] = False
         files = {}
         coverage = True
@@ -246,8 +247,10 @@ class Scan:
                 copy["holds"].extend(holds)
                 if copy in archive:
                     row["holds"].update(holds)
-                if prove and copy in archive and digest == proof["bundle"]:
-                    row["verified"] = _identity(self.tree, Path(copy["path"]), self.executable) == identity
+                if prove and copy in archive and digest is not None:
+                    mismatch = (digest != proof["bundle"] or
+                                _identity(self.tree, Path(copy["path"]), self.executable) != identity)
+                    row["verified"] = not mismatch
             except IDENTITY_ERRORS as exc:
                 coverage = False
                 copy["holds"].append(str(exc) if isinstance(exc, fs.Hold) else "footprint_unavailable")
@@ -256,16 +259,19 @@ class Scan:
         self._refresh_holds(path, row)
         if row["verified"]:
             checked = {"evidence": [], "holds": set()}
-            row["verified"] = (self._package_stamp(path, checked) == row["packaged_ns"]
-                               and self._marker(path, checked) == proof)
+            current_stamp = self._package_stamp(path, checked)
+            current_proof = self._marker(path, checked)
+            row["verified"] = current_stamp == stamped and current_proof == proof
+            mismatch = (current_stamp is not None and current_stamp != stamped
+                        or current_proof is not None and current_proof != proof)
         if proof is not None and not row["verified"] and not row["holds"] & fs.PROTECTED:
-            row["holds"].add("working_proof_changed")
+            row["holds"].add("working_proof_changed" if mismatch else "working_proof_unavailable")
         row["allocated_bytes"] = sum(files.values()) if coverage else None
         return files
 
-    def run(self):
+    def run(self, ancestor_holds):
         try:
-            self._walk(self.tree.fd, self.tree.root)
+            self._walk(self.tree.fd, self.tree.root, inherited=ancestor_holds)
         except fs.ERRORS as exc:
             self.issues.add(str(exc) if isinstance(exc, fs.Hold) else "discovery_unavailable")
         observations = {}
@@ -281,7 +287,7 @@ class Scan:
 
         result_families = []
         for identity, rows in sorted(families.items()):
-            tested = [row for row in rows if row["verified"] and row["holds"] == {"working_proof"}]
+            tested = [row for row in rows if row["verified"] and row["holds"] <= PROOF_ALLOWED_HOLDS]
             latest = max((row["packaged_ns"] for row in tested), default=None)
             for row in rows:
                 timestamp = row["packaged_ns"]
@@ -344,7 +350,7 @@ def command(opts):
               "partial": True, "sampled_ns": time.time_ns(), "free_bytes": None,
               "runs": [], "families": [], "recent_allocated_bytes": None, "allocated_bytes": None,
               "recent_run_limit": RECENT_RUNS, "growth_threshold_bytes": opts.growth_bytes,
-              "issues": [], "warnings": [], "instruction": INSTRUCTION}
+              "ancestor_holds": [], "issues": [], "warnings": [], "instruction": INSTRUCTION}
     report["comparison"] = {"status": "unknown", "reason": "partial_coverage",
                             "free_delta_bytes": None, "package_delta_bytes": None, "elapsed_seconds": None}
     try:
@@ -354,15 +360,23 @@ def command(opts):
                 or not 0 < opts.growth_bytes < 2**63):
             raise fs.Hold("invalid_effort_or_options")
         local = fs.Local()
-        with local.directory(root) as fd:
+        inherited = set()
+        with local.directory(root, ancestor_holds=inherited) as fd:
             tree = fs.Tree(local, root, fd)
             report["scope"].update(host=local.host, mount=list(tree.mount), root_inode=tree.info.st_ino)
             scan = Scan(tree, opts.executable, opts.working_marker)
             (report["runs"], report["families"], report["recent_allocated_bytes"],
-             report["allocated_bytes"]) = scan.run()
-            with local.directory(root) as fresh:
-                if fs.signature(os.fstat(fresh)) != fs.signature(tree.info) or local.mount(fresh) != tree.mount:
-                    scan.issues.add("effort_changed")
+             report["allocated_bytes"]) = scan.run({marker.name for marker in inherited})
+            fresh_holds = set()
+            try:
+                with local.directory(root, ancestor_holds=fresh_holds) as fresh:
+                    if fs.signature(os.fstat(fresh)) != fs.signature(tree.info) or local.mount(fresh) != tree.mount:
+                        scan.issues.add("effort_changed")
+            except fs.ERRORS:
+                scan.issues.add("effort_changed")
+            report["ancestor_holds"] = sorted(map(str, inherited | fresh_holds))
+            if inherited != fresh_holds:
+                scan.issues.add("ancestor_protection_changed")
             usage = os.fstatvfs(fd)
             report["free_bytes"] = usage.f_bavail * usage.f_frsize
             report["sampled_ns"] = time.time_ns()
@@ -384,13 +398,14 @@ def command(opts):
         report["warnings"].append("observed_package_growth")
     if report["partial"]:
         report["recent_allocated_bytes"] = report["allocated_bytes"] = None
+        changed = {"effort_changed", "ancestor_protection_changed"} & set(report["issues"])
         for row in runs:
-            if row["status"] == "superseded_review":
-                row["status"] = "untested"
-            elif row["status"] in {"working", "tested"} and "effort_changed" in report["issues"]:
+            if changed:
                 row["status"] = "protected"
                 row["verified"] = False
-                row["holds"].append("effort_changed")
+                row["holds"] = sorted(set(row["holds"]) | changed)
+            elif row["status"] == "superseded_review":
+                row["status"] = "untested"
             elif row["status"] == "working":
                 row["status"] = "tested"
     report["status"] = "incomplete" if report["partial"] else ("warning" if report["warnings"] else "healthy")
@@ -410,6 +425,8 @@ def _print(report):
     print(report["instruction"])
     for item in report["issues"] + report["warnings"]:
         print(f"  {item}")
+    for marker in report["ancestor_holds"]:
+        print(f"  Ancestor protection: {marker}")
     comparison = report["comparison"]
     change = comparison["free_delta_bytes"]
     allocated_change = comparison["package_delta_bytes"]

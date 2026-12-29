@@ -31,6 +31,17 @@ def signature(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
 
 
+def protection(fd):
+    held = set()
+    for marker in PROTECTED:
+        try:
+            os.stat(marker, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        held.add(marker)
+    return held
+
+
 class _DarwinStatFS(ctypes.Structure):
     # Darwin's 64-bit statfs ABI, shared by arm64 and x86_64.
     _fields_ = [
@@ -83,14 +94,17 @@ class Local:
             raise Hold("mount_boundary")
 
     @contextmanager
-    def directory(self, path):
+    def directory(self, path, *, ancestor_holds=None):
         if path.anchor != "/" or ".." in path.parts or len(path.parts) > MAX_DEPTH:
             raise Hold("use_a_canonical_local_path")
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_NONBLOCK
         fd = os.open("/", flags)
         try:
+            self.mount(fd)
             current = Path("/")
             for part in path.parts[1:]:
+                if ancestor_holds is not None:
+                    ancestor_holds.update(current / name for name in protection(fd))
                 current = current / part
                 if self.linux and any(self.linux.table[number][1] not in LINUX_FILESYSTEMS
                                       for number in self.boundaries.get(current, ())):

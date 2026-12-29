@@ -15,14 +15,22 @@ EXECUTABLE = "ExampleRunner"
 MARKER = ".example-working.json"
 
 
+def write_bundle_file(path, data):
+    # Storage tests compare st_blocks across invocations. Flush delayed allocation.
+    with path.open("wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def bundle(parent, contents=b"synthetic executable", identifier="org.example.runner",
            fmt=plistlib.FMT_BINARY):
     app = parent / "Example.app"
     exe = app / "Contents/MacOS" / EXECUTABLE
     exe.parent.mkdir(parents=True)
-    exe.write_bytes(contents)
+    write_bundle_file(exe, contents)
     exe.chmod(0o700)
-    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+    write_bundle_file(app / "Contents/Info.plist", plistlib.dumps({
         "CFBundleIdentifier": identifier, "CFBundleExecutable": EXECUTABLE,
     }, fmt=fmt))
     return app
@@ -230,6 +238,55 @@ class PrebuildTest(unittest.TestCase):
         self.assertNotIn(str(editable_app), json.dumps(report))
         copies = {copy["path"]: copy for copy in row["copies"]}
         self.assertIn(".git", copies[str(staged)]["holds"])
+
+    def test_stage_directory_scope_keeps_owner_inside_supplied_root(self):
+        stage = self.root / "Saved/StagedBuilds/Mac"
+        app = bundle(stage)
+        (row,) = self.invoke(root=stage)["runs"]
+        self.assertEqual(row["path"], str(stage))
+        self.assertEqual(row["copies"][0]["path"], str(app))
+
+    def test_unsupported_proof_inventory_stays_unknown(self):
+        run, app = self.package("run", 100)
+        working_marker(run, app)
+        os.link(app / "Contents/MacOS" / EXECUTABLE, self.scratch / "other-link")
+        (row,) = self.invoke()["runs"]
+        self.assertEqual(row["status"], "protected")
+        self.assertIn("hard_linked_proof", row["holds"])
+        self.assertIn("working_proof_unavailable", row["holds"])
+        self.assertNotIn("working_proof_changed", row["holds"])
+
+    def test_pinned_proof_can_establish_latest_working_build(self):
+        old, old_app = self.package("older", 100)
+        working_marker(old, old_app)
+        candidate, _ = self.package("candidate", 200)
+        pinned, pinned_app = self.package("pinned", 300)
+        (pinned / ".keep").touch()
+        working_marker(pinned, pinned_app)
+
+        rows = {item["path"]: item for item in self.invoke()["runs"]}
+        self.assertEqual(rows[str(old)]["status"], "tested")
+        self.assertEqual(rows[str(candidate)]["status"], "superseded_review")
+        self.assertEqual(rows[str(pinned)]["status"], "working")
+        self.assertIn(".keep", rows[str(pinned)]["holds"])
+
+    def test_protection_above_effort_root_is_inherited(self):
+        older, _ = self.package("older", 100)
+        latest, app = self.package("latest", 200)
+        working_marker(latest, app)
+
+        for marker in (".keep", ".git", ".active"):
+            with self.subTest(marker=marker):
+                pin = self.root.parent / marker
+                pin.touch()
+                try:
+                    rows = {item["path"]: item for item in self.invoke()["runs"]}
+                    self.assertEqual(rows[str(older)]["status"], "protected")
+                    self.assertEqual(rows[str(latest)]["status"], "working" if marker == ".keep" else "protected")
+                    self.assertIn(marker, rows[str(older)]["holds"])
+                    self.assertIn(marker, rows[str(latest)]["holds"])
+                finally:
+                    pin.unlink()
 
     def test_external_symlink_held_and_never_used_as_executable(self):
         run, app = self.package("run", 100)
