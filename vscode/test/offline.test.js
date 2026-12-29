@@ -142,3 +142,15 @@ test('shared task storage stays protected and unavailable lifecycle evidence is 
   assert.match(view({...snapshot, storage:'shared', lifecycle_complete:false}), /Shared or unknown · protected\n.*Partial/)
   invalid(JSON.stringify(shared).replace('128', '128e0'))
 })
+
+test('project review is optional and never enables selection on a partial import',()=>{
+  const {projectReview,selection} = require('../../skills/cleanup/scripts/queue')
+  const historical = {version:1,items:[]}
+  assert.equal(projectReview(historical),null)
+  const injected = {...historical,partial:true,advisory:true,
+    items:[{id:'a'.repeat(20),status:'ready',action:'quarantine'}],
+    storage_review:{version:1,rows:[{finding_id:'a'.repeat(20),action:'quarantine',disposition:'ready'}],volumes:[]}}
+  const basket = selection(injected)
+  basket.toggle(injected.items[0],true)
+  assert.deepEqual(basket.commands('/unsafe'),[])
+})

@@ -55,7 +55,15 @@ def check_descriptor(descriptor):
     info = multica_inventory.checked(descriptor)
     if not stat.S_ISREG(info.st_mode) or info.st_size > 1024**2:
         raise ValueError("Invalid project descriptor")
-    data = json.loads(descriptor.read_text(encoding="utf-8-sig"))
+    expected = run_archive.stamp(info)
+    fd = os.open(descriptor, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as stream:
+        if run_archive.stamp(os.fstat(fd)) != expected:
+            raise ValueError("Project descriptor changed")
+        raw = stream.read(info.st_size)
+    if len(raw) != info.st_size or run_archive.stamp(descriptor.lstat()) != expected:
+        raise ValueError("Project descriptor changed")
+    data = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(data, dict) or type(data.get("FileVersion")) is not int:
         raise ValueError("Missing project FileVersion")
 

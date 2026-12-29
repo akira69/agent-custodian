@@ -273,7 +273,7 @@ class _Storage:
         self.build_candidates = {}
         self.unreal_projects = {}
         self.build_references = {Path(r["path"]): r for r in policy.profile.get("build_reviews", ())}
-        self.scope = review.setdefault("scope_measurements", {}) if review is not None else None
+        self.scope = review.setdefault("scope_measurements", {}) if review is not None and policy.profile.get("_storage_review") else None
         self.dependencies_only = dependencies_only
         self.rows = []
         self.dirs = set()
@@ -597,7 +597,7 @@ def scan(profile):
     if storage.measurements is not None:
         import queue_space
         rows = queue_space.profile_findings(policy, storage.measurements, rows)
-        if profile.get("dependency_reviews"):
+        if profile.get("_storage_review") and profile.get("dependency_reviews"):
             import dependency_evidence
             dependency_evidence.discover(policy, rows)
         if profile.get("_queue_actions"):

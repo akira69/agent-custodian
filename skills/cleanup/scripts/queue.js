@@ -153,6 +153,15 @@ function storageReview(report,filesystem='') {
   return view
 }
 
+function projectReview(report, filesystem=report.selected_volume || '') {
+  const block=report.storage_review
+  if (block?.version!==1 || !Array.isArray(block.rows) || !Array.isArray(block.volumes)) return null
+  return {
+    rows:block.rows.filter(row=>!filesystem || row.filesystems.includes(filesystem)),
+    volumes:block.volumes.filter(volume=>!filesystem || volume.filesystem_id===filesystem)
+  }
+}
+
 function checkoutLines(row) {
   if (row.kind!=='worker-checkout') return []
   const {local,archive,remote_default:base,checkpoints={}}=row
@@ -198,6 +207,20 @@ function capacityLines(capacity) {
   return lines
 }
 
+function appendReviewPage(target,rows,el,render) {
+  let shown=0
+  const more=el('button','Show more')
+  more.onclick=()=>{
+    more.remove()
+    for (const row of rows.slice(shown,shown+6)) {
+      target.append(render(row))
+      shown++
+    }
+    if (shown<rows.length) target.append(more)
+  }
+  more.onclick()
+}
+
 function reviewPages(target,rows,el,render) {
   for (const [key,title] of [['eligible','Eligible'],['investigate','Investigate'],
       ['held','Held'],['partial','Incomplete evidence']]) {
@@ -206,21 +229,11 @@ function reviewPages(target,rows,el,render) {
     const group=el('section')
     target.append(group)
     group.append(el('h3',title+' · '+batch.length.toLocaleString()))
-    let shown=0
-    const more=el('button','Show more')
-    more.onclick=()=>{
-      more.remove()
-      for (const row of batch.slice(shown,shown+6)) {
-        group.append(render(row))
-        shown++
-      }
-      if (shown<batch.length) group.append(more)
-    }
-    more.onclick()
+    appendReviewPage(group,batch,el,render)
   }
 }
 
-if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,reviewPages,capacityLines,checkoutLines}
+if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,projectReview,reviewPages,capacityLines,checkoutLines}
 else dashboard(JSON.parse(document.getElementById('report').textContent))
 
 function dashboard(report) {
@@ -305,7 +318,56 @@ function dashboard(report) {
     summary.append(gaps)
     get('overview').before(summary)
   }
-  if (report.review?.length) {
+  const projectView=projectReview(report)
+  if (projectView) {
+    get('review-title').textContent='Project storage review'
+    get('reviews').hidden=false
+    const select=get('filesystem')
+    for (const volume of projectView.volumes) {
+      if (volume.filesystem_id) select.add(new Option(volume.filesystem_id,volume.filesystem_id))
+    }
+    if (report.selected_volume) select.value=report.selected_volume
+    const rank=get('ranked'), pressure=get('project-volumes')
+    const labels={hold:'Hold',investigate:'Investigate',rebuildable:'Rebuildable',
+      archive_first:'Archive first',ready:'Provider ready'}
+    const estimate=row=>row.estimated_bytes===null?'Estimate unknown':size(row.estimated_bytes)+' estimated recoverable'
+    select.onchange=()=>{
+      const view=projectReview(report,report.selected_volume || select.value)
+      pressure.replaceChildren()
+      rank.replaceChildren()
+      if (!view.rows.length) get('measurements').textContent='No storage findings in this selection.'
+      else get('measurements').textContent=view.rows.length.toLocaleString()+' findings · advisory estimates'
+      for (const volume of view.volumes) {
+        const free=volume.free_fraction===null?'Free space unknown':
+          volume.free_fraction.toLocaleString(undefined,{style:'percent',maximumFractionDigits:1})+
+          ' free · '+size(volume.free_bytes)+' of '+size(volume.capacity_bytes)
+        const entry=el('section',null,'project-volume')
+        entry.append(el('h3',volume.filesystem_id || 'Unassigned'),el('p',free),
+          el('p',[size(volume.allocated_bytes)+' allocated',size(volume.shared_bytes)+' known shared',
+            estimate(volume),volume.unknown_estimates+' unknown estimates',
+            size(volume.archive_bytes)+' archive first',size(volume.held_bytes)+' held',
+            size(volume.provider_savings)+' provider savings'].join(' · ')))
+        pressure.append(entry)
+      }
+      appendReviewPage(rank,view.rows,el,row=>{
+        const box=el('details')
+        box.append(el('summary',[row.finding_id,row.project || 'Unassigned',row.filesystem_id || 'Unknown filesystem',
+          labels[row.disposition],estimate(row)].join(' · ')))
+        box.ontoggle=()=>{
+          if (!box.open || box.querySelector('code')) return
+          box.append(el('code',row.path || 'Path unavailable'),el('p',row.category+' · '+size(row.allocated_bytes)+' allocated'))
+          if (row.duplicate_bytes) box.append(el('p',size(row.duplicate_bytes)+' duplicate content'))
+          for (const [label,values] of [['Reason',row.reason_codes],['Hold',row.holds],['Gap',row.gaps],
+            ['Recovery',[row.recovery]],['Next check',[row.next_check]]]) {
+            for (const value of values) if (value) box.append(el('code',label+' · '+value))
+          }
+          if (row.evidence) box.append(el('pre',JSON.stringify(row.evidence,null,2),'project-evidence'))
+        }
+        return box
+      })
+    }
+    select.onchange()
+  } else if (report.review?.length) {
     get('reviews').hidden=false
     const select=get('filesystem')
     const names=new Map()

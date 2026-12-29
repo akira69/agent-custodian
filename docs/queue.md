@@ -171,3 +171,9 @@ Check the private log and current JSON after the first run. A daily scan updates
 ---
 
 [Visual tour](visual-guide.md) · [Multica worker setup](multica-inventory.md) · [Recovery](recovery.md)
+
+## Storage review and version 1 snapshots
+
+The optional `storage_review` block ranks the same findings shown by the terminal and offline viewers. It records filesystem pressure, project attribution, hold reasons, gaps, estimated recoverable bytes and the next review step. The existing provider findings, approval expiry and recovery requirements still govern actions. Choose a finding ID from a fresh scan when starting a separate preview.
+
+Earlier version 1 reports still open through **Agent Custodian · Show Cleanup Review**. To return to 1.4.4, retain private evidence and receipts, use the previous CLI and viewer, and remove optional `dependency_reviews` and `build_reviews` entries from a copy of the profile for that version. Keep the original profile privately if you plan to resume the comparison. Check that a fresh read-only scan and a historical snapshot both open before resuming your workflow.

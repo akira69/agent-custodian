@@ -345,3 +345,7 @@ time. It cannot lock the scheduler. Keep any general inventory gaps visible.
 Check external dependencies and current activity, then obtain separate
 permission for the precise local removal. The earlier signing workflow remains
 available independently.
+
+## Orbit graphs and worker retirement
+
+The separately scoped Linux `queue orbit --root DIR --only ID` preview reports whether an exact worker retirement record is available. A matching issue, closed run or missing checkout does not establish who retired the exact checkout. The current worker provider does not issue a trusted retirement record that binds the run, account, workspace, path and mount. Worker-linked recommendations stay held. The existing Orbit preview and 15-minute approval remain separate, and the review does not modify worker data.

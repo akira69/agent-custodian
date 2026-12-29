@@ -317,7 +317,7 @@ def _scan(root, profile, scope):
     last = _read(root / "last-good.json", {})
     previous = {r["id"]: r["fingerprint"] for r in last.get("items", [])}
     cache = {}
-    items, sources = _collect(dict(profile, _review_cache=cache))
+    items, sources = _collect(dict(profile, _review_cache=cache, _storage_review=True))
     deferred = _read(root / "deferred.json", {})
     now = time.time()
     partial = any(s["error"] for s in sources.values())

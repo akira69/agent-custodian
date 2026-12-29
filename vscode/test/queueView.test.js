@@ -72,3 +72,35 @@ test('Orbit review shows only escaped display fields and never offers removal',(
     {eligible:[{...row,allocated_bytes:-1}]},{held:[{...row,reason:'busy'}]}])
     assert.throws(()=>queueDashboard(JSON.stringify({...preview,...bad})))
 })
+
+test('packaged and standalone storage reviews preserve ordered IDs and totals safely',()=>{
+  const {queueDashboard} = require('../dashboard')
+  const {projectReview} = require('../../skills/cleanup/scripts/queue')
+  const hostile = '</script><img src=x>'
+  const rows = ['b','a'].map((letter,i)=>({
+    finding_id:letter.repeat(20),project:'/fixture/'+hostile, path:'/fixture/'+letter,
+    filesystem_id:i?'outer':'inner', filesystems:[i?'outer':'inner'], category:'cache-review',
+    disposition:i?'hold':'rebuildable',reason_codes:[],gaps:[],holds:[],allocated_bytes:4096,
+    shared_bytes:0,estimated_bytes:i?null:4096,recovery:'',next_check:'Review build evidence',
+    duplicate_bytes:0,provider_savings:0
+  }))
+  const volumes = rows.map((row,i)=>({
+    filesystem_id:row.filesystem_id,free_bytes:i?50:5,capacity_bytes:100,free_fraction:i?.5:.05,
+    allocated_bytes:4096,estimated_bytes:i?0:4096,unknown_estimates:i,shared_bytes:0,
+    archive_bytes:0,held_bytes:i?4096:0,provider_savings:0
+  }))
+  const report = {...sample,partial:true,items:rows.map(row=>({...sample.items[0],id:row.finding_id})),
+    storage_review:{version:1,rows,volumes}}
+  const html = queueDashboard(JSON.stringify(report))
+  const embedded = JSON.parse(html.match(/<script type="application\/json" id="report">(.*?)<\/script>/s)[1])
+  assert.equal(embedded.advisory,true)
+  assert.ok(!html.includes(hostile))
+  assert.deepEqual(projectReview(embedded),projectReview(report))
+  assert.deepEqual(projectReview(embedded).rows.map(r=>r.finding_id),['b'.repeat(20),'a'.repeat(20)])
+  assert.equal(projectReview(embedded).volumes[0].estimated_bytes,4096)
+  assert.equal(projectReview(embedded,'outer').rows.length,1)
+  for (const bad of [{finding_id:'x'.repeat(20)}, {allocated_bytes:-1}, {disposition:'execute'}]) {
+    assert.throws(()=>queueDashboard(JSON.stringify({...report,
+      storage_review:{...report.storage_review,rows:[{...rows[0],...bad},rows[1]]}})))
+  }
+})

@@ -1,5 +1,11 @@
 # Agent Custodian changelog
 
+## 1.5.0 · 2026-12-29
+
+- Rank storage findings by filesystem pressure and enrolled project in the terminal, private JSON, standalone HTML and VS Code. Count shared file identities once and leave unknown recoverable bytes visible.
+- Compare explicitly enrolled npm installations against local independent references. Review versioned VS Code test runtimes, enrolled ZIP installers and Unreal intermediates while preserving project data and existing action requirements.
+- Scoped Orbit previews explain why a matching worker history still requires trusted proof of exact checkout retirement.
+
 ## 1.4.4 · 2026-12-28
 
 - Multica checkout reviews can verify unrelated running jobs on workers with [separate scratch directories per issue](https://github.com/akira69/agent-custodian/blob/v1.4.4/docs/multica-inventory.md#confirming-a-batch-on-a-busy-worker). The default still holds a batch when scratch paths are missing.

@@ -18,6 +18,19 @@ class OfflineReviewTests(unittest.TestCase):
 
         return queue_html.render(dict(version=1, scanned_at=123456, **extra))
 
+    def test_old_snapshot(self):
+        page = self.render(items=[])
+        self.assertIn("Ranked storage review", page)
+        self.assertIn("projectReview(report", page)
+
+    def test_partial_snapshot(self):
+        block = dict(version=1, rows=[{"finding_id": "a" * 20, "path": "</script><img src=x>"}], volumes=[])
+        page = self.render(items=[], partial=True, storage_review=block)
+        self.assertIn('id="project-volumes"', page)
+        self.assertNotIn("<img src=x>", page)
+        data = re.search(r'<script type="application/json" id="report">(.*?)</script>', page, re.DOTALL)
+        self.assertEqual(json.loads(data[1])["storage_review"], block)
+
     def test_inert_data_round_trips_only_in_json_block(self):
         name = '</script><img src="//x">{{script}}&"\n\u2028\udcff'
         page = self.render(items=[{"name": name}], profile=name)

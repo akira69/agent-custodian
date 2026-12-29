@@ -244,6 +244,7 @@ def scan(opts, state):
     profile = {
         "_review_cache": cache,
         "_space": True,
+        "_storage_review": True,
         "roots": list(map(str, roots)),
         "_state": str(state / "queue" / "space"),
         "min_bytes": opts.min_size,

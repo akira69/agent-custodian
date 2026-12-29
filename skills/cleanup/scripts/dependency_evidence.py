@@ -233,7 +233,10 @@ def _bins(packages, source, reference):
                     or not isinstance(relative, str) or PurePosixPath(relative).is_absolute()
                     or ".." in PurePosixPath(relative).parts):
                 continue
-            destination = str(PurePosixPath(name).parent / ".bin" / bin_name)
+            parent = PurePosixPath(name).parent
+            if parent.name.startswith("@"):
+                parent = parent.parent
+            destination = str(parent / ".bin" / bin_name)
             target = str(PurePosixPath(name) / relative)
             copied = source.get(destination)
             if (copied and copied[0] == "file" and copied[1] & 0o111
@@ -269,12 +272,17 @@ def compare(path, reference, policy):
             if inputs[name][0] != copy_inputs[name][0]:
                 differences.append({"path": name, "reason": "metadata_differs"})
         allowed = _bins(packages, source, copy) if packages == copy_packages else set()
+        allowed_dirs = {str(PurePosixPath(name).parent) for name in allowed}
+        unrecognized_bin_dirs = {
+            str(PurePosixPath(name).parent)
+            for name in source.keys() - allowed
+            if PurePosixPath(name).parent.name == ".bin"
+        }
+        allowed_dirs -= unrecognized_bin_dirs
         for name in sorted(source.keys() | copy.keys()):
             if name in allowed or source.get(name) == copy.get(name):
                 continue
-            if name == ".bin" and name not in copy and all(
-                child == name or child in allowed for child in source if child == name or child.startswith(".bin/")
-            ):
+            if name in allowed_dirs and name not in copy and source[name][0] == "directory":
                 continue
             differences.append({"path": name, "reason": "entry_differs"})
         for root in (path, reference):

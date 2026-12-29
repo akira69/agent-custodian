@@ -277,6 +277,19 @@ def review(opts, stack):
         except (OSError, ValueError) as exc:
             row["reason"] = exc.strerror if isinstance(exc, OSError) else str(exc)
             held.append(row)
+    if eligible and opts.apply is None:
+        try:
+            busy = busy_paths(owner, var)
+        except (OSError, ValueError):
+            busy = {row["id"] for row in eligible}
+        available_graphs = []
+        for row in eligible:
+            if row["id"] in busy:
+                held.append({"id": row["id"], "checkout": row["checkout"], "cache": row["cache"],
+                             "reason": "Activity changed or visibility was lost during review"})
+            else:
+                available_graphs.append(row)
+        eligible = available_graphs
     eligible.sort(key=lambda r: (-r["allocated_bytes"], r["id"]))
     if version != stamp(manifest.stat()):
         raise ValueError("Orbit manifest changed during review")

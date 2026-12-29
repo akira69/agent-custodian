@@ -96,7 +96,9 @@ function orbitDashboard(data) {
     styles:'td,th{vertical-align:top} code{color:var(--vscode-descriptionForeground)}',script:'',
     body:'<h1>Orbit cache review</h1><p>Saved preview. Recheck on the original Linux host before removal.</p>'+
       '<h2>Eligible · '+data.eligible.length+' graphs · '+size(total)+'</h2>'+eligible+
-      '<h2>Held · '+data.held.length+'</h2>'+held})
+      '<h2>Held · '+data.held.length+'</h2>'+held+
+      (data.worker_correlation && Object.keys(data.worker_correlation).length ?
+        '<p>Worker correlation held pending a trusted record of exact checkout retirement.</p>' : '')})
 }
 
 function queueDashboard(text) {
@@ -155,6 +157,25 @@ function queueDashboard(text) {
     row.eligible+row.shared<=row.allocated && typeof row.sharing_unknown==='boolean' &&
     Number.isFinite(row.evidence_at) && (row.decision==='eligible')===(row.eligible>0) &&
     !(row.eligible && (row.holds.length || row.missing.length || data.partial))
+  const nullableBytes = n => n===null || bytes(n)
+  const validProjectRow = row => record(row) && /^[a-f0-9]{20}$/.test(row.finding_id) &&
+    strings([row.finding_id,row.project,row.path,row.filesystem_id,row.category,row.recovery,row.next_check]) &&
+    [row.filesystems,row.reason_codes,row.gaps,row.holds].every(strings) &&
+    ['hold','investigate','rebuildable','archive_first','ready'].includes(row.disposition) &&
+    [row.allocated_bytes,row.shared_bytes,row.duplicate_bytes,row.provider_savings].every(bytes) &&
+    row.shared_bytes<=row.allocated_bytes && nullableBytes(row.estimated_bytes) &&
+    (row.estimated_bytes===null || row.estimated_bytes<=row.allocated_bytes-row.shared_bytes) &&
+    (row.evidence===undefined || record(row.evidence))
+  const validProjectVolume = volume => record(volume) && typeof volume.filesystem_id==='string' &&
+    [volume.allocated_bytes,volume.shared_bytes,volume.estimated_bytes,volume.unknown_estimates,
+      volume.archive_bytes,volume.held_bytes,volume.provider_savings].every(bytes) &&
+    nullableBytes(volume.free_bytes) && nullableBytes(volume.capacity_bytes) &&
+    (volume.free_fraction===null ? volume.free_bytes===null && volume.capacity_bytes===null :
+      bytes(volume.free_bytes) && bytes(volume.capacity_bytes) && volume.capacity_bytes>0 &&
+      volume.free_bytes<=volume.capacity_bytes && volume.free_fraction===volume.free_bytes/volume.capacity_bytes)
+  const validProjects = block => record(block) && block.version===1 &&
+    Array.isArray(block.rows) && block.rows.every(validProjectRow) &&
+    Array.isArray(block.volumes) && block.volumes.every(validProjectVolume)
   if (data?.version!==1 || typeof data.partial!=='boolean' || !Number.isFinite(data.scanned_at) ||
       typeof data.github!=='boolean' || typeof data.remote!=='boolean' ||
       !Array.isArray(data.items) || !data.items.every(validRow) ||
@@ -163,6 +184,7 @@ function queueDashboard(text) {
       (data.capacity!==undefined && (data.items.length || !validCapacity(data.capacity))) ||
       (data.receipts!==undefined && (!Array.isArray(data.receipts) || !data.receipts.every(validReceipt))) ||
       (data.review!==undefined && (!Array.isArray(data.review) || !data.review.every(validReview))) ||
+      (data.storage_review!==undefined && !validProjects(data.storage_review)) ||
       !strings(data.protected_paths) || !strings(data.protected_branches) ||
       !data.sources || typeof data.sources!=='object' || Array.isArray(data.sources) ||
       !Object.values(data.sources).every(source=>source && typeof source.error==='string')) {
@@ -171,6 +193,13 @@ function queueDashboard(text) {
   if (data.review) {
     const ids=new Set(data.items.map(row=>row.id))
     if (data.review.some(row=>!ids.delete(row.id))) throw new Error('Invalid queue snapshot')
+  }
+  if (data.storage_review) {
+    const ids=new Set(data.items.map(row=>row.id))
+    const volumes=new Set(data.storage_review.volumes.map(volume=>volume.filesystem_id))
+    if (data.storage_review.rows.some(row=>!ids.delete(row.finding_id)) ||
+        volumes.size!==data.storage_review.volumes.length ||
+        (data.selected_volume && !volumes.has(data.selected_volume))) throw new Error('Invalid project review')
   }
   data.advisory = true
   const json = JSON.stringify(data).replaceAll('<','\\u003c')
