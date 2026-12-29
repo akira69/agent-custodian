@@ -260,7 +260,8 @@ def command(opts):
             cache = Path(item["path"])
             project = cache.parent
             expected, descriptor = projects[project]
-            evidence = dependency_evidence(project, opts.dev_root, opts.active, opts.pin)
+            pins = opts.refresh_pins() if hasattr(opts, "refresh_pins") else opts.pin
+            evidence = dependency_evidence(project, opts.dev_root, opts.active, pins)
             if evidence != report["dependencies"][str(project)]:
                 raise ValueError("Project activity or dependencies changed")
             after_removal = any(Path(p).parent == project for p in report["removed"])

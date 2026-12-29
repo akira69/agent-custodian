@@ -86,6 +86,12 @@ python3 "$S" purge --plan "$PURGE_PLAN" 2 4 --apply
 
 The plan is local and valid for up to 24 hours. Purge checks the whole selection before removal and each item again before acting. Changes, holds, open files and unverified copies block removal. A failure after removal starts can leave a partial batch. Inspect `history --json` and records marked `needs-review` before retrying.
 
+### Protect recovery copies by original build path
+
+Standalone `purge --expired` checks both the recovery payload and the original path recorded at quarantine. [Working-build enrollment](queue.md#protect-working-builds-by-family) applies even if quarantine happened before enrollment. A pin added after preview or a change in build evidence invalidates the selection. An absent original working build holds the family because the current tested inventory cannot be confirmed. Preserve that recovery copy and verify or restore the working build before reviewing its family again. Existing expiry, per-kind retention and manual holds still apply.
+
+Before downgrading from 1.7, disable the operator-managed monitor schedule and preserve working-build protection with explicit pins and recovery holds. Keep the private enrollment and evidence, monitor history, any archive or key material and the 1.6-compatible restore tooling required by retained receipts. Reconcile any interrupted action before retrying.
+
 ## Verify and quarantine a secondary npm installation
 
 In the private version 1 queue profile, enroll the parent project in `roots`. Add one

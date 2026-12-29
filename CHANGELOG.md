@@ -1,5 +1,11 @@
 # Agent Custodian changelog
 
+## 1.7.0 · 2026-12-29
+
+- Protect enrolled working builds by family in local reviews and apply-time checks. Standalone purge checks the original path and current holds before permanent removal.
+- Run steady-state local storage monitoring with private, bounded history. Compare project growth and free-space changes independently and report local warning transitions without creating approvals.
+- Open monitor JSON in Show Cleanup Review. Review refreshed project instructions separately before changing a managed guidance block.
+
 ## 1.6.0 · 2026-12-29
 
 - Archive each enrolled Linux release directory or standalone Git checkout as its own encrypted object. A verified receipt follows independent readback, extraction, offline checks and a final source comparison.

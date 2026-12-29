@@ -122,6 +122,7 @@ def estimate(request: dict, volumes: dict, reservations: list) -> dict:
         "volumes": rows,
         "limiting_volume": min(margins, key=margins.get, default=None),
         "redundant_clone": redundant and any(r["writes"]["checkout"] for r in rows.values()),
+        "reuse_advisory": "Check the existing checkout is suitable and idle before reuse." if redundant else "",
         "assumption": "All writes and remaining reservations overlap. No cleanup or reuse credited. "
         "Check shared storage pools separately.",
     }

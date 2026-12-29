@@ -176,11 +176,32 @@ function queueDashboard(text) {
   const validProjects = block => record(block) && block.version===1 &&
     Array.isArray(block.rows) && block.rows.every(validProjectRow) &&
     Array.isArray(block.volumes) && block.volumes.every(validProjectVolume)
+  const epoch = value => Number.isFinite(value) && value>0 && Number.isFinite(new Date(value*1000).getTime())
+  const interval = value => value===null || Number.isFinite(value) && value>0
+  const change = (row,field) => typeof row.reason==='string' && interval(row.elapsed_seconds) &&
+    (row[field]===null || !row.reason && Number.isSafeInteger(row[field]))
+  const monitorId = id => typeof id==='string' && /^[a-f0-9]{12}$/.test(id)
+  const validMonitorRows = m => record(m) && m.version===1 && m.sampled_at===data.scanned_at &&
+    epoch(m.sampled_at) && (m.last_observation===null || epoch(m.last_observation) && m.last_observation<=m.sampled_at) &&
+    ['healthy','warning','incomplete'].includes(m.status) &&
+    data.partial===(m.status==='incomplete') && record(m.coverage) &&
+    m.coverage.complete===!data.partial && typeof m.coverage.reason==='string' &&
+    (!m.coverage.complete || bytes(m.coverage.roots) && bytes(m.coverage.entries)) &&
+    Array.isArray(m.projects) && m.projects.every(row=>record(row) && monitorId(row.id) &&
+      typeof row.project==='string' && bytes(row.allocated_bytes) && change(row,'growth_bytes')) &&
+    Array.isArray(m.volumes) && m.volumes.every(row=>record(row) && monitorId(row.id) &&
+      bytes(row.free_bytes) && change(row,'free_delta_bytes')) &&
+    Array.isArray(m.alerts) && m.alerts.every(row=>record(row) && monitorId(row.subject) &&
+      ['free','growth'].includes(row.kind) && ['','raised','recovered'].includes(row.event) &&
+      typeof row.active==='boolean') &&
+    Array.isArray(m.retention) && m.retention.every(row=>record(row) && typeof row.family==='string' &&
+      (row.working_build===null || typeof row.working_build==='string') && strings(row.reasons))
   if (data?.version!==1 || typeof data.partial!=='boolean' || !Number.isFinite(data.scanned_at) ||
       typeof data.github!=='boolean' || typeof data.remote!=='boolean' ||
       !Array.isArray(data.items) || !data.items.every(validRow) ||
       (data.sources?.worker?.release!==undefined && !validRelease(data.sources.worker.release)) ||
       (data.sources?.worker?.summary!==undefined && !validWorkers(data.sources.worker.summary)) ||
+      (data.monitor!==undefined && (data.items.length || data.github || data.remote || !validMonitorRows(data.monitor))) ||
       (data.capacity!==undefined && (data.items.length || !validCapacity(data.capacity))) ||
       (data.receipts!==undefined && (!Array.isArray(data.receipts) || !data.receipts.every(validReceipt))) ||
       (data.review!==undefined && (!Array.isArray(data.review) || !data.review.every(validReview))) ||
@@ -204,8 +225,10 @@ function queueDashboard(text) {
   data.advisory = true
   const json = JSON.stringify(data).replaceAll('<','\\u003c')
   const timestamp = new Date(data.scanned_at*1000).toISOString().slice(0,16).replace('T',' ')+' UTC'
-  return render({title:'Cleanup review',timestamp,styles:asset('queue.css'),script:asset('queue.js'),
-    body:'<p>Saved snapshot. Use a fresh CLI scan to preview actions.</p>'+asset('queue.html')+
+  return render({title:data.monitor?'Local storage monitor':'Cleanup review',timestamp,
+    styles:asset('queue.css'),script:asset('queue.js'),
+    body:(data.monitor ? '<section id="monitor-view" aria-label="Local storage monitor"></section>' :
+      '<p>Saved snapshot. Use a fresh CLI scan to preview actions.</p>'+asset('queue.html'))+
       '<script type="application/json" id="report">'+json+'</script>'})
 }
 

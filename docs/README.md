@@ -19,6 +19,8 @@
 - [Review Git, GitHub and storage together](queue.md). Set up a private profile, compare scans and inspect [receipts after an interruption](queue.md#receipts-and-interruptions).
 - [Connect Multica](multica-inventory.md#check-the-connection), [review worker checkouts](multica-inventory.md) or [check capacity before dispatch](queue.md#check-capacity-before-dispatch).
 
+- [Track local storage growth and alert transitions](reports.md#local-storage-monitor).
+
 ## Protect and recover work
 
 - [Quarantine and restore](recovery.md) eligible files or [recover a linked worktree](recovery.md#recover-a-git-worktree).

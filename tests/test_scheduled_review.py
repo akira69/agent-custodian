@@ -1,0 +1,173 @@
+import argparse
+import contextlib
+import errno
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import queue_cli
+import queue_core
+import scheduled_review
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "locality requires Linux mount evidence")
+class ScheduledReview(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.roots = self.base / "output"
+        self.roots.mkdir()
+        self.state = self.base / "state"
+        self.profile = {"version": 1, "roots": [str(self.roots)],
+                        "monitor": {"min_free_bytes": {str(self.roots): 0},
+                                    "growth_bytes": {str(self.roots): 1}}}
+        self.path = self.base / "profile.json"
+        self.save()
+        self.file = self.roots / "first"
+        self.file.write_bytes(bytes(4096))
+
+    def save(self):
+        queue_core._write(self.path, self.profile)
+
+    def invoke(self):
+        output, errors = io.StringIO(), io.StringIO()
+        opts = argparse.Namespace(operation="monitor", profile=self.path, json=True)
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            code = queue_cli.command(opts, self.state)
+        return code, json.loads(output.getvalue()), errors.getvalue()
+
+    def test_no_mutation_or_network(self):
+        forbidden = ("subprocess.Popen", "socket.create_connection", "queue_core._collect",
+                     "queue_core._review", "queue_core._apply", "queue_archive.scan",
+                     "worker_review.validate", "dependency_rebuild.offers")
+        with contextlib.ExitStack() as guards:
+            for target in forbidden:
+                guards.enter_context(patch(target, side_effect=AssertionError(target)))
+            queue = self.state / "queue"
+            self.state.mkdir(mode=0o700)
+            queue.mkdir(mode=0o700)
+            journal = queue / "existing.json"
+            journal.write_text("untouched")
+            code, report, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertFalse(report["partial"])
+        self.assertEqual(report["items"], [])
+        self.assertEqual(list(queue.iterdir()), [journal])
+        self.assertEqual(journal.read_text(), "untouched")
+        self.assertEqual(self.file.read_bytes(), bytes(4096))
+        self.assertEqual(list(self.roots.iterdir()), [self.file])
+
+    def test_remote_profile_refused(self):
+        self.profile["github_repositories"] = ["example/remote"]
+        self.save()
+        with contextlib.ExitStack() as guards:
+            guards.enter_context(patch("scheduled_review.observe", side_effect=AssertionError("provider")))
+            guards.enter_context(patch("queue_core.load_profile", side_effect=AssertionError("general profile parser")))
+            code, report, _ = self.invoke()
+        self.assertEqual(code, 1)
+        self.assertTrue(report["partial"])
+        self.assertFalse(self.state.exists())
+
+    def test_busy_writer(self):
+        self.assertEqual(self.invoke()[0], 0)
+        directory, = (self.state / "monitor").iterdir()
+        with scheduled_review.writer(directory):
+            self.assertEqual(self.invoke()[0], 1)
+
+    def test_full_state_volume(self):
+        self.assertEqual(self.invoke()[0], 0)
+        current, = (self.state / "monitor").glob("*/latest.json")
+        old = current.read_bytes()
+        with patch("scheduled_review.publish", side_effect=OSError(errno.ENOSPC, "private path")):
+            code, report, errors = self.invoke()
+        self.assertEqual(code, 1)
+        self.assertTrue(report["partial"])
+        self.assertNotIn("private path", errors)
+        self.assertEqual(current.read_bytes(), old)
+
+    def test_restart_dedup(self):
+        self.profile["monitor"]["min_free_bytes"][str(self.roots)] = 2**62
+        self.save()
+        first = self.invoke()[1]
+        next_report = self.invoke()[1]
+        self.assertEqual(first["status"], "warning")
+        self.assertEqual(first["alerts"][0]["event"], "raised")
+        self.assertEqual(next_report["alerts"][0]["event"], "")
+        self.assertNotIn(str(self.roots), json.dumps(first["alerts"]))
+        self.profile["monitor"]["min_free_bytes"][str(self.roots)] = 0
+        self.save()
+        self.assertEqual(self.invoke()[1]["alerts"][0]["event"], "recovered")
+
+    def test_threshold_equality(self):
+        prior = {}
+        limits = {"min_free_bytes": {"volume": 100}, "growth_bytes": {"project": 8}}
+        alerts, _ = scheduled_review.transitions(limits, {"volume": 100}, {"project": 8}, prior)
+        self.assertEqual([item["kind"] for item in alerts], ["growth"])
+        self.assertEqual(alerts[0]["event"], "raised")
+
+    def test_missed_schedule_and_partial_failure_keep_baseline(self):
+        self.assertEqual(self.invoke()[0], 0)
+        current, = (self.state / "monitor").glob("*/latest.json")
+        first = current.read_bytes()
+        with patch("scheduled_review.observe", side_effect=ValueError("unavailable")):
+            self.assertEqual(self.invoke()[0], 1)
+        self.assertEqual(current.read_bytes(), first)
+        for index in range(8):
+            (self.roots / f"new-{index}").write_bytes(os.urandom(4096))
+        previous = json.loads(first)["history"][-1]["at"]
+        with patch("scheduled_review.time.time", return_value=previous + 2 * 86400):
+            code, report, _ = self.invoke()
+        self.assertEqual(code, 2)
+        self.assertEqual(report["monitor"]["projects"][0]["elapsed_seconds"], 2 * 86400)
+        self.assertEqual(len(json.loads(current.read_bytes())["history"]), 2)
+
+    def test_replaced_volume_keeps_growth_unknown(self):
+        self.assertEqual(self.invoke()[0], 0)
+        observe = scheduled_review.observe
+
+        def replaced(*args):
+            data = observe(*args)
+            data["volumes"] = {"replacement": next(iter(data["volumes"].values()))}
+            data["roots"][str(self.roots)] = "replacement"
+            data["projects"][str(self.roots)]["filesystem_id"] = "replacement"
+            return data
+
+        with patch("scheduled_review.observe", side_effect=replaced):
+            code, report, _ = self.invoke()
+        self.assertEqual(code, 0)
+        change, = report["monitor"]["projects"]
+        self.assertEqual(change["reason"], "filesystem_changed")
+        self.assertIsNone(change["growth_bytes"])
+        self.assertIsNone(report["monitor"]["volumes"][0]["free_delta_bytes"])
+
+    def test_remote_mount_refused_before_opening_scan_root(self):
+        probe = scheduled_review.worker_roots.LinuxProbe()
+        mountinfo = probe.mountinfo()
+        mountinfo.append(f"123456 1 1:1 / {self.roots} rw - nfs4 fixture-server:/private rw")
+        opened = os.open
+
+        def check(path, *args, **kwargs):
+            self.assertNotIn(Path(path), (self.roots, Path(self.roots.name)))
+            return opened(path, *args, **kwargs)
+
+        with patch.object(type(probe), "mountinfo", return_value=mountinfo), patch("os.open", side_effect=check):
+            code, report, _ = self.invoke()
+        self.assertEqual(code, 1)
+        self.assertTrue(report["partial"])
+        self.assertFalse(self.state.exists())
+
+    def test_real_cli(self):
+        env = dict(os.environ, HOME=str(self.base), XDG_STATE_HOME=str(self.state))
+        result = subprocess.run([sys.executable, "-B", str(SCRIPTS / "agent_cleanup.py"), "queue", "monitor",
+                                 "--profile", str(self.path), "--json"], env=env, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["monitor"]["version"], 1)

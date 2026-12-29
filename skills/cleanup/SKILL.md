@@ -3,7 +3,7 @@ name: cleanup
 description: Organize generated development runs, archive completed runs to a NAS, reclaim disk space and prune branches left behind by AI coding agents - merged or abandoned git worktrees, merged branches, stale build artifacts (node_modules, .venv, target), old archives and backups, package caches, and agent logs and review-only session history. Use when the user runs /cleanup, says the disk is full, or asks to clean up worktrees, branches, or storage.
 license: MIT
 metadata:
-  version: "1.6.0"
+  version: "1.7.0"
   repository: https://github.com/akira69/agent-custodian
 ---
 
@@ -44,6 +44,12 @@ For this queue, begin with nothing selected. Ignore standalone recommendation de
 Record task owner, repository, branch, base, worktree and output directory at start. Keep outputs separate. Mark active writers with `.active`, protect recovery data with `.keep`, and mark only disposable delivered output `.archive-ready` after writers stop. At handoff document delivery, outstanding changes and rebuild or restore steps. Offer a fresh scan. Only the identified owner can confirm an eligible personal task with `queue complete --profile PRIVATE_JSON --id ID`. Use `queue defer --profile PRIVATE_JSON --id ID --days 7` for requested short holds. Refresh afterward.
 
 Preserve rescue refs, receipts, local key files and independent verified copies. Restore from a fresh review via `restore-local`, `restore-remote`, `restore-worktree`, `restore-output` or `restore-archive`, each with preview and approval. Restore NAS data to a fresh local payload. Archive verification alone never allows retirement. For an AGENTS.md rollback verify the original and remove only the appended block and separator.
+
+### Build retention and local observation
+
+Check existing checkouts first and reuse one only if suitable and idle. Reserve scratch for peak writes. Keep outputs separate and create `.active` before writing. Keep working builds by target, platform, architecture and channel. Use private owner enrollment and record the exact tested inventory and UTC test time only after successful independent testing. Keep previous evidence when changing the working-build pin. Review and separately approve any managed `update-agents` proposal.
+
+Use `queue monitor --profile PRIVATE_LOCAL_JSON --json` only for an explicitly enrolled local scope. Its growth, free-space and hold output is advisory. Report partial coverage, an unknown baseline and local alert transitions. Keep schedules off unless explicitly requested by the operator. At handoff, record delivery and recovery details and offer a fresh read-only review.
 
 ## Independent and shared clients
 

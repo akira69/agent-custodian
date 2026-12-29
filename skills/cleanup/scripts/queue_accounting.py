@@ -8,6 +8,17 @@ The ranked projection has no actions or approval data.
 import heapq
 from collections import defaultdict
 
+import storage_space
+
+
+def monitor_bytes(info, seen):
+    # Match the storage projection's file-identity accounting and allocation units.
+    identity = (info.st_dev, info.st_ino)
+    if identity in seen:
+        return 0
+    seen.add(identity)
+    return storage_space.measure(None, info)["allocated_bytes"]
+
 
 def _measure(row, seen, fresh):
     logical = allocated = shared = eligible = overlap = 0

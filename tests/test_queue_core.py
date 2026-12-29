@@ -1,11 +1,13 @@
 """Exercise the queue CLI against private state and disposable provider data."""
 import contextlib
+import datetime as dt
 import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,6 +117,66 @@ class QueueTests(unittest.TestCase):
                 self.assertTrue(report["sources"]["disk"]["error"])
                 self.command("preview", "--action", "remove-local", "--id", first["items"][0]["id"], fails=True)
         self.assertEqual(self.command("scan")["items"][0]["change"], "unchanged")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "local build inventory requires Linux")
+    def test_working_build_enrollment_and_policy_change_invalidate_approval(self):
+        import build_retention
+        import queue_core
+
+        root = Path(self.config["roots"][0])
+        success = self.root / "tested.json"
+        family = dict(project="app", target="desktop", platform="linux", architecture="x64",
+                      channel="stable", root=str(root), success_record=str(success), keep_count=2, min_days=7)
+        self.config["build_families"] = [family]
+        self.save()
+        now = time.time()
+
+        def generated(name, days):
+            output = root / name
+            output.mkdir()
+            (output / "payload").write_text(name)
+            os.utime(output, (now - days * 86400,) * 2)
+            row = dict(self.row, path=str(output), name=name, kind="generated", action="quarantine")
+            return output, row
+
+        working, working_row = generated("tested", 25)
+        older, older_row = generated("older", 30)
+        generated("failed-a", 8)
+        generated("failed-b", 9)
+        profile = {"version": 1, "build_families": [family]}
+        sys.modules["queue_disk"] = SimpleNamespace(
+            scan=lambda _: [working_row, older_row],
+            apply=lambda *args: self.fail("attempted to mutate under changed retention"),
+        )
+        self.rows = []
+        initial = self.command("scan")
+        self.assertTrue(all(not row["action"] for row in initial["items"]))
+
+        index = self.state / "build-retention"
+        index.mkdir(mode=0o700)
+        queue_core._write(index / "families.json", profile)
+        queue_core._write(success, {
+            "version": 1, "family": {key: family[key] for key in build_retention.IDENTITY},
+            "path": str(working), "inventory_digest": build_retention.inventory_digest(working),
+            "tested_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        })
+        del self.config["build_families"]
+        self.save()
+        rows = {row["name"]: row for row in self.command("scan")["items"]}
+        self.assertEqual(rows["tested"]["build_retention"]["reasons"], ["last_working_build"])
+        self.assertEqual(rows["tested"]["action"], "")
+        selected = ("--action", "quarantine", "--id", rows["older"]["id"])
+        preview = self.command("preview", *selected)
+        self.assertEqual(preview["expires"] - preview["created"], 900)
+        self.assertIn("build_retention", preview["proof"]["members"][0])
+
+        # A policy-only change preserves this item's ordinary disposition but
+        # must invalidate the exact preview and prevent dispatch to its provider.
+        family["keep_count"] = 3
+        queue_core._write(index / "families.json", profile)
+        self.command("apply", *selected, "--approve", preview["digest"], fails=True)
+        self.assertTrue((older / "payload").is_file())
+        self.assertTrue((working / "payload").is_file())
 
     def test_overlapping_scan_refused(self):
         def nested(profile):

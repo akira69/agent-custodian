@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import sys
+import time
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from pathlib import Path
@@ -127,11 +128,13 @@ def _stamp(info):
     return [*run_archive.stamp(info), info.st_uid, info.st_gid, info.st_nlink]
 
 
-def _hash(stream, size):
+def _hash(stream, size, stop_at=None):
     digest = hashlib.sha256()
     tail = b""
     remaining = size
     while remaining:
+        if stop_at is not None and time.monotonic() >= stop_at:
+            raise ValueError("Directory inventory exceeded its time budget")
         block = stream.read(min(remaining, 1 << 20))
         if not block:
             raise ValueError("File size changed while hashing")
@@ -241,8 +244,10 @@ def _groups(entries, stamps):
 
 
 class _Inventory:
-    def __init__(self, mount_id, device):
+    def __init__(self, mount_id, device, build_budget=None, stop_at=None):
         self.mount_id = mount_id
+        self.build_budget = build_budget
+        self.stop_at = stop_at
         self.device = device
         self.entries = {}
         self.stamps = {}
@@ -251,6 +256,8 @@ class _Inventory:
         self.catalog_bytes = 0
 
     def visit(self, parent, name, relative, info, depth):
+        if self.stop_at is not None and time.monotonic() >= self.stop_at:
+            raise ValueError("Directory inventory exceeded its time budget")
         if depth > MAX_DEPTH or len(self.entries) >= MAX_MEMBERS:
             raise ValueError("Directory member or depth limit exceeded")
         _admissible(info)
@@ -269,7 +276,8 @@ class _Inventory:
         else:
             if entry["type"] == "file":
                 self.total += info.st_size
-                if self.total > MAX_BYTES:
+                limit = MAX_BYTES if self.build_budget is None else min(self.build_budget, MAX_BYTES)
+                if self.total > limit:
                     raise ValueError("Directory logical size limit exceeded")
             with _open(parent, name, info, self.mount_id) as fd:
                 if os.listxattr(fd):
@@ -279,12 +287,17 @@ class _Inventory:
                         for child in children:
                             rel = str(Path(relative) / child.name)
                             path = transport._safe(rel)
-                            _hold_name(child.name, path)
-                            self.visit(fd, child.name, rel, child.stat(follow_symlinks=False), depth + 1)
+                            child_info = child.stat(follow_symlinks=False)
+                            completion = (self.build_budget is not None and rel == ".archive-ready"
+                                          and stat.S_ISREG(child_info.st_mode) and child_info.st_size == 0)
+                            if not completion:
+                                _hold_name(child.name, path)
+                            self.visit(fd, child.name, rel, child_info, depth + 1)
                 else:
                     entry["size"] = info.st_size
                     with os.fdopen(os.dup(fd), "rb") as stream:
-                        entry["sha256"] = _hash(stream, info.st_size)
+                        entry["sha256"] = (_hash(stream, info.st_size) if self.stop_at is None
+                                           else _hash(stream, info.st_size, self.stop_at))
         self.catalog_bytes += len(queue_core._json([relative, entry, self.stamps[relative]]))
         if self.catalog_bytes > MAX_CATALOG:
             raise ValueError("Directory catalog size limit exceeded")
@@ -368,7 +381,7 @@ def recheck(root, snapshot, profile=None):
         _recheck(fd, ".", snapshot)
 
 
-def inventory(root, policy=None, *, link_root=None):
+def inventory(root, policy=None, *, link_root=None, build_budget=None, stop_at=None):
     """Seal an enrolled source or inspect private scratch using the original link root."""
     root = Path(root)
     result = {"version": 1, "entries": {}, "source_identity": {}, "manifest_digest": None,
@@ -387,7 +400,7 @@ def inventory(root, policy=None, *, link_root=None):
             if mount[3] not in transport.LOCAL:
                 raise ValueError("Directory evidence requires verified local storage")
             info = os.fstat(fd)
-            collection = _Inventory(mount[0], info.st_dev)
+            collection = _Inventory(mount[0], info.st_dev, build_budget, stop_at)
             collection.visit(fd, ".", ".", info, 0)
             for name in collection.links:
                 _resolve(collection.links, collection.entries, str(anchor), name)

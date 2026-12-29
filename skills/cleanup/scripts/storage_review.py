@@ -39,6 +39,10 @@ def _row(item, measured, projects, partial, evidence):
     if incomplete:
         reasons.append("incomplete_scan")
         gaps.append("Refresh incomplete evidence")
+    retention = item.get("build_retention", {})
+    if retention.get("decision") == "protect":
+        reasons.extend(retention["reasons"])
+        holds.append("Build retention: " + ", ".join(retention["reasons"]))
     if item["status"] == "keep" or holds or item.get("deferred_until"):
         reasons.append("existing_hold")
         if not holds:

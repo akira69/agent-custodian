@@ -166,6 +166,8 @@ def validate(rows: list, evidence: dict, action: str) -> dict:
         members = []
         for row, (_, location) in zip(rows, selected):
             member = {"id": row["id"], "location": location, "evidence": _digest(row)}
+            if "build_retention" in row:
+                member["build_retention"] = row["build_retention"]["policy_digest"]
             if action in {"retire", "retire-cache-file", "retire-checkout"}:
                 member["retained"] = _independent(row, selected, evidence.get("checkouts", {}))
             members.append(member)

@@ -22,6 +22,13 @@ import worker_roots
 
 
 class Peak(unittest.TestCase):
+    def test_reuse_advisory_only(self):
+        request = dict(self.request, owner="one", milestone="build", revision="tip",
+                       checkouts=[{"owner": "one", "milestone": "build", "revision": "tip"}])
+        report = queue_capacity.estimate(request, self.volumes, [])
+        self.assertEqual(report["reuse_advisory"], "Check the existing checkout is suitable and idle before reuse.")
+        self.assertEqual(report["volumes"]["work"]["required"], 500)
+
     def setUp(self):
         self.request = {"writes": {"work": {"build": 500}}}
         self.volumes = {"work": {"free": 1000, "headroom": 200}}

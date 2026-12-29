@@ -348,7 +348,11 @@ def available(path):
     return info.f_bavail * info.f_frsize
 
 
-def command(opts):
+def command(opts, state=None):
+    import build_retention
+
+    if state is None:
+        from agent_cleanup import STATE_DIR as state
     if not sys.platform.startswith("linux"):
         raise ValueError("Orbit review requires Linux process and mount checks")
     now = int(time.time())
@@ -357,6 +361,21 @@ def command(opts):
         raise ValueError("expired Orbit preview")
     with ExitStack() as stack:
         result, plans, version = review(opts, stack)
+        retention = build_retention.Snapshot(state)
+        build_proofs = {}
+        eligible = []
+        for row in result["eligible"]:
+            proof = retention.inspect(row["cache"])
+            if proof and proof["decision"] == "protect":
+                result["held"].append(dict(
+                    row, reason="Build retention protects this cache or an enrolled build below it"
+                ))
+                plans.pop(row["id"], None)
+            else:
+                eligible.append(row if proof is None else dict(row, build_retention=proof))
+                build_proofs[row["id"]] = proof
+        result["eligible"] = eligible
+        result["allocated_bytes"] = sum(row["allocated_bytes"] for row in eligible)
         scope = [
             queue_batch.host(),
             issued,
@@ -404,6 +423,7 @@ def command(opts):
                 try:
                     if version != stamp(manifest.stat()):
                         raise ValueError("Orbit manifest changed")
+                    build_retention.require(state, var / number, build_proofs[number])
                     remove_graph(fd, number, plan)
                 except (OSError, ValueError) as exc:
                     raise ValueError(

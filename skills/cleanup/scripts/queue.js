@@ -203,11 +203,46 @@ function capacityLines(capacity) {
     if (row.stale.length) lines.push('Stale reservations still counted · '+row.stale.join(', '))
     if (row.reusable) lines.push('Could avoid '+row.reusable+' bytes with the verified read-only input for this revision.')
   }
-  if (capacity.redundant_clone) lines.push('Possible redundant clone for the same owner, milestone and revision.')
+  if (capacity.redundant_clone) lines.push(capacity.reuse_advisory ||
+    'Possible redundant clone for the same owner, milestone and revision.')
   lines.push('Share verified read-only inputs by revision. Isolate writable checkouts by owner and milestone.',
     'Keep incremental build outputs outside source. Review archives only after confirmed delivery and all writers stop.',
     'No dispatch, reservation or cleanup is authorized.')
   return lines
+}
+
+const monitorReasons = new Map([
+  ['first_observation','First observation'],['filesystem_changed','Filesystem changed'],
+  ['new_project','First observation of this project'],['host_changed','Host changed'],
+  ['scope_changed','Enrolled scope changed'],['coverage_changed','Measurement coverage changed'],
+  ['clock_reversed','Clock did not advance'],['sample_gap','Observations are more than seven days apart'],
+  ['monitor_unavailable','Local monitor unavailable'],
+  ['monitor_busy_or_state_unavailable','Monitor busy or private state unavailable'],
+  ['observation_or_state_write_failed','Observation or state write failed'],
+  ['last_working_build','Last known working build'],['working_build_unverified','Working build evidence unavailable'],
+  ['build_inventory_unavailable','Build inventory unavailable'],['build_enrollment_unverified','Build enrollment unverified'],
+  ['build_retention_index_unavailable','Build retention index unavailable'],
+  ['overlapping_build_family','Overlaps an enrolled build family'],['newest_builds','Newest builds'],
+  ['minimum_age','Minimum retention age'],['active_or_pinned','Active or pinned']
+])
+
+function monitorLines(view,size,when) {
+  const reason = key => monitorReasons.get(key) || 'Evidence unavailable'
+  const delta = value => (value>0?'+':value<0?'−':'')+size(Math.abs(value))
+  const elapsed = row => row.elapsed_seconds===null ? '' : ' over '+Math.round(row.elapsed_seconds).toLocaleString()+' s'
+  return {
+    summary:['Last successful observation · '+when(view.last_observation),
+      view.coverage.complete ? view.coverage.roots+' roots · '+view.coverage.entries+' entries measured' :
+        reason(view.coverage.reason)],
+    projects:view.projects.map(row=>row.project+' · '+size(row.allocated_bytes)+' allocated · '+
+      (row.reason || row.growth_bytes===null ? 'Growth unknown · '+reason(row.reason) : 'Growth '+delta(row.growth_bytes))+elapsed(row)),
+    volumes:view.volumes.map(row=>'Filesystem '+row.id+' · '+size(row.free_bytes)+' free · '+
+      (row.reason || row.free_delta_bytes===null ? 'Change unknown · '+reason(row.reason) :
+        'Free-space change '+delta(row.free_delta_bytes))+elapsed(row)),
+    alerts:view.alerts.map(alert=>(alert.kind==='free'?'Low free space':'Project growth')+' · '+alert.subject+
+      ' · '+(alert.event==='recovered'?'Recovered':alert.event==='raised'?'New warning':'Continuing pressure')),
+    retention:view.retention.map(row=>[row.family,row.working_build,row.reasons.map(reason).join(' · ')].filter(Boolean).join(' · '))
+  }
 }
 
 function appendReviewPage(target,rows,el,render) {
@@ -236,7 +271,7 @@ function reviewPages(target,rows,el,render) {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,projectReview,reviewPages,capacityLines,checkoutLines}
+if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,projectReview,reviewPages,capacityLines,checkoutLines,monitorLines}
 else dashboard(JSON.parse(document.getElementById('report').textContent))
 
 function dashboard(report) {
@@ -264,6 +299,25 @@ function dashboard(report) {
     const node = el('button',title)
     node.onclick = onclick
     return node
+  }
+  if (report.monitor) {
+    const section = get('monitor-view')
+    section.hidden = false
+    get('queue-view')?.remove()
+    section.append(el('h1','Local storage monitor'),el('p','Advisory · '+report.monitor.status))
+    const view = monitorLines(report.monitor,size,when)
+    for (const text of view.summary) section.append(el('p',text))
+    for (const [label,rows] of [['Project growth',view.projects],['Filesystem free space',view.volumes],
+      ['Alerts',view.alerts],['Build retention',view.retention]]) {
+      if (!rows.length) continue
+      const group = el('section')
+      group.append(el('h2',label))
+      const list = el('ul')
+      for (const text of rows) list.append(el('li',text))
+      group.append(list)
+      section.append(group)
+    }
+    return
   }
   if (report.capacity) {
     get('scope').textContent='Advisory · '+when(report.scanned_at)
@@ -666,6 +720,11 @@ function dashboard(report) {
         el('p','Local retirement · Held'))
       if (row.action==='restore-directory')
         article.append(el('p','Choose an unused local destination per ID. Add --portable to relocate internal links.'))
+    }
+    if (row.build_retention && Array.isArray(row.build_retention.reasons)) {
+      const retention = row.build_retention
+      article.append(el('p','Build retention · '+retention.reasons.map(key=>monitorReasons.get(key) || 'Review').join(' · ')))
+      if (retention.working_build) article.append(el('p','Working build · '+retention.working_build))
     }
     if (row.recovery) article.append(el('p','Recovery · '+row.recovery))
     const evidence = el('details')

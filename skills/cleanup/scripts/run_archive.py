@@ -394,6 +394,7 @@ def store(run, entries, destination, identity, *, state=None):
 
 
 def remove_verified(entries, *, state=None, recheck=None):
+    import build_retention
     import inventory
 
     if state is None:
@@ -405,6 +406,8 @@ def remove_verified(entries, *, state=None, recheck=None):
             break
     # A late addition must survive even if it arrives during cleanup.
     ordered = sorted(entries, reverse=True)
+    if ordered:
+        build_retention.require(state, ordered[-1])
     if recheck:
         # Preserve the authorization marker through the last payload check.
         marker = ordered[-1] / ".archive-ready"
@@ -439,6 +442,12 @@ def command(opts, protected_paths=None, state=None, move_run=None):
         watch, retained = ({}, {}) if opts.move else (None, None)
         siblings = set(root.iterdir()) if opts.move else None
         plan = candidates(root, opts.days, opts.keep, protected_paths(opts), watch=watch, retained=retained)
+        import build_retention
+
+        retention = build_retention.Snapshot(state)
+        build_proofs = {run: retention.inspect(run) for run in plan}
+        plan = {run: entries for run, entries in plan.items()
+                if not build_proofs[run] or build_proofs[run]["decision"] == "review"}
         if not opts.move:
             for run in plan:
                 print("CANDIDATE", run)
@@ -459,6 +468,7 @@ def command(opts, protected_paths=None, state=None, move_run=None):
             check_windows_path(opts.runs)
             if not idle(run):
                 return False
+            build_retention.require(state, run, build_proofs[run])
             expected = {run: entries, **retained}
             return inspect_subset(root, expected, protected_paths(opts)) == expected
 

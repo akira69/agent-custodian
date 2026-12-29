@@ -62,7 +62,7 @@ from recovery import gitdir_target, linked_checkout
 if os.name == "nt":
     from run_archive import reparse, windows_idle
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 HOME = Path.home()
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "agent-cleanup"
 LOG_FILE = STATE_DIR / "history.jsonl"
@@ -349,6 +349,9 @@ def check_removal_path(path):
 def safe_rmtree(path: Path):
     """Delete a file or tree, refusing anything that looks like a root or a home folder."""
     path = check_removal_path(path)
+    import build_retention
+
+    build_retention.require(STATE_DIR, path)
     inventory.guard_multica(STATE_DIR, path)
     if path.is_symlink() or path.is_file():
         path.unlink()
@@ -1209,6 +1212,17 @@ def protected_paths(opts, sessions=None, *, metadata_only=False, include_state=T
     """Rebuild local pins and recent single-folder VS Code activity on each pass."""
     paths = {expand(p).resolve() for p in os.getenv("AGENT_CLEANUP_PROTECT", "").split(os.pathsep) if p}
     paths.update(inventory.multica_roots(STATE_DIR))
+    if getattr(opts, "cmd", "") == "storage":
+        # Specialized image and Unreal maintenance have no build-family review.
+        # Keep their existing dependency and revalidation checks in charge.
+        import build_retention
+
+        retention = build_retention.Snapshot(STATE_DIR)
+        if retention.error:
+            raise ValueError("Build retention index unavailable")
+        for family, _ in retention.entries:
+            root = Path(family["root"])
+            paths.update({root, root.resolve()})
     if include_state:
         paths.add(STATE_DIR.resolve())
     found = copilot_worktrees(paths, metadata_only=metadata_only, restoring=restoring)
@@ -1268,15 +1282,25 @@ def protected(path, pins, *, inspected=False, restoring=None):
 
 
 def protect_items(items, pins, *, inspected=False):
+    import build_retention
+
+    retention = build_retention.Snapshot(STATE_DIR)
     for entry in items:
         if entry["class"] in ("KEEP-ACTIVE", "SKIP") or not entry["path"]:
             continue
+        paths = entry.get("paths", entry.get("targets", [entry["path"]]))
+        family = {str(path): result for path in paths if (result := retention.inspect(path))}
+        if family:
+            entry["build_retention_by_path"] = family
+
+        held = {path for path, result in family.items() if result["decision"] == "protect"}
+
         if entry["kind"] in ("artifacts", "build-output"):
-            entry["paths"] = [p for p in entry["paths"] if not protected(p, pins, inspected=inspected)]
+            entry["paths"] = [p for p in entry["paths"] if str(p) not in held and not protected(p, pins, inspected=inspected)]
             entry["path_sizes"] = {p: entry["path_sizes"][p] for p in entry["paths"]}
             if entry["paths"]:
                 continue
-        elif not protected(entry["path"], pins):
+        elif not held and not protected(entry["path"], pins):
             continue
         entry.update({"class": "SKIP", "note": "protected workspace, session data, nested checkout or run"})
 
@@ -1770,6 +1794,11 @@ def execute(i, opts):
     k, path, repo, br = i["kind"], i["path"], i.get("repo", ""), i.get("branch", "")
     if opts.dry_run:
         return ApplyResult("would " + describe(i, opts.force))
+    import build_retention
+
+    targets = i.get("paths", i.get("targets", [path] if path else []))
+    for target in targets:
+        build_retention.require(STATE_DIR, target, i.get("build_retention_by_path", {}).get(str(target)))
     inventory.guard_multica(STATE_DIR, repo, *i.get("paths", [path]), *i.get("targets", []))
     if k == "worktree":
         rescue = ""
@@ -1786,6 +1815,7 @@ def execute(i, opts):
         if opts.force and i["class"] == "NEEDS-DECISION":
             args.append("--force")
         inventory.guard_multica(STATE_DIR, repo, path)
+        build_retention.require(STATE_DIR, path, i.get("build_retention_by_path", {}).get(path))
         p = run(args + [path])
         if not p or p.returncode != 0:
             raise RuntimeError("git refused: " + (p.stderr.strip() if p else "git not found") + rescue)
@@ -1863,7 +1893,8 @@ def reviewed(entry, scan_opts, targets):
     current = recheck(entry, scan_opts)
     if not current:
         raise PlanChanged("no longer present, protected or now in use")
-    if current["class"] != entry["class"] or current.get("fingerprint") != entry.get("fingerprint"):
+    if (current["class"] != entry["class"] or current.get("fingerprint") != entry.get("fingerprint")
+            or current.get("build_retention_by_path") != entry.get("build_retention_by_path")):
         raise PlanChanged(f"changed since scan (now {current['class']}: {current['note']})")
     if "paths" in entry and set(entry["paths"]) != set(current["paths"]):
         raise PlanChanged("artifact selection changed since scan")
@@ -1938,7 +1969,8 @@ def cmd_purge(opts):
         if protected(payload, protected_paths(opts, include_state=False)):
             raise ValueError("Protected recovery copy")
 
-    recovery.purge(root, [i for i in items if i["id"] in ids], opts.plan, check)
+    recovery.purge(root, [i for i in items if i["id"] in ids], opts.plan, check,
+                   protected_original=lambda source: protected(source, protected_paths(opts, include_state=False)))
     return 0
 
 

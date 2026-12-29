@@ -265,6 +265,31 @@ class DiskQueue(unittest.TestCase):
         with self.assertRaises(ValueError):
             disk.apply(proposal, self.profile)
 
+    def test_repeat_guidance_noop(self):
+        self.repository()
+        instructions = file(self.repo / "AGENTS.md", b"Retain all release assets.")
+        proposal = one(self.scan(), "agents")
+        self.assertIn("suitable and idle", proposal["diff"])
+        self.assertIn("Reserve scratch", proposal["diff"])
+        self.assertIn("tested build", proposal["diff"])
+        disk.apply(proposal, self.profile)
+        first = instructions.read_bytes()
+        self.assertFalse(any(row["action"] == "update-agents" for row in self.scan()))
+        self.assertEqual(instructions.read_bytes(), first)
+
+    def test_custom_guidance_preserved(self):
+        from queue_disk_actions import LEGACY_BLOCK
+
+        self.repository()
+        instructions = file(self.repo / "AGENTS.md",
+                            b"Personal text before.\n" + LEGACY_BLOCK.encode() + b"Personal text after.")
+        proposal = one(self.scan(), "agents")
+        self.assertNotIn("Personal text", proposal["diff"])
+        disk.apply(proposal, self.profile)
+        self.assertTrue(instructions.read_text().startswith("Personal text before.\n"))
+        self.assertTrue(instructions.read_text().endswith("Personal text after."))
+        self.assertIn("Reserve scratch", instructions.read_text())
+
     def test_instructions_refuse_scope_changes_and_links(self):
         self.repository()
         proposal = one(self.scan(), "agents")

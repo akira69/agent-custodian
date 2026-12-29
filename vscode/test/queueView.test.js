@@ -107,3 +107,39 @@ test('packaged and standalone storage reviews preserve ordered IDs and totals sa
       storage_review:{...report.storage_review,rows:[{...rows[0],...bad},rows[1]]}})))
   }
 })
+
+const emptyMonitor = {
+  version:1,status:'incomplete',sampled_at:1750000000,last_observation:null,
+  coverage:{complete:false,reason:'monitor_unavailable'}, alerts:[], projects:[], volumes:[], retention:[]
+}
+
+test('monitor snapshots open with no action controls and invalid monitor rows fail closed',()=>{
+  const {queueDashboard} = require('../dashboard')
+  const monitor = {...emptyMonitor,retention:[{family:'<script>demo',reasons:['working_build_unverified'],working_build:null}]}
+  const report = {...sample,monitor,items:[],partial:true,advisory:true,github:false}
+  const html = queueDashboard(JSON.stringify(report))
+  assert.match(html,/id="monitor-view"/)
+  assert.doesNotMatch(html,/id="basket"|id="filters"|<script>demo/)
+  assert.throws(()=>queueDashboard(JSON.stringify({...report,items:sample.items})))
+  assert.throws(()=>queueDashboard(JSON.stringify({...report,monitor:{...monitor,alerts:[{
+    kind:'free',event:'raised',active:true,subject:'/private/path'
+  }]}})))
+})
+
+const {existsSync,readFileSync} = require('node:fs')
+const {join} = require('node:path')
+const monitorFixture = join(process.cwd(),'monitor.json')
+test('Show Cleanup Review opens real monitor output from the installed VSIX',
+  {skip:!existsSync(monitorFixture)}, ()=>{
+    const h = host(register)
+    h.doc.text = readFileSync(monitorFixture,'utf8')
+    h.api.ViewColumn = {Beside:2}
+    const panel = {webview:{},onDidDispose(){},dispose(){}}
+    h.api.window.createWebviewPanel = () => panel
+    h.commands['agentCustodian.showQueue']()
+    assert.deepEqual(h.warnings,[])
+    assert.match(panel.webview.html,/id="monitor-view"/)
+    assert.doesNotMatch(panel.webview.html,/id="basket"|command:/)
+    const data = JSON.parse(panel.webview.html.match(/<script type="application\/json" id="report">(.*?)<\/script>/s)[1])
+    assert.deepEqual(data.monitor,JSON.parse(h.doc.text).monitor)
+  })

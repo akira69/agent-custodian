@@ -88,7 +88,8 @@ def _check_local(row, profile):
 
 def _fresh(row, profile):
     provider = {
-        k: v for k, v in row.items() if k not in {"id", "provider", "fingerprint", "change", "deferred_until"}
+        k: v for k, v in row.items()
+        if k not in {"id", "provider", "fingerprint", "change", "deferred_until", "build_retention"}
     }
     rows = queue_git.scan(profile, github=profile["_github"])
     if any(r.get("incomplete") for r in rows) or provider not in rows or not provider["action"]:
@@ -166,6 +167,7 @@ def _rescue(row, profile, side):
 
 
 def execute(row, profile):
+    retention = row.get("build_retention")
     row = _fresh(row, profile)
     state = Path(profile["_state"]).parents[1]
     repo = Path(row.get("repo", row["path"]))
@@ -174,7 +176,7 @@ def execute(row, profile):
         if row["action"] == "remove-worktree":
             recovery.host_id(state, create=True)
             result = recovery.save_worktree(
-                queue_git._entry(row),
+                dict(queue_git._entry(row), build_retention=retention),
                 state / "recovery",
                 queue_core._digest(row)[:24],
                 recheck=lambda: queue_git._entry(_fresh(row, profile)),

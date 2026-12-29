@@ -55,7 +55,22 @@ def produce(case, mode):
     return cli.main(args)
 
 
-def run(folder, *args, output=None):
+def produce_monitor():
+    home = Path.cwd()
+    root = home / "builds"
+    root.mkdir()
+    (root / "artifact").write_bytes(b"synthetic monitor fixture")
+    profile = home / "monitor-profile.json"
+    profile.write_text(json.dumps({"version": 1, "roots": [str(root)],
+                                   "monitor": {"min_free_bytes": {str(root): 0}}}))
+    profile.chmod(0o600)
+    sys.path.insert(0, str(ROOT / "skills/cleanup/scripts"))
+    import agent_cleanup as cli
+
+    return cli.main(["queue", "monitor", "--profile", str(profile), "--json"])
+
+
+def run(folder, *args, output=None, allowed=(0,)):
     env = {
         key: os.environ[key] for key in ("SystemRoot", "WINDIR", "SystemDrive") if key in os.environ
     }
@@ -70,7 +85,9 @@ def run(folder, *args, output=None):
     ):
         env[key] = str(folder)
     env["PATH"] = str(folder)
-    subprocess.run(args, cwd=folder, env=env, stdout=output, check=True, timeout=30)  # noqa: S603 - local test tools, no shell
+    result = subprocess.run(args, cwd=folder, env=env, stdout=output, check=False, timeout=30)  # noqa: S603
+    if result.returncode not in allowed:
+        result.check_returncode()
 
 
 def check(base, modes):
@@ -126,6 +143,8 @@ def check(base, modes):
     harness.mkdir()
     suites = ("multica.test.js", "dashboard.test.js", "queueView.test.js", "approval.test.js", "receipt.test.js",
               "verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js")
+    with tempfile.TemporaryDirectory() as home, (base / "monitor.json").open("xb") as output:
+        run(Path(home), *python, TEST / "packaged.py", "--monitor-fixture", output=output, allowed=(0, 1))
     for name in ("host.js", "sample.json", *suites):
         shutil.copyfile(TEST / name, harness / name)
     run(base, node, "--test", *(harness / name for name in suites))
@@ -146,6 +165,10 @@ if __name__ == "__main__":
         if Path.cwd() != Path(os.environ["HOME"]) or any(Path.cwd().iterdir()):
             raise SystemExit("Expected empty fixture home")
         raise SystemExit(produce(*sys.argv[1:]))
+    if sys.argv[1:] == ["--monitor-fixture"]:
+        if Path.cwd() != Path(os.environ["HOME"]) or any(Path.cwd().iterdir()):
+            raise SystemExit("Expected empty monitor fixture home")
+        raise SystemExit(produce_monitor())
     if sys.argv[1:] == ["--legacy-only"]:
         modes = ("legacy",)
     elif len(sys.argv) != 1:

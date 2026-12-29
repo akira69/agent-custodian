@@ -2,6 +2,7 @@
 
 import os
 import stat
+import tempfile
 import time
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from queue_disk_policy import ERRORS, Policy, check_entry, marked, row
 
 START = "<!-- agent-custodian:review:begin -->"
 END = "<!-- agent-custodian:review:end -->"
-BLOCK = f"""{START}
+LEGACY_BLOCK = f"""{START}
 ## Cleanup review
 
 Follow stricter project retention rules. Record the task ID, repository, branch,
@@ -27,6 +28,28 @@ Refresh the Custodian review at handoff. Report unmerged work and separately
 offer local, GitHub, checkout and archive actions. Get explicit approval before removal.
 {END}
 """
+BLOCK = f"""{START}
+## Cleanup review
+
+Follow stricter project retention rules. Find existing checkouts for the
+repository and branch before creating one. Reuse a checkout only when it is
+suitable and idle. Reserve scratch capacity for the expected peak writes.
+Record the task ID, repository, branch, base, worktree and output directory.
+Keep generated output separate from source and unique deliverables. Create
+`.active` before writing and use `.keep` to protect retained output.
+
+Keep known working builds for each target, platform, architecture and channel.
+Record the exact tested build, inventory digest and test time in private
+retention evidence after a successful test. Keep newer failed builds separate
+from known working releases.
+
+After writers stop and delivery is confirmed, record what was delivered, any
+unmerged or unfinished work and how to rebuild or restore it. Only mark
+completed disposable output with `.archive-ready`. Refresh the Custodian review
+at handoff and get separate approval before any removal or archive action.
+{END}
+"""
+
 
 
 def _instructions(policy, repo):
@@ -45,23 +68,39 @@ def _instructions(policy, repo):
         stamp = run_archive.stamp(info)
         old = path.read_bytes()
         text = old.decode("utf-8")
-        if START in text or END in text or "\x00" in text:
+        if "\x00" in text:
+            raise ValueError("Ambiguous project instructions")
+    header = f"--- {'a/AGENTS.md' if old else '/dev/null'}\n+++ b/AGENTS.md\n"
+    method = "append"
+    if START.encode() in old or END.encode() in old:
+        before, found, after = old.partition(LEGACY_BLOCK.encode())
+        if (not found or old.count(START.encode()) != 1 or old.count(END.encode()) != 1
+                or before and not before.endswith(b"\n") or not recovery._plain_metadata(path, info)):
             raise ValueError("Instruction block already present or ambiguous content")
-    # Zero context keeps existing private instructions out of reports.
-    lines = len(old.splitlines())
-    addition = (b"\n" if old and not old.endswith(b"\n") else b"") + (b"\n" if old else b"") + BLOCK.encode()
-    changes = ([""] if old else []) + BLOCK.splitlines()
-    diff = f"--- {'a/AGENTS.md' if old else '/dev/null'}\n+++ b/AGENTS.md\n@@ -{lines},0 +{lines + 1},{len(changes)} @@\n"
+        method = "replace"
+        change = before + BLOCK.encode() + after
+        line = len(before.splitlines()) + 1
+        removed, added = LEGACY_BLOCK.splitlines(), BLOCK.splitlines()
+        diff = header + f"@@ -{line},{len(removed)} +{line},{len(added)} @@\n"
+        diff += "".join("-" + item + "\n" for item in removed)
+    else:
+        # Zero context keeps custom private instructions out of reports.
+        lines = len(old.splitlines())
+        change = (b"\n" if old and not old.endswith(b"\n") else b"") + (b"\n" if old else b"") + BLOCK.encode()
+        added = ([""] if old else []) + BLOCK.splitlines()
+        diff = header + f"@@ -{lines},0 +{lines + 1},{len(added)} @@\n"
     item = row(
         path,
         "agents",
         "ready",
-        "Append project cleanup guidance, preserving existing instructions.",
-        diff=diff + "".join("+" + line + "\n" for line in changes),
+        "Refresh managed cleanup guidance, preserving custom instructions.",
+        diff=diff + "".join("+" + line + "\n" for line in added),
+        method=method,
         inventory=queue_core._digest([identity, old.hex(), stamp]),
         stamp=list(stamp) if stamp else None,
         original_bytes=len(old),
-        recovery="Remove only the appended review block and separator, or truncate to the recorded original size after verifying it.",
+        recovery=("Restore only the previous managed block from the reviewed diff." if method == "replace"
+                  else "Remove only the appended review block and separator, or truncate to the recorded original size after verifying it."),
     )
     item["group"] = str(repo)
     reason = policy.hold(repo)
@@ -74,7 +113,7 @@ def _instructions(policy, repo):
         item.update(status="keep", reason=reason)
     else:
         item["action"] = "update-agents"
-    return item, addition
+    return item, change
 
 
 def _restore(policy, summary):
@@ -167,16 +206,29 @@ def execute(item, policy, recheck):
     with recovery.claim(policy.state, targets):
         recheck()
         if action == "update-agents":
-            fresh, addition = _instructions(Policy(policy.profile), path.parent)
+            fresh, contents = _instructions(Policy(policy.profile), path.parent)
             if fresh != item:
                 raise ValueError("Changed instructions")
+            if item["method"] == "replace":
+                with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+                    staged = Path(directory) / "AGENTS.md"
+                    with staged.open("xb") as stream:
+                        os.fchmod(stream.fileno(), stat.S_IMODE(item["stamp"][-1]))
+                        stream.write(contents)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    if _instructions(Policy(policy.profile), path.parent)[0] != item:
+                        raise ValueError("Changed instructions during staging")
+                    os.replace(staged, path)
+                recovery._sync(path.parent)
+                return {"updated": str(path), "original_bytes": item["original_bytes"]}
             flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW
             if item["stamp"] is None:
                 flags |= os.O_CREAT | os.O_EXCL
             with os.fdopen(os.open(path, flags, 0o600), "ab") as stream:
                 if item["stamp"] and list(run_archive.stamp(os.fstat(stream.fileno()))) != item["stamp"]:
                     raise ValueError("Changed instruction file")
-                stream.write(addition)
+                stream.write(contents)
                 stream.flush()
                 os.fsync(stream.fileno())
             recovery._sync(path.parent)
@@ -207,6 +259,7 @@ def execute(item, policy, recheck):
 
 def retire_cache_file(row, policy, recheck):
     """Allow only the coordinator's typed, enrolled, single-file action."""
+    import build_retention
     import cache_evidence
     import queue_disk
 
@@ -245,6 +298,8 @@ def retire_cache_file(row, policy, recheck):
                 raise ValueError("Cache identity changed before removal")
             if profile.get("_revalidate"):
                 profile["_revalidate"]()
+            build_retention.require(policy.state, path, row.get("build_retention"),
+                                    families=profile.get("build_families", []))
             os.unlink(path.name, dir_fd=parent)
             os.fsync(parent)
         finally:

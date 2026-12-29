@@ -633,7 +633,7 @@ def recheck_cache_file(row, profile):
         raise ValueError("Missing cache file proof")
     fresh = scan(dict(profile, _review_cache={}, _scan_cache={}))
     expected = {k: v for k, v in row.items()
-                if k not in {"id", "fingerprint", "provider", "change", "deferred_until", "worker_revision"}}
+                if k not in {"id", "fingerprint", "provider", "change", "deferred_until", "worker_revision", "build_retention"}}
     if expected not in fresh:
         raise ValueError("Changed cache file evidence")
     return expected
@@ -646,10 +646,15 @@ def apply(row, profile):
         return queue_disk_actions.retire_cache_file(row, Policy(profile), recheck_cache_file)
 
     def recheck(*_):
+        if row["action"] == "quarantine":
+            import build_retention
+
+            build_retention.require(Path(profile["_state"]).parents[1], row["path"], row.get("build_retention"),
+                                    families=profile.get("build_families", []))
         expected = {
             k: v
             for k, v in row.items()
-            if k not in {"id", "fingerprint", "provider", "change", "deferred_until"}
+            if k not in {"id", "fingerprint", "provider", "change", "deferred_until", "build_retention"}
         }
         if not expected.get("action") or expected not in scan(profile):
             raise ValueError("Missing or changed disk evidence")

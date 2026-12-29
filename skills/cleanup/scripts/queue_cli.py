@@ -21,6 +21,13 @@ def register(sub):
     orbit.add_argument("--only", action="append", default=[], help="select one listed graph ID (repeatable)")
     orbit.add_argument("--json", action="store_true", help="print private evidence and eligible paths")
     orbit.add_argument("--apply", metavar="APPROVAL", help="recheck and remove only the exact approved graph batch")
+    build = operations.add_parser("build-inventory", help="print the inventory digest of a tested local build",
+                                  allow_abbrev=False)
+    build.add_argument("--path", type=Path, required=True, help="exact directory of the independently tested build")
+    monitor = operations.add_parser("monitor", help="run an enrolled local advisory storage observation",
+                                    allow_abbrev=False)
+    monitor.add_argument("--profile", type=Path, required=True, help="private local version 1 profile")
+    monitor.add_argument("--json", action="store_true", help="emit a read-only dashboard snapshot")
     capacity = operations.add_parser("capacity", help="estimate peak writes without dispatch", allow_abbrev=False)
     capacity.add_argument("--profile", type=Path, required=True, help="private version 1 JSON profile")
     capacity.add_argument("--request", type=Path, required=True, help="private estimates and reservations")
@@ -197,9 +204,18 @@ def _select_volume(report, volume):
 
 
 def command(opts, state):
+    if opts.operation == "build-inventory":
+        import build_retention
+
+        print(build_retention.inventory_digest(opts.path))
+        return 0
+    if opts.operation == "monitor":
+        import scheduled_review
+
+        return scheduled_review.command(opts, state)
     if opts.operation == "orbit":
         import queue_orbit
-        return queue_orbit.command(opts)
+        return queue_orbit.command(opts, state)
     if opts.operation == "multica-setup":
         import multica_setup
         import run_archive

@@ -112,6 +112,24 @@ class InstallTest(unittest.TestCase):
         )
         self.assertEqual(json.loads(result).get("storage_review", {}).get("version"), 1)
 
+    def test_installed_monitor_uses_private_profile_and_no_queue_state(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        cli = self.home / ".agents/skills/cleanup/scripts/agent_cleanup.py"
+        directory = self.home / "fixture"
+        directory.mkdir()
+        (directory / "asset").write_text("example")
+        profile = self.home / "monitor.json"
+        profile.write_text(json.dumps({"version": 1, "roots": [str(directory)],
+                                       "monitor": {"min_free_bytes": {str(directory): 0}}}))
+        profile.chmod(0o600)
+        result = subprocess.run([sys.executable, "-B", str(cli), "queue", "monitor", "--profile", str(profile), "--json"],
+                                env=self.env, cwd=self.home, capture_output=True, check=False)
+        report = json.loads(result.stdout)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        self.assertEqual(report["monitor"]["version"], 1)
+        self.assertEqual(report["status"], "healthy" if result.returncode == 0 else "incomplete")
+        self.assertFalse((self.home / "state/agent-cleanup/queue").exists())
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -136,7 +154,8 @@ class InstallTest(unittest.TestCase):
                 skill = home / folder / "skills/cleanup"
                 for name in ("SKILL.md", "scripts/agent_cleanup.py", "scripts/run_archive.py",
                              "scripts/recovery.py", "scripts/diagnostics.py", "scripts/inventory.py", "scripts/multica_inventory.py",
-                             "scripts/reporting.py", "scripts/review.py", "scripts/dependency_rebuild.py"):
+                             "scripts/reporting.py", "scripts/review.py", "scripts/dependency_rebuild.py",
+                             "scripts/build_retention.py", "scripts/storage_trends.py", "scripts/scheduled_review.py"):
                     self.assertTrue((skill / name).is_file())
                 self.assertIn(b"0 updated", self.install("--agent", agent).stdout)
                 (skill / "SKILL.md").write_text("custom")

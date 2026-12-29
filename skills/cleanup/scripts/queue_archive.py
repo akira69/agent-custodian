@@ -495,6 +495,10 @@ def _recover(profile, item, fd, key, work):
         if expected is not None and run_archive.stamp(other.lstat()) != retained_stamp:
             raise ValueError("Retained file replaced during verification")
 
+    import build_retention
+
+    build_retention.require(work.parent.parents[1], source, item.get("build_retention"),
+                            families=profile.get("build_families", []))
     run_archive.remove_verified(stamps, state=work.parent.parents[1], recheck=recheck_file)
     _save(receipt, record, "retired", key)
     return {"receipt": str(receipt), "retired": item["path"], "confirmed_freed_bytes": None}
@@ -509,13 +513,19 @@ def apply(row, profile):
             return directory_archive.publish_verified(profile, row, profile.get("_staging"))
         return directory_archive.restore_directory(profile, row, row["destination"],
                                                    portable=row["restore_mode"] == "portable")
+    if row["action"] == "retire":
+        import build_retention
+
+        build_retention.require(Path(profile["_state"]).parents[1], row["path"], row.get("build_retention"),
+                                families=profile.get("build_families", []))
     with _access(profile) as (fd, key, access):
         for item in _review(profile, fd, key, access):
             if item["action"] and all(row.get(k) == v for k, v in item.items()):
                 with tempfile.TemporaryDirectory(dir=profile["_state"]) as tmp:
                     if item["action"] == "archive":
                         return _archive(profile, item, fd, key, Path(tmp))
-                    return _recover(profile, item, fd, key, Path(tmp))
+                    return _recover(profile, dict(item, build_retention=row.get("build_retention")),
+                                    fd, key, Path(tmp))
     raise ValueError("Archive action unavailable or evidence changed")
 
 

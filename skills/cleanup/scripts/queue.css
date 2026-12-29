@@ -195,3 +195,6 @@ pre {background:#f0f4f3;color:var(--vscode-foreground);padding:.9em;border-radiu
 .project-volume { border-block-end: 1px solid var(--vscode-panel-border, #667080); padding-block: .5rem; }
 .project-volume h3, .project-volume p { margin: .2rem 0; }
 .project-evidence { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#monitor-view li{margin-block:.4em;overflow-wrap:anywhere}
+#monitor-view section{margin-block:1.5em}

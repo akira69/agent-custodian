@@ -29,6 +29,7 @@ ACTIONS = {
     "worker": set(),
 }
 REMOTE = {"remove-remote", "restore-remote"}
+BUILD_MUTATIONS = {"quarantine", "retire-cache-file", "retire", "remove-worktree"}
 PATH_LISTS = {"roots", "repositories", "generated_roots", "protected_paths", "managed_roots", "task_roots"}
 LISTS = PATH_LISTS | {"github_repositories", "protected_branches"}
 LIFETIME = 900
@@ -109,7 +110,7 @@ def _path(value):
 def load_profile(path):
     _outside_repo(path)
     profile = _read(path)
-    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "directory_archives", "worker_roots", "cache_files", "dependency_rebuilds", "dependency_reviews", "build_reviews", "worker_reviews", "worker_release", "multica_connection", "worker_scratch_layout"}
+    if (profile.keys() - LISTS - {"version", "bases", "min_bytes", "multica", "archive", "directory_archives", "worker_roots", "cache_files", "dependency_rebuilds", "dependency_reviews", "build_reviews", "worker_reviews", "worker_release", "multica_connection", "worker_scratch_layout", "build_families", "monitor"}
             or type(profile.get("version")) is not int or profile["version"] != 1
             or type(profile.get("min_bytes", 0)) is not int or profile.get("min_bytes", 0) < 0
             or not isinstance(profile.get("multica", False), bool)):
@@ -178,6 +179,16 @@ def load_profile(path):
     if "directory_archives" in profile:
         import directory_evidence
         directory_evidence.validate(profile)
+    if "build_families" in profile:
+        import build_retention
+
+        build_retention.validate(profile["build_families"],
+                                 profile["roots"] + profile["repositories"] + profile["generated_roots"]
+                                 + profile["task_roots"] + profile["managed_roots"])
+    if "monitor" in profile:
+        import scheduled_review
+
+        scheduled_review.validate(profile["monitor"])
     return profile
 
 
@@ -234,6 +245,14 @@ def _finding(source, raw, profile):
                 reason = "Protected or managed path"
         if reason:
             row.update(status="keep", reason=reason, action="", savings=0, owner_eligible=False)
+    retention = profile.get("_build_retention")
+    if retention and row["path"] and (source != "git" or row["action"] == "remove-worktree"):
+        protection = retention.inspect(row["path"])
+        if protection:
+            row["build_retention"] = protection
+            if protection["decision"] == "protect" and row["action"] in BUILD_MUTATIONS:
+                row.update(status="keep", reason="Build retention: " + ", ".join(protection["reasons"]),
+                           action="", savings=0, owner_eligible=False)
     row["fingerprint"] = _digest(row)
     return row
 
@@ -287,6 +306,10 @@ def _collect(profile):
 
 
 def _providers(profile):
+    import build_retention
+
+    state = Path(profile["_state"]).parents[1]
+    profile = dict(profile, _build_retention=build_retention.Snapshot(state, profile.get("build_families", [])))
     items, sources = [], {}
     for source in ACTIONS:
         if source == "worker" and not profile.get("_multica_live"):
@@ -539,6 +562,8 @@ def _apply(root, profile, scope, opts):
             # Direct providers compare only fields that their own scan can reproduce.
             item = dict(row)
             item.pop("worker_revision", None)
+            if opts.action not in BUILD_MUTATIONS:
+                item.pop("build_retention", None)
             active = dict(profile, _queue_actions=True, _expires=plan["expires"],
                           _staging=stage, _archive_progress=archive_progress, _revalidate=revalidate_profile)
             if profile.get("worker_roots"):

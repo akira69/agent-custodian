@@ -188,3 +188,58 @@ Check the private log and current JSON after the first run. A daily scan updates
 The optional `storage_review` block ranks the same findings shown by the terminal and offline viewers. It records filesystem pressure, project attribution, hold reasons, gaps, estimated recoverable bytes and the next review step. The existing provider findings, approval expiry and recovery requirements still govern actions. Choose a finding ID from a fresh scan when starting a separate preview.
 
 Earlier version 1 reports still open through **Agent Custodian · Show Cleanup Review**. To return to 1.4.4, retain private evidence and receipts, use the previous CLI and viewer, and remove optional `dependency_reviews` and `build_reviews` entries from a copy of the profile for that version. Keep the original profile privately if you plan to resume the comparison. Check that a fresh read-only scan and a historical snapshot both open before resuming your workflow.
+
+## Protect working builds by family
+
+Use one versioned build directory per child of an explicitly enrolled family root. Separate targets, release channels, platforms and architectures into disjoint roots. The optional `build_families` profile field takes the same list as the owner's private enrollment below. A family declared only in the profile stays held until enrollment matches.
+
+To opt in, create the owner-private directory `build-retention` under `${XDG_STATE_HOME:-$HOME/.local/state}/agent-cleanup`. Set the directory mode to `0700` and create `families.json` inside with mode `0600`. The state file is the enrollment used by standalone and queue paths. Keep it and the success records outside source trees. An unreadable or invalid enrollment holds affected cleanup, and a missing file in the enrolled directory holds all cleanup until the configuration is repaired. Profiles without build retention continue to work when there is no enrollment.
+
+```json
+{
+  "version": 1,
+  "build_families": [
+    {
+      "project": "editor",
+      "target": "desktop",
+      "platform": "linux",
+      "architecture": "x64",
+      "channel": "stable",
+      "root": "/home/operator/builds/editor-linux-stable",
+      "keep_count": 3,
+      "min_days": 14,
+      "success_record": "/home/operator/private/editor-linux-stable.json"
+    }
+  ]
+}
+```
+
+After independently testing a build, record the UTC test time and the inventory digest while the tested output is still unchanged. The digest command prints local evidence only and runs no build or tests.
+
+```sh
+/usr/bin/python3 -B /home/operator/.agents/skills/cleanup/scripts/agent_cleanup.py queue build-inventory \
+  --path /home/operator/builds/editor-linux-stable/build-042
+```
+
+The owner-private success record (`0600`) has this shape. Insert the actual digest and time from the independent test.
+
+```json
+{
+  "version": 1,
+  "family": {
+    "project": "editor",
+    "target": "desktop",
+    "platform": "linux",
+    "architecture": "x64",
+    "channel": "stable",
+    "root": "/home/operator/builds/editor-linux-stable"
+  },
+  "path": "/home/operator/builds/editor-linux-stable/build-042",
+  "inventory_digest": "INSERT_TESTED_INVENTORY_DIGEST",
+  "tested_at": "2026-12-29T07:30:00+00:00"
+}
+```
+
+Keep the newest two or more builds, all builds at their cutoff timestamp, builds within the age floor of seven days or more, the last tested build, and existing holds. Version ordering uses direct build-directory modification times. Keep failed attempts in their own directories. Stale records, unknown ownership, changed tested contents and unverified inventories hold the family. To pin a later independently tested build, replace the private success record at the enrolled location. Any pending action needs a fresh review after the evidence changes. An older build outside these floors still needs the normal action-specific evidence and approval.
+
+The guidance offered through `update-agents` explains checkout discovery, safe reuse, scratch reservation, active markers and tested-build handoff. Review its diff and approve it separately. A previously generated, unmodified managed block can be refreshed. Custom text outside it stays in place. Copy the current [monitoring and rollback instructions](reports.md#local-storage-monitor) into private operating notes as needed.
