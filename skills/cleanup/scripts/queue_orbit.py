@@ -264,6 +264,8 @@ def review(opts, stack):
                 if opts.apply is not None:
                     stack.enter_context(graph.pop_all())
                     plans[number] = (repo, root, missing, files, stamp(lock_stat))
+            if checkout(repo, root) != missing:
+                raise ValueError("Checkout identity changed during graph review")
             evidence = [
                 missing,
                 stamp(lock_stat),
@@ -275,6 +277,19 @@ def review(opts, stack):
         except (OSError, ValueError) as exc:
             row["reason"] = exc.strerror if isinstance(exc, OSError) else str(exc)
             held.append(row)
+    if eligible and opts.apply is None:
+        try:
+            busy = busy_paths(owner, var)
+        except (OSError, ValueError):
+            busy = {row["id"] for row in eligible}
+        available_graphs = []
+        for row in eligible:
+            if row["id"] in busy:
+                held.append({"id": row["id"], "checkout": row["checkout"], "cache": row["cache"],
+                             "reason": "Activity changed or visibility was lost during review"})
+            else:
+                available_graphs.append(row)
+        eligible = available_graphs
     eligible.sort(key=lambda r: (-r["allocated_bytes"], r["id"]))
     if version != stamp(manifest.stat()):
         raise ValueError("Orbit manifest changed during review")
@@ -333,7 +348,11 @@ def available(path):
     return info.f_bavail * info.f_frsize
 
 
-def command(opts):
+def command(opts, state=None):
+    import build_retention
+
+    if state is None:
+        from agent_cleanup import STATE_DIR as state
     if not sys.platform.startswith("linux"):
         raise ValueError("Orbit review requires Linux process and mount checks")
     now = int(time.time())
@@ -342,6 +361,21 @@ def command(opts):
         raise ValueError("expired Orbit preview")
     with ExitStack() as stack:
         result, plans, version = review(opts, stack)
+        retention = build_retention.Snapshot(state)
+        build_proofs = {}
+        eligible = []
+        for row in result["eligible"]:
+            proof = retention.inspect(row["cache"])
+            if proof and proof["decision"] == "protect":
+                result["held"].append(dict(
+                    row, reason="Build retention protects this cache or an enrolled build below it"
+                ))
+                plans.pop(row["id"], None)
+            else:
+                eligible.append(row if proof is None else dict(row, build_retention=proof))
+                build_proofs[row["id"]] = proof
+        result["eligible"] = eligible
+        result["allocated_bytes"] = sum(row["allocated_bytes"] for row in eligible)
         scope = [
             queue_batch.host(),
             issued,
@@ -389,6 +423,7 @@ def command(opts):
                 try:
                     if version != stamp(manifest.stat()):
                         raise ValueError("Orbit manifest changed")
+                    build_retention.require(state, var / number, build_proofs[number])
                     remove_graph(fd, number, plan)
                 except (OSError, ValueError) as exc:
                     raise ValueError(
@@ -397,6 +432,14 @@ def command(opts):
                     ) from exc
                 result["removed"].append(number)
             result.update(approval=None, free_change_bytes=available(var) - before)
+    if opts.apply is None:
+        import queue_worker
+
+        checked = {row["checkout"] for row in result["eligible"]}
+        result["worker_correlation"] = queue_worker.correlate(
+            [*result["eligible"], *result["held"]], (), (),
+            lambda path: [] if path in checked else None,
+        )
     if opts.json:
         print(json.dumps(result, sort_keys=True))
     else:
@@ -415,6 +458,8 @@ def command(opts):
                 json.dumps(row["checkout"]),
             )
         print("Allocated bytes", result["allocated_bytes"])
+        if result.get("worker_correlation"):
+            print("Worker correlation held pending a trusted record of exact checkout retirement.")
         if result["approval"]:
             print(
                 "Preview valid for 15 minutes. After approval repeat with --apply",

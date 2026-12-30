@@ -5,13 +5,16 @@ Run only in a disposable local extraction.
 """
 
 import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 from xml.parsers import expat
 from zipfile import ZipFile
 
@@ -55,7 +58,32 @@ def produce(case, mode):
     return cli.main(args)
 
 
-def run(folder, *args, output=None):
+def produce_monitor(clock_reversal=False):
+    home = Path.cwd()
+    root = home / "builds"
+    root.mkdir()
+    (root / "artifact").write_bytes(b"synthetic monitor fixture")
+    profile = home / "monitor-profile.json"
+    profile.write_text(json.dumps({"version": 1, "roots": [str(root)],
+                                   "monitor": {"min_free_bytes": {str(root): 0}}}))
+    profile.chmod(0o600)
+    sys.path.insert(0, str(ROOT / "skills/cleanup/scripts"))
+    import agent_cleanup as cli
+
+    command = ["queue", "monitor", "--profile", str(profile), "--json"]
+    if not clock_reversal:
+        return cli.main(command)
+    first = io.StringIO()
+    with redirect_stdout(first):
+        code = cli.main(command)
+    if code:
+        return 77 if code == 1 else code
+    previous = json.loads(first.getvalue())["monitor"]["last_observation"]
+    with patch("scheduled_review.time.time", return_value=previous - 60):
+        return cli.main(command)
+
+
+def run(folder, *args, output=None, allowed=(0,)):
     env = {
         key: os.environ[key] for key in ("SystemRoot", "WINDIR", "SystemDrive") if key in os.environ
     }
@@ -70,7 +98,10 @@ def run(folder, *args, output=None):
     ):
         env[key] = str(folder)
     env["PATH"] = str(folder)
-    subprocess.run(args, cwd=folder, env=env, stdout=output, check=True, timeout=30)  # noqa: S603 - local test tools, no shell
+    result = subprocess.run(args, cwd=folder, env=env, stdout=output, check=False, timeout=30)  # noqa: S603
+    if result.returncode not in allowed:
+        result.check_returncode()
+    return result.returncode
 
 
 def check(base, modes):
@@ -126,6 +157,13 @@ def check(base, modes):
     harness.mkdir()
     suites = ("multica.test.js", "dashboard.test.js", "queueView.test.js", "approval.test.js", "receipt.test.js",
               "verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js")
+    with tempfile.TemporaryDirectory() as home, (base / "monitor.json").open("xb") as output:
+        run(Path(home), *python, TEST / "packaged.py", "--monitor-fixture", output=output, allowed=(0, 1))
+    reversed_monitor = base / "monitor-clock.json"
+    with tempfile.TemporaryDirectory() as home, reversed_monitor.open("xb") as output:
+        code = run(Path(home), *python, TEST / "packaged.py", "--monitor-clock-fixture", output=output, allowed=(1, 77))
+    if code == 77:
+        reversed_monitor.unlink()
     for name in ("host.js", "sample.json", *suites):
         shutil.copyfile(TEST / name, harness / name)
     run(base, node, "--test", *(harness / name for name in suites))
@@ -146,6 +184,10 @@ if __name__ == "__main__":
         if Path.cwd() != Path(os.environ["HOME"]) or any(Path.cwd().iterdir()):
             raise SystemExit("Expected empty fixture home")
         raise SystemExit(produce(*sys.argv[1:]))
+    if sys.argv[1:] in (["--monitor-fixture"], ["--monitor-clock-fixture"]):
+        if Path.cwd() != Path(os.environ["HOME"]) or any(Path.cwd().iterdir()):
+            raise SystemExit("Expected empty monitor fixture home")
+        raise SystemExit(produce_monitor(clock_reversal=sys.argv[1] == "--monitor-clock-fixture"))
     if sys.argv[1:] == ["--legacy-only"]:
         modes = ("legacy",)
     elif len(sys.argv) != 1:

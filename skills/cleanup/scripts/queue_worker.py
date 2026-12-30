@@ -16,6 +16,30 @@ import worker_roots
 RELEASE_HOLD = "Multica has no independent current owner release bound to this run and checkout identity"
 
 
+def correlate(graphs, jobs, retired, activity):
+    """Hold worker associations until a verified retirement producer exists.
+
+    Worker histories and serialized claims cannot establish the former
+    checkout's identity, even if its path and run happen to agree. Preserve
+    the review boundary for a future producer that can authenticate a receipt.
+    """
+    result = {}
+    for graph in graphs:
+        reasons = ["missing_trusted_retirement"]
+        try:
+            clear = callable(activity) and activity(graph["checkout"]) == []
+        except (OSError, ValueError):
+            clear = False
+        if not clear:
+            reasons.append("activity_unverified_or_present")
+        result[graph["id"]] = {
+            "run_id": "",
+            "reason_codes": reasons,
+            "next_check": "Keep worker-linked graphs until a trusted retirement record proves the exact checkout identity.",
+        }
+    return result
+
+
 def require_release(action, row, job, worker, release_provider, now):
     """Require complete service evidence for actions. A signed review alone cannot pass this gate."""
     if (action not in {"archive-checkout", "restore-checkout", "retire-checkout"}

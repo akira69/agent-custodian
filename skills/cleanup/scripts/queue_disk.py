@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import os
+import shutil
 import stat
 import time
 from collections import defaultdict
@@ -16,6 +17,7 @@ import recovery
 import run_archive
 import storage_space
 from queue_disk_policy import (
+    ACTIVITY_ENTRIES,
     ERRORS,
     HOLDS,
     MODELS,
@@ -61,6 +63,7 @@ def _duplicates(policy, sizes):
     hints = {} if fresh else queue_core._read(cache, {})
     verified = {}
     remaining = policy.profile.get("_hash_budget", HASH_BUDGET)
+    metrics = policy.profile.get("_review_cache", {}).get("scan_metrics")
     for size, files in sorted(sizes.items(), reverse=True):
         if len(files) < 2:
             continue
@@ -82,6 +85,8 @@ def _duplicates(policy, sizes):
                 except ERRORS:
                     yield row(path, "unverified", "unknown", "Changed or unreadable duplicate candidate")
                     continue
+                if metrics is not None:
+                    metrics["bytes_hashed"] += size
             verified[key] = sha
             matches[sha].append((path, allocated))
         for sha, copies in matches.items():
@@ -104,6 +109,8 @@ def _duplicates(policy, sizes):
                     duplicate_bytes=sum(allocations) - max(allocations),
                     uncertainty=UNCERTAIN,
                 )
+    if "_review_cache" in policy.profile:
+        policy.profile["_review_cache"]["hash_remaining"] = remaining
     if not fresh and hints != verified:
         queue_core._write(cache, verified)
 
@@ -262,6 +269,13 @@ class _Storage:
         policy.projects = {p for p in policy.projects if not any(p.is_relative_to(w) for w in workers)}
         review = policy.profile.get("_review_cache")
         self.measurements = review.setdefault("measurements", {}) if review is not None else None
+        self.usage = review.setdefault("usage", {}) if review is not None else None
+        self.metrics = review.setdefault("scan_metrics", {"files_visited": 0, "bytes_hashed": 0}) if review is not None else None
+        self.build_candidates = {}
+        self.build_path = None
+        self.unreal_projects = {}
+        self.build_references = {Path(r["path"]): r for r in policy.profile.get("build_reviews", ())}
+        self.scope = review.setdefault("scope_measurements", {}) if review is not None and policy.profile.get("_storage_review") else None
         self.dependencies_only = dependencies_only
         self.rows = []
         self.dirs = set()
@@ -283,9 +297,12 @@ class _Storage:
     def _directory(self, path, names, parent):
         name = path.name
         policy = self.policy
-        if parent and parent["kind"] == "cache" and path not in policy.outputs | policy.tasks:
+        in_cache = parent and parent["kind"] == "cache" and path not in policy.outputs | policy.tasks
+        if in_cache and path not in policy.roots | policy.projects:
             return parent
-        if name == "workdir" and any(
+        if in_cache:
+            result = row(path, "storage", "investigate", "Inspected files in an enrolled directory")
+        elif name == "workdir" and any(
             path.is_relative_to(p) and len(path.relative_to(p).parts) in (2, 3) for p in policy.tasks
         ):
             result = row(
@@ -340,6 +357,12 @@ class _Storage:
         return result
 
     def _file(self, path, info, owner):
+        build = self.build_path
+        if self.scope is not None and self.build_references.get(path, {}).get("kind") == "installer":
+            build = path
+            self.build_candidates[path] = {"category": "installer", "info": info, "problems": set()}
+        if self.metrics is not None:
+            self.metrics["files_visited"] += 1
         key = (info.st_dev, info.st_ino)
         if info.st_nlink > 1:
             owner["hardlinks"] = True
@@ -353,6 +376,8 @@ class _Storage:
             if private is not None:
                 observation["shared"] = allocated - private
             self.measurements[str(path)] = owner["path"], observation
+            if build is not None:
+                self.scope.setdefault(str(build), []).append(observation)
         if allocated < info.st_size:
             owner["sparse_or_unknown"] = True
         owner["bytes"] += allocated
@@ -377,7 +402,7 @@ class _Storage:
     def _walk(self, path, info, parent=None):
         key = (info.st_dev, info.st_ino)
         if key in self.dirs:
-            self.policy.pins.add(path)
+            self.policy.pin(path)
             return
         self.dirs.add(key)
         if not stat.S_ISDIR(info.st_mode) or (parent is None and path.resolve() != path):
@@ -391,28 +416,65 @@ class _Storage:
                 handle, current = path, path.lstat()
             if not os.path.samestat(current, info) or not stat.S_ISDIR(current.st_mode):
                 raise ValueError("Directory changed during scan")
+            if self.usage is not None and parent is None and str(info.st_dev) not in self.usage:
+                try:
+                    if isinstance(handle, int) and hasattr(os, "fstatvfs"):
+                        usage = os.fstatvfs(handle)
+                        free = usage.f_bavail * usage.f_frsize
+                        capacity = usage.f_blocks * usage.f_frsize
+                    else:
+                        usage = shutil.disk_usage(path)
+                        free, capacity = usage.free, usage.total
+                        if not os.path.samestat(path.lstat(), current) or path.resolve() != path:
+                            raise ValueError("Changed volume path")
+                    if 0 <= free <= capacity and capacity > 0:
+                        self.usage[str(info.st_dev)] = {"free": free, "capacity": capacity}
+                except ERRORS:
+                    pass
             with os.scandir(handle) as listing:
                 entries = sorted(listing, key=lambda e: e.name)
+            opened.callback(setattr, self, "build_path", self.build_path)
             self._children(path, info, parent, entries, handle if isinstance(handle, int) else None)
 
     def _children(self, path, info, parent, entries, directory):
+        build = self.build_path
         names = {e.name for e in entries}
+        if self.scope is not None and not self.dependencies_only:
+            import build_evidence
+            descriptors = sorted(name for name in names if name.endswith(".uproject"))
+            if descriptors:
+                self.unreal_projects[path] = path / descriptors[0] if len(descriptors) == 1 else None
+            kind = build_evidence.category(path, path.parent in self.unreal_projects)
+            if kind:
+                if build is not None:
+                    self.build_candidates[build]["problems"].add("Nested build review boundary")
+                self.build_path = build = path
+                self.build_candidates[path] = {
+                    "category": kind, "info": info, "problems": set(),
+                    "descriptor": self.unreal_projects.get(path.parent),
+                }
+                if kind == "unreal-intermediate":
+                    self.build_candidates[path]["identities"] = {(info.st_dev, info.st_ino)}
+        candidate = self.build_candidates.get(build)
         owner = {} if self.dependencies_only else self._directory(path, names, parent)
         owner["volume"] = str(info.st_dev)
-        if self.measurements is not None and names & HOLDS:
+        if candidate is not None and names & HOLDS:
+            candidate["problems"].add("Retention or activity marker inside the build scope")
+        if self.measurements is not None and not self.policy.profile.get("_space") and names & HOLDS:
             if owner is parent:
                 owner = row(path, "boundary", "keep", "Retention marker")
                 owner["volume"] = str(info.st_dev)
                 self.rows.append(owner)
             owner.update(status="keep", reason="Active or held output. Check the retention marker.")
-            self.policy.pins.add(path)
+            self.policy.gap(path, vendor_marker=names & HOLDS == {".keep"})
             self.policy.excluded.add(path)
-            self.policy.dependency_gap = True
             return
         for entry in entries:
             child = path / entry.name
             if child in self.mounts:
-                self.policy.pins.add(child)
+                if candidate is not None:
+                    candidate["problems"].add("Build crosses a mount boundary")
+                self.policy.pin(child)
                 self.rows.append(row(child, "boundary", "keep", "Separate mount or filesystem alias"))
                 continue
             try:
@@ -421,6 +483,17 @@ class _Storage:
                 # Windows DirEntry metadata can omit device, file ID and link count.
                 # Fetch those from the path without following the final link.
                 st = child.lstat() if os.name == "nt" else entry.stat(follow_symlinks=False)
+                if candidate is not None and candidate["category"] == "unreal-intermediate":
+                    import storage_unreal
+                    identities = candidate["identities"]
+                    if len(identities) < ACTIVITY_ENTRIES:
+                        identities.add((st.st_dev, st.st_ino))
+                    else:
+                        candidate["problems"].add("Build identity inventory limit exceeded")
+                    try:
+                        storage_unreal.check_cache_member(child, st, build)
+                    except ValueError as exc:
+                        candidate["problems"].add(str(exc))
                 if entry.name == ".git" and (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
                     self.policy.git_markers.add(child)
                 if stat.S_ISLNK(st.st_mode):
@@ -429,7 +502,7 @@ class _Storage:
                         if directory is not None
                         else os.readlink(child)
                     )
-                    self.policy.pins.add(Path(os.path.abspath(path / target)))
+                    self.policy.pin(Path(os.path.abspath(path / target)), origin=child)
                 if entry.name in HOLDS:
                     owner.update(status="keep", reason="Active, held or shared output")
                     continue
@@ -440,15 +513,18 @@ class _Storage:
                 ):
                     continue
                 if st.st_dev != info.st_dev or getattr(st, "st_file_attributes", 0) & 0x400:
-                    self.policy.pins.add(child)
+                    if candidate is not None:
+                        candidate["problems"].add("Build crosses a filesystem boundary")
+                    self.policy.pin(child)
                     self.rows.append(row(child, "boundary", "keep", "Separate filesystem or redirected path"))
                 elif stat.S_ISDIR(st.st_mode) and not recovery.database_kind(entry.name):
                     self._walk(child, st, owner)
                 elif not self.dependencies_only and stat.S_ISREG(st.st_mode):
                     self._file(child, st, owner)
             except ERRORS:
-                self.policy.dependency_gap = True
-                self.policy.pins.add(child)
+                if candidate is not None:
+                    candidate["problems"].add("Build entry unavailable")
+                self.policy.gap(child)
                 self.rows.append(row(child, "unavailable", "unknown", "Cannot inspect entry. Check access."))
 
     def collect(self, *, outputs_only=False):
@@ -464,7 +540,7 @@ class _Storage:
             try:
                 info = root.lstat()
                 if stat.S_ISLNK(info.st_mode):
-                    policy.pins.add(Path(os.path.abspath(root.parent / os.readlink(root))))
+                    policy.pin(Path(os.path.abspath(root.parent / os.readlink(root))))
                     self.rows.append(row(root, "alias", "keep", "Linked scan root skipped"))
                     continue
                 if sensitive(root.name):
@@ -473,8 +549,7 @@ class _Storage:
                 if (info.st_dev, info.st_ino) not in self.dirs:
                     self._walk(root, info)
             except ERRORS:
-                policy.dependency_gap = True
-                policy.pins.add(root)
+                policy.gap(root)
                 self.rows.append(
                     row(
                         root,
@@ -499,6 +574,9 @@ class _Storage:
         if outputs_only:
             return [r for r in self.rows if r["kind"] == "generated"]
         self.rows.extend(_duplicates(policy, self.sizes))
+        if self.scope is not None and (self.build_candidates or self.build_references):
+            import build_evidence
+            build_evidence.finish(policy, self.build_candidates, self.build_references, self.rows)
         return self.rows
 
 
@@ -523,7 +601,7 @@ def dependencies(profile):
 def scan(profile):
     import queue_disk_actions
 
-    if profile.get("cache_files") and "_review_cache" not in profile:
+    if (profile.get("cache_files") or profile.get("dependency_rebuilds")) and "_review_cache" not in profile:
         profile = dict(profile, _review_cache={})
     policy = Policy(profile)
     storage = _Storage(policy)
@@ -531,6 +609,9 @@ def scan(profile):
     if storage.measurements is not None:
         import queue_space
         rows = queue_space.profile_findings(policy, storage.measurements, rows)
+        if profile.get("_storage_review") and profile.get("dependency_reviews"):
+            import dependency_evidence
+            dependency_evidence.discover(policy, rows)
         if profile.get("_queue_actions"):
             for item in rows:
                 if (item["kind"] == "cache-review" and item["status"] == "investigate"
@@ -539,6 +620,9 @@ def scan(profile):
                                 reason="Exact cache file and independent recovery verified")
     if "_scan_cache" in profile:
         profile["_scan_cache"].update(policy=policy, generated=[r for r in rows if r["kind"] == "generated"])
+    if profile.get("_queue_actions") and profile.get("dependency_rebuilds"):
+        import dependency_rebuild
+        rows.extend(dependency_rebuild.offers(policy, rows))
     rows.extend(queue_disk_actions.offers(policy))
     return rows
 
@@ -549,7 +633,7 @@ def recheck_cache_file(row, profile):
         raise ValueError("Missing cache file proof")
     fresh = scan(dict(profile, _review_cache={}, _scan_cache={}))
     expected = {k: v for k, v in row.items()
-                if k not in {"id", "fingerprint", "provider", "change", "deferred_until", "worker_revision"}}
+                if k not in {"id", "fingerprint", "provider", "change", "deferred_until", "worker_revision", "build_retention"}}
     if expected not in fresh:
         raise ValueError("Changed cache file evidence")
     return expected
@@ -562,13 +646,20 @@ def apply(row, profile):
         return queue_disk_actions.retire_cache_file(row, Policy(profile), recheck_cache_file)
 
     def recheck(*_):
+        if row["action"] == "quarantine":
+            import build_retention
+
+            build_retention.require(Path(profile["_state"]).parents[1], row["path"], row.get("build_retention"),
+                                    families=profile.get("build_families", []))
         expected = {
             k: v
             for k, v in row.items()
-            if k not in {"id", "fingerprint", "provider", "change", "deferred_until"}
+            if k not in {"id", "fingerprint", "provider", "change", "deferred_until", "build_retention"}
         }
         if not expected.get("action") or expected not in scan(profile):
             raise ValueError("Missing or changed disk evidence")
+        if profile.get("_revalidate"):
+            profile["_revalidate"]()
         return expected
 
     return queue_disk_actions.execute(recheck(), Policy(profile), recheck)

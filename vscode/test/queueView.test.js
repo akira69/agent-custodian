@@ -72,3 +72,94 @@ test('Orbit review shows only escaped display fields and never offers removal',(
     {eligible:[{...row,allocated_bytes:-1}]},{held:[{...row,reason:'busy'}]}])
     assert.throws(()=>queueDashboard(JSON.stringify({...preview,...bad})))
 })
+
+test('packaged and standalone storage reviews preserve ordered IDs and totals safely',()=>{
+  const {queueDashboard} = require('../dashboard')
+  const {existsSync} = require('node:fs')
+  const {join} = require('node:path')
+  const shipped = join(__dirname,'../queue.js')
+  const {projectReview} = require(existsSync(shipped) ? shipped : '../../skills/cleanup/scripts/queue.js')
+  const hostile = '</script><img src=x>'
+  const rows = ['b','a'].map((letter,i)=>({
+    finding_id:letter.repeat(20),project:'/fixture/'+hostile, path:'/fixture/'+letter,
+    filesystem_id:i?'outer':'inner', filesystems:[i?'outer':'inner'], category:'cache-review',
+    disposition:i?'hold':'rebuildable',reason_codes:[],gaps:[],holds:[],allocated_bytes:4096,
+    shared_bytes:0,estimated_bytes:i?null:4096,recovery:'',next_check:'Review build evidence',
+    duplicate_bytes:0,provider_savings:0
+  }))
+  const volumes = rows.map((row,i)=>({
+    filesystem_id:row.filesystem_id,free_bytes:i?50:5,capacity_bytes:100,free_fraction:i?.5:.05,
+    allocated_bytes:4096,estimated_bytes:i?0:4096,unknown_estimates:i,shared_bytes:0,
+    archive_bytes:0,held_bytes:i?4096:0,provider_savings:0
+  }))
+  const report = {...sample,partial:true,items:rows.map(row=>({...sample.items[0],id:row.finding_id})),
+    storage_review:{version:1,rows,volumes}}
+  const html = queueDashboard(JSON.stringify(report))
+  const embedded = JSON.parse(html.match(/<script type="application\/json" id="report">(.*?)<\/script>/s)[1])
+  assert.equal(embedded.advisory,true)
+  assert.ok(!html.includes(hostile))
+  assert.deepEqual(projectReview(embedded),projectReview(report))
+  assert.deepEqual(projectReview(embedded).rows.map(r=>r.finding_id),['b'.repeat(20),'a'.repeat(20)])
+  assert.equal(projectReview(embedded).volumes[0].estimated_bytes,4096)
+  assert.equal(projectReview(embedded,'outer').rows.length,1)
+  for (const bad of [{finding_id:'x'.repeat(20)}, {allocated_bytes:-1}, {disposition:'execute'}]) {
+    assert.throws(()=>queueDashboard(JSON.stringify({...report,
+      storage_review:{...report.storage_review,rows:[{...rows[0],...bad},rows[1]]}})))
+  }
+})
+
+const emptyMonitor = {
+  version:1,status:'incomplete',sampled_at:1750000000,last_observation:null,
+  coverage:{complete:false,reason:'monitor_unavailable'}, alerts:[], projects:[], volumes:[], retention:[]
+}
+
+test('monitor snapshots open with no action controls and invalid monitor rows fail closed',()=>{
+  const {queueDashboard} = require('../dashboard')
+  const monitor = {...emptyMonitor,retention:[{family:'<script>demo',reasons:['working_build_unverified'],working_build:null}]}
+  const report = {...sample,monitor,items:[],partial:true,advisory:true,github:false}
+  const html = queueDashboard(JSON.stringify(report))
+  assert.match(html,/id="monitor-view"/)
+  assert.doesNotMatch(html,/id="basket"|id="filters"|<script>demo/)
+  assert.throws(()=>queueDashboard(JSON.stringify({...report,items:sample.items})))
+  assert.throws(()=>queueDashboard(JSON.stringify({...report,monitor:{...monitor,alerts:[{
+    kind:'free',event:'raised',active:true,subject:'/private/path'
+  }]}})))
+})
+
+test('an incomplete monitor shows the last successful observation when the clock moved backwards',()=>{
+  const {queueDashboard} = require('../dashboard')
+  const monitor = {...emptyMonitor,last_observation:emptyMonitor.sampled_at+1}
+  const report = {...sample,monitor,items:[],partial:true,advisory:true,github:false}
+  assert.ok(queueDashboard(JSON.stringify(report)).includes('id="monitor-view"'))
+  assert.throws(()=>queueDashboard(JSON.stringify({...report,partial:false,monitor:{
+    ...monitor,status:'healthy',coverage:{complete:true,reason:'',roots:1,entries:1}
+  }})))
+})
+
+const {existsSync,readFileSync} = require('node:fs')
+const {join} = require('node:path')
+for (const [filename, title] of [
+  ['monitor.json','real monitor output'],
+  ['monitor-clock.json','real clock-reversal output']
+]) {
+  const monitorFixture = join(process.cwd(),filename)
+  test('Show Cleanup Review opens '+title+' from the installed VSIX', {skip:!existsSync(monitorFixture)}, ()=>{
+    const h = host(register)
+    h.doc.text = readFileSync(monitorFixture,'utf8')
+    const report = JSON.parse(h.doc.text)
+    if (filename==='monitor-clock.json') {
+      assert.equal(report.monitor.coverage.reason,'clock_reversed')
+      assert.equal(report.partial,true)
+      assert.ok(report.monitor.last_observation>report.monitor.sampled_at)
+    }
+    h.api.ViewColumn = {Beside:2}
+    const panel = {webview:{},onDidDispose(){},dispose(){}}
+    h.api.window.createWebviewPanel = () => panel
+    h.commands['agentCustodian.showQueue']()
+    assert.deepEqual(h.warnings,[])
+    assert.match(panel.webview.html,/id="monitor-view"/)
+    assert.doesNotMatch(panel.webview.html,/id="basket"|command:/)
+    const data = JSON.parse(panel.webview.html.match(/<script type="application\/json" id="report">(.*?)<\/script>/s)[1])
+    assert.deepEqual(data.monitor,report.monitor)
+  })
+}

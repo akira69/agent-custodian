@@ -1,5 +1,25 @@
 # Agent Custodian changelog
 
+## 1.7.0 · 2026-12-29
+
+- Protect enrolled working builds by family in local reviews and apply-time checks. Standalone purge checks the original path and current holds before permanent removal.
+- Run steady-state local storage monitoring with private, bounded history. Compare project growth and free-space changes independently and report local warning transitions without creating approvals.
+- Check nested Mac app builds and staging copies before packaging. Review tested-build proof, repeated outputs and rising allocation without granting cleanup approval.
+- Open monitor JSON in Show Cleanup Review. Review refreshed project instructions separately before changing a managed guidance block.
+
+## 1.6.0 · 2026-12-29
+
+- Archive each enrolled Linux release directory or standalone Git checkout as its own encrypted object. A verified receipt follows independent readback, extraction, offline checks and a final source comparison.
+- Approve exact or portable directory restore to a new location, including when the original is absent. Portable restore relocates internal absolute links. Keep runnable releases and checkouts protected from retirement.
+- Require separately confirmed key recovery for generated-run retirement. Restore retained archives with a historical key through the same private profile.
+- Independently verify a nominated secondary npm install using a private offline cache. Approve quarantine separately and restore through the existing local recovery workflow. Rebuild and quarantine both report zero reclaimed bytes.
+
+## 1.5.0 · 2026-12-29
+
+- Rank storage findings by filesystem pressure and enrolled project in the terminal, private JSON, standalone HTML and VS Code. Count shared file identities once and leave unknown recoverable bytes visible.
+- Compare explicitly enrolled npm installations against local independent references. Review versioned VS Code test runtimes, enrolled ZIP installers and Unreal intermediates while preserving project data and existing action requirements.
+- Scoped Orbit previews explain why a matching worker history still requires trusted proof of exact checkout retirement.
+
 ## 1.4.4 · 2026-12-28
 
 - Multica checkout reviews can verify unrelated running jobs on workers with [separate scratch directories per issue](https://github.com/akira69/agent-custodian/blob/v1.4.4/docs/multica-inventory.md#confirming-a-batch-on-a-busy-worker). The default still holds a batch when scratch paths are missing.

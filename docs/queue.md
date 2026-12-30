@@ -6,6 +6,27 @@ Review local Git, GitHub, project files and recovery copies in one offline dashb
 
 From a trusted checkout use Python 3.9+ and Git. The [skill installer](install.md#choose-a-client) includes all providers and offline dashboard files. An installed skill works from outside this repository. Keep its entire `scripts` directory together.
 
+## Warn before packaging another Mac app
+
+Choose one canonical local generated-output directory for an effort targeting a single app, architecture and release channel. Use the same effort directory across agent runs. Run this before creating the next package or staging copy:
+
+```sh
+CLI="$HOME/.agents/skills/cleanup/scripts/agent_cleanup.py"
+EFFORT="$HOME/work/example/mac-builds/arm64-review"
+python3 -B "$CLI" queue prebuild --root "$EFFORT" --executable ExampleRunner \
+  --working-marker .example-working.json --growth-bytes 21474836480
+```
+
+- **0** means the observed effort is healthy. **2** means an existing copy might meet the need or package growth reached the threshold. Review the exact paths and evidence, and reuse a suitable copy after checking it meets the current revision and test needs. **1** means coverage is incomplete. Review the reported gaps and keep uncertain copies.
+- The review finds nested package revisions with `archive/NAME.app` and staged bundles in `Saved/StagedBuilds/Mac`, including staging under a revision's generated `src` tree. The enclosing package revision is one run. An archived app and matching staging copies count toward the same run. Mac bundle identifier and the named executable group related copies even when the binary changes.
+- Successful `logs/editor.exit` and `logs/package.exit` files, plus `logs/shell.exit` when present, record package completion. Completion and a successful app test are separate facts. An optional working marker from your own verification workflow holds `packaged` (the package log's nanosecond modification time) and `bundle` (the exact archived bundle inventory's SHA-256). The check verifies file contents, modes, internal links and supported extended attributes. Use the marker name your workflow already writes after testing. Omit the option if there is no established marker.
+- Keep all tested builds and their evidence, including the latest verified working archive. Keep newer untested builds, active work and pinned copies. The check honors protection markers on local ancestor directories. A pinned build can still supply valid working proof. A superseded label applies to an earlier complete revision with a verified newer working archive of the same identity. Review that label manually. Preserve source, editable Content, assets, logs, saves and worktrees. The command leaves files, jobs, queue state and approvals alone.
+- With two or more runs, the growth warning compares the allocated bytes of the latest ten observed runs to the threshold (20 GiB by default). Footprints count regular-file identities once within each run and across that recent-run total. App bundle resources contribute to the footprint. Symlinks contribute no file bytes. Clones and other shared filesystem extents can make the estimate differ from physical use.
+
+Add `--json` to save an observation in an owner-private location outside the effort. Use `--previous /absolute/path/to/prior.json` on a subsequent invocation to compare signed changes in estimated package allocation and measured filesystem free space. A comparable package increase at or above the threshold also warns. The comparison requires the same effort directory, executable, proof setting, host boot, mount and measurement basis, complete coverage and a newer observation within seven days. Changes in free space can come from anywhere on the volume. Both deltas are unknown when the observations cannot be compared.
+
+The local reader bounds discovery and proof hashing and leaves remote mounts and redirected paths out of coverage. Keep each effort small enough to inspect and repeat after active writers finish if coverage is incomplete. This command works independently of `queue monitor`. Native macOS desktop acceptance remains a release gate.
+
 ## 1. Choose the scope
 
 Create a private local folder outside Git and the scan roots, for example `$HOME/.config/agent-custodian` (mode 0700). Save a user-owned `review.json` there (0600). Start small. Substitute absolute, canonical paths you own for the examples below. Omit unused fields.
@@ -62,7 +83,7 @@ Only after explicit approval of the reviewed action, run `queue apply` with the 
 
 ## 4. Recover or hand off
 
-Rescan for independent `restore-local`, `restore-remote`, `restore-worktree`, `restore-output` and `restore-archive` offers. Preview and approve each separately. Branch removals retain a verified local `refs/agent-cleanup/rescue/` ref. Checkout quarantine leaves its branch in place. Preserve receipts and quarantine copies. For an instruction edit, verify the original length and remove only the appended block and its separator. Record unfinished work, owner, branch, base, worktree, output and rebuild steps. Keep `.active` while writing and `.keep` for retained work. Mark only delivered disposable runs `.archive-ready` once writers have stopped.
+Rescan for independent `restore-local`, `restore-remote`, `restore-worktree`, `restore-output` `restore-archive` and `restore-directory` offers. Preview and approve each separately. Branch removals retain a verified local `refs/agent-cleanup/rescue/` ref. Checkout quarantine leaves its branch in place. Preserve receipts and quarantine copies. For an instruction edit, verify the original length and remove only the appended block and its separator. Record unfinished work, owner, branch, base, worktree, output and rebuild steps. Keep `.active` while writing and `.keep` for retained work. Mark only delivered disposable runs `.archive-ready` once writers have stopped.
 
 ## Optional queue archive
 
@@ -78,7 +99,18 @@ For explicitly authorized Linux NAS access, add an `archive` object to the profi
 }
 ```
 
-Use a strong random 32–4096 character printable ASCII passphrase, trusted `/usr/bin/gpg` and a working GnuPG agent. Protect the key separately. Allow about three times the logical package size for local staging. The queue retains the two newest eligible runs per effort and at least seven days. `archive` encrypts locally, copies and verifies by restoring. It keeps the original. `restore-archive` writes a fresh payload under the profile's private state. `retire` needs separate approval, fresh verification and a matching independent run or actual rebuild in the configured roots. Keep receipts, keys and independent recovery data. Investigate incomplete uploads or changed mount identity before continuing.
+Use a strong random 32–4096 character printable ASCII passphrase, trusted `/usr/bin/gpg` and a working GnuPG agent. Protect the key separately. Allow about three times the logical package size for local staging. The queue retains the two newest eligible runs per effort and at least seven days. `archive` encrypts locally, copies and verifies by restoring. It keeps the original. `restore-archive` writes a fresh payload under the profile's private state. `retire` needs separate approval, fresh verification a matching independent run or actual rebuild in the configured roots and private owner confirmation of
+independent key recovery. Add `archive.key_recovery_confirmed` with the current passphrase's lowercase
+SHA-256 `key_id` and the owner's Unix timestamp in seconds as `confirmed_at`. Record it only after recovering
+the key from separate custody and checking its identity. A missing confirmation or a different key leaves
+the restore offer available and holds retirement. Keep receipts, keys and independent recovery data. Investigate incomplete uploads or changed mount identity before continuing.
+
+For nominated releases and standalone Git checkouts, use [directory archive enrollment](archives.md#directory-archive-enrollment).
+The `archive-directory` and `restore-directory` actions have separate previews and receipts. Review the
+planned archive IDs, receipt, archive status, independent recovery and local retirement fields. A stored
+directory yields zero savings and has no retirement action. Directory restores require a new
+`--destination` per selected ID. The default mode preserves exact symlink text, while `--portable`
+relocates internal absolute links. For older keys, follow the [restore-only procedure](recovery.md#private-queue-archive-recovery).
 
 ## Optional exact cache review
 
@@ -171,3 +203,64 @@ Check the private log and current JSON after the first run. A daily scan updates
 ---
 
 [Visual tour](visual-guide.md) · [Multica worker setup](multica-inventory.md) · [Recovery](recovery.md)
+
+## Storage review and version 1 snapshots
+
+The optional `storage_review` block ranks the same findings shown by the terminal and offline viewers. It records filesystem pressure, project attribution, hold reasons, gaps, estimated recoverable bytes and the next review step. The existing provider findings, approval expiry and recovery requirements still govern actions. Choose a finding ID from a fresh scan when starting a separate preview.
+
+Earlier version 1 reports still open through **Agent Custodian · Show Cleanup Review**. To return to 1.4.4, retain private evidence and receipts, use the previous CLI and viewer, and remove optional `dependency_reviews` and `build_reviews` entries from a copy of the profile for that version. Keep the original profile privately if you plan to resume the comparison. Check that a fresh read-only scan and a historical snapshot both open before resuming your workflow.
+
+## Protect working builds by family
+
+Use one versioned build directory per child of an explicitly enrolled family root. Separate targets, release channels, platforms and architectures into disjoint roots. The optional `build_families` profile field takes the same list as the owner's private enrollment below. A family declared only in the profile stays held until enrollment matches.
+
+To opt in, create the owner-private directory `build-retention` under `${XDG_STATE_HOME:-$HOME/.local/state}/agent-cleanup`. Set the directory mode to `0700` and create `families.json` inside with mode `0600`. The state file is the enrollment used by standalone and queue paths. Keep it and the success records outside source trees. An unreadable or invalid enrollment holds affected cleanup, and a missing file in the enrolled directory holds all cleanup until the configuration is repaired. Profiles without build retention continue to work when there is no enrollment.
+
+```json
+{
+  "version": 1,
+  "build_families": [
+    {
+      "project": "editor",
+      "target": "desktop",
+      "platform": "linux",
+      "architecture": "x64",
+      "channel": "stable",
+      "root": "/home/operator/builds/editor-linux-stable",
+      "keep_count": 3,
+      "min_days": 14,
+      "success_record": "/home/operator/private/editor-linux-stable.json"
+    }
+  ]
+}
+```
+
+After independently testing a build, record the UTC test time and the inventory digest while the tested output is still unchanged. The digest command prints local evidence only and runs no build or tests.
+
+```sh
+/usr/bin/python3 -B /home/operator/.agents/skills/cleanup/scripts/agent_cleanup.py queue build-inventory \
+  --path /home/operator/builds/editor-linux-stable/build-042
+```
+
+The owner-private success record (`0600`) has this shape. Insert the actual digest and time from the independent test.
+
+```json
+{
+  "version": 1,
+  "family": {
+    "project": "editor",
+    "target": "desktop",
+    "platform": "linux",
+    "architecture": "x64",
+    "channel": "stable",
+    "root": "/home/operator/builds/editor-linux-stable"
+  },
+  "path": "/home/operator/builds/editor-linux-stable/build-042",
+  "inventory_digest": "INSERT_TESTED_INVENTORY_DIGEST",
+  "tested_at": "2026-12-29T07:30:00+00:00"
+}
+```
+
+Keep the newest two or more builds, all builds at their cutoff timestamp, builds within the age floor of seven days or more, the last tested build, and existing holds. Version ordering uses direct build-directory modification times. Keep failed attempts in their own directories. Stale records, unknown ownership, changed tested contents and unverified inventories hold the family. To pin a later independently tested build, replace the private success record at the enrolled location. Any pending action needs a fresh review after the evidence changes. An older build outside these floors still needs the normal action-specific evidence and approval.
+
+The guidance offered through `update-agents` explains checkout discovery, safe reuse, scratch reservation, active markers and tested-build handoff. Review its diff and approve it separately. A previously generated, unmodified managed block can be refreshed. Custom text outside it stays in place. Copy the current [monitoring and rollback instructions](reports.md#local-storage-monitor) into private operating notes as needed.

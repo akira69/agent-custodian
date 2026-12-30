@@ -31,6 +31,19 @@ class SpaceTests(unittest.TestCase):
                     "logical_bytes": 2**24, "allocated_bytes": allocated, "private_bytes": expected,
                 })
 
+    def test_stat_only_measurement_skips_darwin_path_query(self):
+        info = self.path.stat()
+        with patch.object(sys, "platform", "darwin"), patch.object(
+            storage_space, "_darwin_query", return_value=(None, None)
+        ) as query:
+            size = storage_space.measure(None, info)
+        query.assert_not_called()
+        self.assertEqual(size, {
+            "logical_bytes": info.st_size,
+            "allocated_bytes": getattr(info, "st_blocks", 0) * 512,
+            "private_bytes": None,
+        })
+
     def test_hardlinks_do_not_claim_space(self):
         os.link(self.path, self.path.with_name("other"))
         self.assertEqual(storage_space.measure(self.path)["private_bytes"], 0)

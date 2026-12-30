@@ -210,6 +210,20 @@ class DiskQueue(unittest.TestCase):
         disk.apply(restore, self.profile)
         self.assertEqual(output.read_bytes(), importlib.util.MAGIC_NUMBER + bytes(32))
 
+    def test_changed_profile_after_staging_blocks_quarantine(self):
+        output = self.cache()
+        self.complete(one(self.scan(), "cache"))
+        action = one(self.scan(), "cache")
+        root = self.state / "recovery"
+
+        def revalidate():
+            if any(root.glob("*/payload")):
+                raise ValueError("Changed profile")
+
+        with self.assertRaisesRegex(ValueError, "Changed profile"):
+            disk.apply(action, dict(self.profile, _revalidate=revalidate))
+        self.assertTrue(output.exists())
+
     def test_new_content_or_pin_invalidates_quarantine_even_with_old_approval(self):
         output = self.cache()
         self.complete(one(self.scan(), "cache"))
@@ -250,6 +264,31 @@ class DiskQueue(unittest.TestCase):
         self.assertFalse(any(r["action"] == "update-agents" for r in self.scan()))
         with self.assertRaises(ValueError):
             disk.apply(proposal, self.profile)
+
+    def test_repeat_guidance_noop(self):
+        self.repository()
+        instructions = file(self.repo / "AGENTS.md", b"Retain all release assets.")
+        proposal = one(self.scan(), "agents")
+        self.assertIn("suitable and idle", proposal["diff"])
+        self.assertIn("Reserve scratch", proposal["diff"])
+        self.assertIn("tested build", proposal["diff"])
+        disk.apply(proposal, self.profile)
+        first = instructions.read_bytes()
+        self.assertFalse(any(row["action"] == "update-agents" for row in self.scan()))
+        self.assertEqual(instructions.read_bytes(), first)
+
+    def test_custom_guidance_preserved(self):
+        from queue_disk_actions import LEGACY_BLOCK
+
+        self.repository()
+        instructions = file(self.repo / "AGENTS.md",
+                            b"Personal text before.\n" + LEGACY_BLOCK.encode() + b"Personal text after.")
+        proposal = one(self.scan(), "agents")
+        self.assertNotIn("Personal text", proposal["diff"])
+        disk.apply(proposal, self.profile)
+        self.assertTrue(instructions.read_text().startswith("Personal text before.\n"))
+        self.assertTrue(instructions.read_text().endswith("Personal text after."))
+        self.assertIn("Reserve scratch", instructions.read_text())
 
     def test_instructions_refuse_scope_changes_and_links(self):
         self.repository()

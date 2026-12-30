@@ -85,6 +85,14 @@ class SelectiveOrbit(unittest.TestCase):
             self.scan("--apply", token)
         self.assertTrue(self.cache.is_dir())
 
+    def test_worker_recommendation_requires_trusted_retirement(self):
+        report = self.scan("--only", "123")
+        review = report.get("worker_correlation", {}).get("123", {})
+        self.assertEqual(review.get("run_id"), "")
+        self.assertIn("missing_trusted_retirement", review["reason_codes"])
+        self.assertTrue(report["approval"])
+        self.assertTrue(self.cache.is_dir())
+
     def test_preview_and_apply_only_gone_graph(self):
         live = self.root / "live"
         live.mkdir()

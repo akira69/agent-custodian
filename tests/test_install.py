@@ -25,6 +25,124 @@ class InstallTest(unittest.TestCase):
             self.assertIn(b'"holds": 0' if args == ["report"] else b'"items": []', result.stdout)
         self.assertFalse((self.home / "state").exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux mount identity")
+    def test_installed_directory_evidence(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        scripts = self.home / ".agents/skills/cleanup/scripts"
+        fixture = self.home / "fixture"
+        fixture.mkdir()
+        (fixture / "release.txt").write_text("example")
+        command = ("import directory_evidence as tree; import directory_verify as proof; "
+                   "from pathlib import Path; root = Path.cwd(); "
+                   "snapshot = tree.inventory(root); assert not snapshot['holds'], snapshot; "
+                   "result = proof.inspect_source(root, snapshot, {'kind': 'release'}); "
+                   "assert not result['holds'], result")
+        result = subprocess.run([sys.executable, "-B", "-c", command], cwd=fixture,
+                                env=dict(self.env, PYTHONPATH=str(scripts)), capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux mount and file identities")
+    def test_installed_directory_cli_recovers_both_modes_with_original_absent(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        scripts = self.home / ".agents/skills/cleanup/scripts"
+        cli = scripts / "agent_cleanup.py"
+        source, mount, private = (self.home / name for name in ("release", "share", "private"))
+        for folder in (source, mount, private):
+            folder.mkdir(mode=0o700)
+        target = mount / "nas"
+        target.mkdir(mode=0o700)
+        export = "fixture:/installed"
+        (source / "file").write_text("installed fixture")
+        (source / "link").symlink_to(source / "file")
+        key = self.home / "key"
+        key.write_text(os.urandom(32).hex())
+        key.chmod(0o600)
+        profile = self.home / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1,
+            "archive": {"mount": str(mount), "destination": str(target), "export": export, "key_file": str(key)},
+            "directory_archives": [{"path": str(source), "kind": "release"}],
+        }))
+        profile.chmod(0o600)
+        command = (
+            "import runpy, sys; import directory_evidence, queue_archive; "
+            "directory_evidence.review_idle = lambda *args, **kw: True; "
+            "mount, export = sys.argv.pop(1), sys.argv.pop(1); "
+            "queue_archive._share = lambda *args: [101, '/', mount, 'nfs4', export]; "
+            "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+
+        def queue(operation, *args):
+            result = subprocess.run([sys.executable, "-B", "-c", command, str(mount), export, str(cli),
+                                     "queue", operation, "--profile", str(profile), "--json", *args],
+                                    cwd=self.home, env=dict(self.env, PYTHONPATH=str(scripts)),
+                                    capture_output=True, check=False)
+            self.assertEqual(result.returncode, 0, (result.stderr, result.stdout))
+            return json.loads(result.stdout)
+
+        def apply(action, *opts):
+            (row,) = [r for r in queue("scan")["items"] if r["action"] == action]
+            args = ["--id", row["id"], "--action", action]
+            preview = queue("preview", *args, *opts)
+            self.assertEqual(preview["expires"] - preview["created"], 900)
+            result = queue("apply", *args, "--approve", preview["digest"])
+            self.assertEqual(result["confirmed_reclaimed"], 0)
+            return preview
+
+        apply("archive-directory")
+        source.rename(self.home / "offline")
+        exact, portable = private / "exact", private / "portable"
+        plan = apply("restore-directory", "--destination", str(exact))
+        self.assertEqual(plan["items"][0]["restore_mode"], "exact")
+        self.assertEqual(os.readlink(exact / "link"), str(source / "file"))
+        plan = apply("restore-directory", "--destination", str(portable), "--portable")
+        self.assertEqual(plan["items"][0]["restore_mode"], "portable")
+        self.assertEqual((portable / "link").read_text(), "installed fixture")
+        self.assertFalse(source.exists())
+
+    def test_installed_space_scan_has_advisory_projection(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        cli = self.home / ".agents/skills/cleanup/scripts/agent_cleanup.py"
+        fixture = self.home / "fixture"
+        fixture.mkdir()
+        (fixture / "asset").write_text("example")
+        result = subprocess.check_output(
+            [sys.executable, "-B", str(cli), "queue", "space", "--root", str(fixture), "--json"],
+            env=self.env, cwd=self.home,
+        )
+        self.assertEqual(json.loads(result).get("storage_review", {}).get("version"), 1)
+
+    def test_installed_monitor_uses_private_profile_and_no_queue_state(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        cli = self.home / ".agents/skills/cleanup/scripts/agent_cleanup.py"
+        directory = self.home / "fixture"
+        directory.mkdir()
+        (directory / "asset").write_text("example")
+        profile = self.home / "monitor.json"
+        profile.write_text(json.dumps({"version": 1, "roots": [str(directory)],
+                                       "monitor": {"min_free_bytes": {str(directory): 0}}}))
+        profile.chmod(0o600)
+        result = subprocess.run([sys.executable, "-B", str(cli), "queue", "monitor", "--profile", str(profile), "--json"],
+                                env=self.env, cwd=self.home, capture_output=True, check=False)
+        report = json.loads(result.stdout)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        self.assertEqual(report["monitor"]["version"], 1)
+        self.assertEqual(report["status"], "healthy" if result.returncode == 0 else "incomplete")
+        self.assertFalse((self.home / "state/agent-cleanup/queue").exists())
+
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "local Mac and Linux filesystem probes")
+    def test_installed_prebuild_uses_only_explicit_local_scope(self):
+        self.assertEqual(self.install("--agent", "agents").returncode, 0)
+        cli = self.home / ".agents/skills/cleanup/scripts/agent_cleanup.py"
+        effort = self.home.resolve() / "mac-arm64-review"
+        effort.mkdir()
+        result = subprocess.run([sys.executable, "-B", str(cli), "queue", "prebuild",
+                                 "--root", str(effort), "--executable", "ExampleRunner", "--json"],
+                                cwd=self.home, env=self.env, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["copy_count"], 0)
+        self.assertFalse((self.home / "state").exists())
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -49,7 +167,9 @@ class InstallTest(unittest.TestCase):
                 skill = home / folder / "skills/cleanup"
                 for name in ("SKILL.md", "scripts/agent_cleanup.py", "scripts/run_archive.py",
                              "scripts/recovery.py", "scripts/diagnostics.py", "scripts/inventory.py", "scripts/multica_inventory.py",
-                             "scripts/reporting.py", "scripts/review.py"):
+                             "scripts/reporting.py", "scripts/review.py", "scripts/dependency_rebuild.py",
+                             "scripts/build_retention.py", "scripts/storage_trends.py", "scripts/scheduled_review.py",
+                             "scripts/mac_prebuild.py", "scripts/mac_prebuild_fs.py"):
                     self.assertTrue((skill / name).is_file())
                 self.assertIn(b"0 updated", self.install("--agent", agent).stdout)
                 (skill / "SKILL.md").write_text("custom")

@@ -1,5 +1,6 @@
 """Linux-only archive transport. Only ciphertext crosses the pinned share descriptor."""
 
+import ctypes
 import hashlib
 import os
 import re
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -99,7 +101,7 @@ def check_tool():
         raise ValueError("GnuPG unavailable")
 
 
-def crypt(key, source, output, *, decrypt=False):
+def crypt(key, source, output, *, decrypt=False, output_limit=None):
     check_tool()
     with tempfile.TemporaryDirectory(dir=source.parent) as home, output.open("xb") as stream:
         command = [
@@ -119,6 +121,8 @@ def crypt(key, source, output, *, decrypt=False):
             "-",
         ]
         if decrypt:
+            if output_limit is not None:
+                command.extend(["--max-output", str(output_limit)])
             command.append("--decrypt")
         else:
             command.extend(["--cipher-algo", "AES256", "--compress-algo", "none", "--symmetric"])
@@ -235,10 +239,22 @@ def extract(payload, destination, files):
         raise ValueError("Restored contents or metadata differ")
 
 
+def _copy_size(source, output, size):
+    remaining = size
+    while remaining:
+        block = source.read(min(remaining, 1 << 20))
+        if not block:
+            raise ValueError("Archive object was truncated during copying")
+        output.write(block)
+        remaining -= len(block)
+    if source.read(1):
+        raise ValueError("Archive object grew during copying")
+
+
 def publish(directory_fd, name, encrypted):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
     with os.fdopen(fd, "wb") as output, encrypted.open("rb") as source:
-        shutil.copyfileobj(source, output, 1024**2)
+        _copy_size(source, output, os.fstat(source.fileno()).st_size)
         output.flush()
         os.fsync(fd)
         info = os.fstat(fd)
@@ -261,6 +277,44 @@ def remote(directory_fd, name, stamp, output=None):
             raise ValueError("Changed or unsafe NAS package")
         if output is not None:
             with output.open("xb") as handle:
-                shutil.copyfileobj(stream, handle, 1024**2)
+                _copy_size(stream, handle, info.st_size)
             if list(run_archive.stamp(os.fstat(fd))) != stamp:
                 raise ValueError("Changed NAS package during verification")
+
+
+@contextmanager
+def private_stage(parent, parent_fd):
+    """Stage an exclusive sibling on the destination filesystem."""
+    name = ".custodian-restore-" + uuid.uuid4().hex
+    os.mkdir(name, mode=0o700, dir_fd=parent_fd)
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    try:
+        visible = parent / name
+        info = os.fstat(fd)
+        if (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700
+                or not os.path.samestat(info, visible.lstat())):
+            raise ValueError("Restore staging directory changed")
+        yield visible, fd
+        # An interrupted restore keeps its actual private stage for inspection.
+        # A completed restore has moved its only child out of this pinned stage.
+        with os.scandir(fd) as entries:
+            if next(entries, None) is not None:
+                raise ValueError("Unexpected content in completed restore staging directory")
+        if not os.path.samestat(info, os.stat(name, dir_fd=parent_fd, follow_symlinks=False)):
+            raise ValueError("Restore staging directory moved; inspect the action receipt")
+        os.rmdir(name, dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    finally:
+        os.close(fd)
+
+
+def rename_new(from_fd, source, to_fd, destination):
+    """Atomically commit the verified restore without replacing any existing leaf."""
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise ValueError("Exclusive directory publication is unavailable")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(from_fd, os.fsencode(source), to_fd, os.fsencode(destination), 1):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))

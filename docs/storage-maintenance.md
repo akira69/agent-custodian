@@ -69,3 +69,31 @@ python3 "$S" storage --verify-host archive-host --remote-root /pool/custodian \
 ```
 
 Uploads still use the mounted volume. SSH checks each compressed digest on the host. For compaction, the host runs the scratch restore and returns its byte count and SHA-256. Failures stop the operation. The SSH host must be able to read the private archive files and create temporary restore directories.
+
+## Review build and installer evidence
+
+Both queue scan modes recognize exact versioned editor downloads under `.vscode-test` and project-level `Intermediate` trees beside an Unreal project descriptor. Review keeps test profiles, Unreal source, binaries, saved data and other retained project files visible as separate holds. The Unreal review checks the known cache file types and the Git index if available. Use the separate `storage unreal --project` preview to verify age, dependencies and action scope.
+
+A private version 1 profile can opt into local build references with `build_reviews`. Put the source under an explicitly enrolled root.
+
+```json
+{
+  "version": 1,
+  "roots": ["/private/build-fixtures"],
+  "build_reviews": [
+    {
+      "kind": "test-runtime",
+      "path": "/private/build-fixtures/.vscode-test/vscode-linux-x64-1.100.0",
+      "reference": "/private/editor-reference/vscode-linux-x64-1.100.0"
+    },
+    {
+      "kind": "installer",
+      "path": "/private/build-fixtures/editor.zip",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "members": ["editor"]
+    }
+  ]
+}
+```
+
+Substitute a trusted installer digest and the exact ZIP member names from a trusted inventory. The reader checks bounded ZIP central-directory metadata without extracting any members. A lone empty `.complete` file is an allowed completion marker. Split archives, ZIP64 containers, special entries and unexpected members stay held. Build references supply advisory evidence. Queue review of runtime and Unreal tree activity requires Linux process visibility. An inaccessible process or exhausted inspection budget holds the finding. Tracked build paths stay held even when the supplied reference matches. Confirm the exact download, platform and rebuild inputs before acting.

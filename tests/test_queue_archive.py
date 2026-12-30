@@ -1,5 +1,6 @@
 """Exercise real disposable files, replacing only the NAS and host activity checks."""
 
+import hashlib
 import io
 import json
 import os
@@ -45,6 +46,10 @@ class Archive(unittest.TestCase):
             "export": "server:/archive",
             "key_file": str(self.key),
             "independent_roots": [str(self.other)],
+            "key_recovery_confirmed": {
+                "key_id": hashlib.sha256(transport.private_key(self.key)).hexdigest(),
+                "confirmed_at": 1234,
+            },
         }
         self.profile = {key: [] for key in queue_core.LISTS}
         self.profile.update(
@@ -179,6 +184,37 @@ class Archive(unittest.TestCase):
         self.assertFalse(self.source.exists())
         self.assertTrue(copy.exists())
         self.assertTrue(self.select("restore-archive"))
+
+    def test_unsafe_directory_namespace_does_not_hide_legacy_restore(self):
+        published = self.archive()
+        invalid = self.queue / "directory_archives"
+        invalid.symlink_to(self.other, target_is_directory=True)
+        rows = self.scan()
+        self.assertTrue(any(r["status"] == "unknown" and r["path"] == str(invalid) for r in rows))
+        restore = nas.apply(self.select("restore-archive"), self.profile)
+        self.assertEqual(restore["receipt"], published["receipt"])
+        self.assertTrue(self.source.exists())
+
+    def test_legacy_receipt_restore_without_key_recovery_confirmation(self):
+        shutil.copytree(self.source, self.other / self.source.name)
+        published = self.archive()
+        proof = self.config.pop("key_recovery_confirmed")
+        self.assertFalse(any(r["action"] == "retire" for r in self.scan()))
+        receipt = nas.apply(self.select("restore-archive"), self.profile)
+        self.assertEqual(receipt["receipt"], published["receipt"])
+        self.assertEqual((Path(receipt["restored"]) / "result.log").read_bytes(), b"private content")
+        self.assertTrue(self.source.exists())
+        self.config["key_recovery_confirmed"] = proof
+        historical = self.key.with_name("historical")
+        self.key.rename(historical)
+        self.key.write_text(secrets.token_hex(32))
+        self.key.chmod(0o600)
+        self.archive()
+        self.assertFalse(any(r["action"] == "retire" for r in self.scan()))
+        self.config["historical_key_file"] = str(historical)
+        self.assertFalse(any(r["action"] in {"archive", "retire"} for r in self.scan()))
+        recovered = nas.apply(self.select("restore-archive"), self.profile)
+        self.assertEqual(recovered["receipt"], published["receipt"])
 
     def test_coordinator_credits_verified_retirement_once_on_source_volume(self):
         shutil.copytree(self.source, self.other / self.source.name)

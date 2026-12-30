@@ -20,7 +20,7 @@ import run_archive
 PRODUCT = "agent-custodian"
 SCHEMA = 1
 IDENTIFIER = re.compile("[0-9a-f]{32}")
-FIELDS = ("id", "at", "kind", "state", "agent", "project", "path", "destination", "plan_id", "host_id")
+FIELDS = ("id", "at", "kind", "state", "agent", "project", "path", "destination", "plan_id", "host_id", "queue_profile")
 STATES = ("preparing", "verified", "quarantined", "restored", "purged", "needs-review", "archived", "indexed")
 
 
@@ -102,6 +102,10 @@ def _summary(record, key, *, audit=False):
             or any(not isinstance(record.get(k), str) or not record[k] for k in ("kind", "at", "state"))
             or any(k in record and not isinstance(record[k], str) for k in FIELDS)):
         raise ValueError("Invalid recovery record")
+    if "queue_profile" in record and (
+        record["kind"] != "artifacts" or not re.fullmatch("[0-9a-f]{24}", record["queue_profile"])
+    ):
+        raise ValueError("Invalid dependency recovery profile")
     dt.datetime.fromisoformat(record["at"])
     if not audit and (record["state"] not in STATES or not IDENTIFIER.fullmatch(record.get("host_id", ""))
                       or not re.fullmatch("[0-9a-f]{24}", record.get("plan_id", ""))):
@@ -375,6 +379,7 @@ def set_hold(root, key, hold):
 
 
 def _inspect_purge(root, key, policy, now):
+    import build_retention
     from inventory import guard_multica
 
     record = load_record(root, key)
@@ -384,6 +389,10 @@ def _inspect_purge(root, key, policy, now):
     folder = root / key
     if {p.name for p in folder.iterdir()} != {"manifest.json", "payload"}:
         raise ValueError("Missing or unexpected recovery data")
+    retention = build_retention.inspect(root.parent, record["path"], now=now,
+                                        origin_time=dt.datetime.fromisoformat(record["at"]).timestamp())
+    if retention and retention["decision"] == "protect":
+        raise ValueError("Protected original build")
     payload = folder / "payload"
     files, stamps = inventory(payload)
     if files != record["files"]:
@@ -391,11 +400,13 @@ def _inspect_purge(root, key, policy, now):
     _idle(payload)
     # Bind the complete manifest, payload identities and current policy to this review.
     evidence = [record, policy, sorted((str(p), stamp) for p, stamp in stamps.items())]
+    if retention is not None:
+        evidence.append(retention)
     item = {"record": key, "kind": record["kind"], "path": record["path"],
             "class": "NEEDS-DECISION", "size": sum(f["size"] for f in files.values()),
             "expires": _deadline(record, policy).isoformat(),
             "fingerprint": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()}
-    return item, record, stamps
+    return item, record, stamps, retention
 
 
 def preview_purge(root, now, protected):
@@ -408,7 +419,7 @@ def preview_purge(root, now, protected):
                 continue
             try:
                 inspected = _inspect_purge(root, folder.name, policy, now)
-                if inspected and protected(folder / "payload"):
+                if inspected and (protected(folder / "payload") or protected(Path(inspected[1]["path"]))):
                     skipped.append(folder.name)
                 elif inspected:
                     items.append(dict(inspected[0], id=len(items) + 1))
@@ -417,15 +428,21 @@ def preview_purge(root, now, protected):
     return items, skipped
 
 
-def purge(root, items, plan, recheck):
+def purge(root, items, plan, recheck, *, protected_original=None):
+    import build_retention
     from inventory import guard_multica
 
-    def check_current(record, policy):
+    def check_current(record, policy, retention):
         key = record["id"]
         recheck(root / key / "payload")
         if (retention_policy(root.parent) != policy or load_record(root, key) != record
                 or {p.name for p in (root / key).iterdir()} != {"manifest.json", "payload"}):
             raise ValueError("Recovery metadata changed. Preview again.")
+        source = Path(record["path"])
+        if protected_original and protected_original(source):
+            raise ValueError("Protected original recovery path")
+        build_retention.require(root.parent, source, retention,
+                                origin_time=dt.datetime.fromisoformat(record["at"]).timestamp())
 
     def validate(item):
         key = item["record"]
@@ -433,8 +450,8 @@ def purge(root, items, plan, recheck):
         inspected = _inspect_purge(root, key, policy, time.time())
         if not inspected or dict(inspected[0], id=item["id"]) != item:
             raise ValueError("Purge selection changed. Preview again.")
-        check_current(inspected[1], policy)
-        return inspected[1], inspected[2], policy
+        check_current(inspected[1], policy, inspected[3])
+        return inspected[1], inspected[2], policy, inspected[3]
 
     keys = [item.get("record") for item in items]
     if (not keys or not all(isinstance(k, str) and IDENTIFIER.fullmatch(k) for k in keys)
@@ -446,7 +463,7 @@ def purge(root, items, plan, recheck):
             for item in items:
                 validate(item)
         for item in items:
-            record, stamps, policy = validate(item)
+            record, stamps, policy, retention = validate(item)
             record["purge_plan"] = plan
             _publish(root, record, "needs-review")
             folder = root / record["id"]
@@ -454,7 +471,7 @@ def purge(root, items, plan, recheck):
             if inventory(payload) != (record["files"], stamps):
                 raise ValueError("Recovery copy changed before purge")
             _idle(payload)
-            check_current(record, policy)
+            check_current(record, policy, retention)
             guard_multica(root.parent, record["path"], folder)
             run_archive.remove_verified(stamps, state=root.parent)
             _sync(folder)
@@ -611,6 +628,8 @@ def _pin(record):
 
 def _key(record):
     immutable = {k: record[k] for k in ("nonce", "host_id", "path", "files", "permissions", "plan_id", "kind", "at")}
+    if "queue_profile" in record:
+        immutable["queue_profile"] = record["queue_profile"]
     if "retention_days" in record:
         immutable.update(retention_days=record["retention_days"], expires=record.get("expires"))
     if record["kind"] == "worktree":
@@ -655,6 +674,7 @@ def quarantine(entry: dict, root: Path, plan: str, *, recheck=None, dry_run=Fals
 
 
 def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None):
+    import build_retention
     from inventory import guard_multica
 
     guard_multica(root.parent, root, entry.get("repo"), *entry.get("paths", [entry["path"]]))
@@ -663,6 +683,9 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None
     claims = ExitStack()
     try:
         for source in map(Path, entry.get("paths", [entry["path"]])):
+            declared = entry.get("build_retention_by_path", {})
+            expected = declared.get(str(source), entry.get("build_retention", build_retention._UNSPECIFIED))
+            retention = build_retention.require(root.parent, source, expected)
             if worktree:
                 registration, files, stamps, permissions = worktree
             else:
@@ -679,6 +702,8 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None
                 "project": entry.get("repo") or str(source.parent),
                 "agent": entry.get("agent") or entry.get("owner") or "",
             }
+            if "queue_profile" in entry:
+                record["queue_profile"] = entry["queue_profile"]
             if worktree:
                 record["git"] = registration
             else:
@@ -694,7 +719,7 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None
             folder.mkdir(mode=0o700)
             _sync(root)
             _sync(root.parent)
-            prepared.append((source, record, stamps))
+            prepared.append((source, record, stamps, retention))
             _publish(root, record, "preparing")
             if worktree:
                 head = registration["head"]
@@ -712,7 +737,7 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None
             return "would quarantine"
         if recheck and not worktree:
             recheck()
-        for source, record, stamps in prepared:
+        for source, record, stamps, retention in prepared:
             key = record["id"]
             permissions = {}
             if ((not worktree and retention_policy(root.parent) != policy)
@@ -725,13 +750,14 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None
                 repo = _pin(record)
                 if _registration(source, repo, registration["branch"], registration["head"]) != registration:
                     raise ValueError("Worktree registration changed")
-            elif recheck:
-                recheck(source)
             _idle(source)
             if (inventory(source, permissions=permissions, worktree=bool(worktree)) != (record["files"], stamps)
                     or permissions != record["permissions"]):
                 raise ValueError("Source changed before removal")
             guard_multica(root.parent, source, root, entry.get("repo"))
+            if recheck and not worktree:
+                recheck(source)
+            build_retention.require(root.parent, source, retention)
             if worktree:
                 _git(repo, "worktree", "remove", "--", str(source))
                 if os.path.lexists(source) or os.path.lexists(registration["admin"]):
@@ -740,11 +766,11 @@ def _quarantine(entry, root, plan, recheck, dry_run, worktree=None, staging=None
                 run_archive.remove_verified(stamps, state=root.parent)
             _sync(source.parent)
             _publish(root, record, "quarantined")
-        size = sum(f["size"] for _, record, _ in prepared for f in record["files"].values())
-        keys = ", ".join(record["id"] for _, record, _ in prepared)
+        size = sum(f["size"] for _, record, _, _ in prepared for f in record["files"].values())
+        keys = ", ".join(record["id"] for _, record, _, _ in prepared)
         return f"quarantined {keys} ({size} logical bytes, {size} copied, {size} retained)"
     except (OSError, ValueError, RuntimeError):
-        for _, record, _ in prepared:
+        for _, record, _, _ in prepared:
             if record["state"] != "quarantined":
                 _publish(root, record, "needs-review")
         raise
@@ -863,8 +889,10 @@ def _index_run(root, path, files, package, state):
 
 
 def archive_run(state, run, entries, destination, identity, unchanged):
+    import build_retention
     from inventory import guard_multica, require_local
 
+    retention = build_retention.require(state, run)
     guard_multica(state, run, destination, state / "recovery")
     require_local(state, run, entries)
     root = state / "recovery"
@@ -891,6 +919,7 @@ def archive_run(state, run, entries, destination, identity, unchanged):
             raise ValueError("Run or archive changed before removal")
         require_local(state, run, entries)
         guard_multica(state, run, destination)
+        build_retention.require(state, run, retention)
         run_archive.remove_verified(entries, state=state)
         _publish(root, record, "archived")
         return True

@@ -8,6 +8,17 @@ The ranked projection has no actions or approval data.
 import heapq
 from collections import defaultdict
 
+import storage_space
+
+
+def monitor_bytes(info, seen):
+    # Match the storage projection's file-identity accounting and allocation units.
+    identity = (info.st_dev, info.st_ino)
+    if identity in seen:
+        return 0
+    seen.add(identity)
+    return storage_space.measure(None, info)["allocated_bytes"]
+
 
 def _measure(row, seen, fresh):
     logical = allocated = shared = eligible = overlap = 0
@@ -63,7 +74,12 @@ def rank(rows: list, volume: str) -> list:
         candidates.append(row)
 
     def priority(row):
-        tier = 3 if row["partial"] else 2 if row["holds"] else 0 if row["eligible"] else 1
+        if row["eligible"]:
+            tier = 0
+        elif row["kind"] == "build-review":
+            tier = 1
+        else:
+            tier = 4 if row["partial"] else 3 if row["holds"] else 2
         return tier, -row["eligible"], -row["proof"], row["id"]
 
     # An unselected row's eligible bytes can only decrease as the union grows.
@@ -146,6 +162,7 @@ def review(items, sources, cache, partial):
             "agents",
             "restore-output",
             "restore-worktree",
+        "restore-directory",
         }:
             continue
         source = sources[item["provider"]]
@@ -156,6 +173,8 @@ def review(items, sources, cache, partial):
             continue
         members = item.get("paths") or [p["path"] for p in job.get("paths", [])] or ([path] if path else [])
         inventory = files.get(path, [])
+        if kind == "build-review":
+            inventory = cache.get("scope_measurements", {}).get(path, [])
         if kind == "worker-review":
             inventory = cache["comparisons"][path]
         if details:
@@ -164,7 +183,7 @@ def review(items, sources, cache, partial):
             # A content group may cross volumes. Its allocations are already
             # assigned to their source files, never to a guessed shared volume.
             inventory = []
-        elif kind in {"unverified", "protected", "cache-review", "older-package"}:
+        elif not inventory and kind in {"unverified", "protected", "cache-review", "older-package"}:
             inventory = [measurements[p][1] for p in members if p in measurements]
         elif item["provider"] == "archive" and kind != "retire":
             inventory = []

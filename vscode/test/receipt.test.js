@@ -111,3 +111,11 @@ test('counts the run root toward the 128 component limit', () => {
   data.files['x/'.repeat(127)+'x'] = file()
   reject(JSON.stringify(data))
 })
+
+test('directory-v1 queue receipts have no legacy run authority', () => {
+  reject(JSON.stringify({
+    version:1, format:'directory-v1', status:'verified', package:'a'.repeat(32)+'.directory.gpg',
+    source:'/private/release', inventory:hash('directory'), ciphertext_sha256:hash('opaque'),
+    signature:hash('signature')
+  }))
+})

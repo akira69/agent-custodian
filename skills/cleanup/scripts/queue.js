@@ -9,7 +9,8 @@ const actions = new Map([
   ['quarantine','Quarantine output'],['restore-output','Restore output'],
   ['update-agents','Update AGENTS.md'],['archive','Archive and verify'],
   ['retire-cache-file','Retire verified cache file'],
-  ['restore-archive','Restore archive'],['retire','Retire verified local copy']
+  ['restore-archive','Restore archive'],['retire','Retire verified local copy'],
+  ['archive-directory','Archive and verify directory'],['restore-directory','Restore verified directory']
 ])
 
 function comparison(row) {
@@ -126,6 +127,7 @@ function selection(report) {
   const eligible = row => !report.advisory && report.partial === false && row.status === 'ready' &&
     actions.has(row.action) && validId(row.id) &&
     (row.action!=='retire-cache-file' || (row.provider==='disk' && row.kind==='cache-review' && row.cache_verified===true)) &&
+    (!row.action.endsWith('-directory') || (row.provider==='archive' && row.format==='directory-v1')) &&
     (!row.action.endsWith('-remote') || (report.github === true && report.remote === true))
   function toggle(row,checked) {
     if (checked && eligible(row)) selected.add(row)
@@ -136,7 +138,8 @@ function selection(report) {
     for (const action of actions.keys()) {
       const rows = [...selected].filter(row=>row.action===action)
       if (rows.length) result.push('python3 -B "$CLI" queue preview --profile "$PROFILE"'+flags(report)+
-        ' --action '+action+rows.map(row=>' --id '+row.id).join(''))
+        ' --action '+action+rows.map(row=>' --id '+row.id).join('')+
+        (action==='restore-directory' ? rows.map((_, index)=>' --destination "$DESTINATION_'+(index+1)+'"').join('') : ''))
     }
     return result
   }
@@ -151,6 +154,15 @@ function storageReview(report,filesystem='') {
     view.sharing_unknown ||= row.sharing_unknown
   }
   return view
+}
+
+function projectReview(report, filesystem=report.selected_volume || '') {
+  const block=report.storage_review
+  if (block?.version!==1 || !Array.isArray(block.rows) || !Array.isArray(block.volumes)) return null
+  return {
+    rows:block.rows.filter(row=>!filesystem || row.filesystems.includes(filesystem)),
+    volumes:block.volumes.filter(volume=>!filesystem || volume.filesystem_id===filesystem)
+  }
 }
 
 function checkoutLines(row) {
@@ -191,11 +203,60 @@ function capacityLines(capacity) {
     if (row.stale.length) lines.push('Stale reservations still counted · '+row.stale.join(', '))
     if (row.reusable) lines.push('Could avoid '+row.reusable+' bytes with the verified read-only input for this revision.')
   }
-  if (capacity.redundant_clone) lines.push('Possible redundant clone for the same owner, milestone and revision.')
+  if (capacity.redundant_clone) lines.push(capacity.reuse_advisory ||
+    'Possible redundant clone for the same owner, milestone and revision.')
   lines.push('Share verified read-only inputs by revision. Isolate writable checkouts by owner and milestone.',
     'Keep incremental build outputs outside source. Review archives only after confirmed delivery and all writers stop.',
     'No dispatch, reservation or cleanup is authorized.')
   return lines
+}
+
+const monitorReasons = new Map([
+  ['first_observation','First observation'],['filesystem_changed','Filesystem changed'],
+  ['new_project','First observation of this project'],['host_changed','Host changed'],
+  ['scope_changed','Enrolled scope changed'],['coverage_changed','Measurement coverage changed'],
+  ['clock_reversed','Clock did not advance'],['sample_gap','Observations are more than seven days apart'],
+  ['monitor_unavailable','Local monitor unavailable'],
+  ['monitor_busy_or_state_unavailable','Monitor busy or private state unavailable'],
+  ['observation_or_state_write_failed','Observation or state write failed'],
+  ['last_working_build','Last known working build'],['working_build_unverified','Working build evidence unavailable'],
+  ['build_inventory_unavailable','Build inventory unavailable'],['build_enrollment_unverified','Build enrollment unverified'],
+  ['build_retention_index_unavailable','Build retention index unavailable'],
+  ['overlapping_build_family','Overlaps an enrolled build family'],['newest_builds','Newest builds'],
+  ['minimum_age','Minimum retention age'],['active_or_pinned','Active or pinned']
+])
+
+function monitorLines(view,size,when) {
+  const reason = key => monitorReasons.get(key) || 'Evidence unavailable'
+  const delta = value => (value>0?'+':value<0?'−':'')+size(Math.abs(value))
+  const elapsed = row => row.elapsed_seconds===null ? '' : ' over '+Math.round(row.elapsed_seconds).toLocaleString()+' s'
+  return {
+    summary:['Last successful observation · '+when(view.last_observation),
+      view.coverage.complete ? view.coverage.roots+' roots · '+view.coverage.entries+' entries measured' :
+        reason(view.coverage.reason)],
+    projects:view.projects.map(row=>row.project+' · '+size(row.allocated_bytes)+' allocated · '+
+      (row.reason || row.growth_bytes===null ? 'Growth unknown · '+reason(row.reason) : 'Growth '+delta(row.growth_bytes))+elapsed(row)),
+    volumes:view.volumes.map(row=>'Filesystem '+row.id+' · '+size(row.free_bytes)+' free · '+
+      (row.reason || row.free_delta_bytes===null ? 'Change unknown · '+reason(row.reason) :
+        'Free-space change '+delta(row.free_delta_bytes))+elapsed(row)),
+    alerts:view.alerts.map(alert=>(alert.kind==='free'?'Low free space':'Project growth')+' · '+alert.subject+
+      ' · '+(alert.event==='recovered'?'Recovered':alert.event==='raised'?'New warning':'Continuing pressure')),
+    retention:view.retention.map(row=>[row.family,row.working_build,row.reasons.map(reason).join(' · ')].filter(Boolean).join(' · '))
+  }
+}
+
+function appendReviewPage(target,rows,el,render) {
+  let shown=0
+  const more=el('button','Show more')
+  more.onclick=()=>{
+    more.remove()
+    for (const row of rows.slice(shown,shown+6)) {
+      target.append(render(row))
+      shown++
+    }
+    if (shown<rows.length) target.append(more)
+  }
+  more.onclick()
 }
 
 function reviewPages(target,rows,el,render) {
@@ -206,21 +267,11 @@ function reviewPages(target,rows,el,render) {
     const group=el('section')
     target.append(group)
     group.append(el('h3',title+' · '+batch.length.toLocaleString()))
-    let shown=0
-    const more=el('button','Show more')
-    more.onclick=()=>{
-      more.remove()
-      for (const row of batch.slice(shown,shown+6)) {
-        group.append(render(row))
-        shown++
-      }
-      if (shown<batch.length) group.append(more)
-    }
-    more.onclick()
+    appendReviewPage(group,batch,el,render)
   }
 }
 
-if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,reviewPages,capacityLines,checkoutLines}
+if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,projectReview,reviewPages,capacityLines,checkoutLines,monitorLines}
 else dashboard(JSON.parse(document.getElementById('report').textContent))
 
 function dashboard(report) {
@@ -248,6 +299,25 @@ function dashboard(report) {
     const node = el('button',title)
     node.onclick = onclick
     return node
+  }
+  if (report.monitor) {
+    const section = get('monitor-view')
+    section.hidden = false
+    get('queue-view')?.remove()
+    section.append(el('h1','Local storage monitor'),el('p','Advisory · '+report.monitor.status))
+    const view = monitorLines(report.monitor,size,when)
+    for (const text of view.summary) section.append(el('p',text))
+    for (const [label,rows] of [['Project growth',view.projects],['Filesystem free space',view.volumes],
+      ['Alerts',view.alerts],['Build retention',view.retention]]) {
+      if (!rows.length) continue
+      const group = el('section')
+      group.append(el('h2',label))
+      const list = el('ul')
+      for (const text of rows) list.append(el('li',text))
+      group.append(list)
+      section.append(group)
+    }
+    return
   }
   if (report.capacity) {
     get('scope').textContent='Advisory · '+when(report.scanned_at)
@@ -305,7 +375,56 @@ function dashboard(report) {
     summary.append(gaps)
     get('overview').before(summary)
   }
-  if (report.review?.length) {
+  const projectView=projectReview(report)
+  if (projectView) {
+    get('review-title').textContent='Project storage review'
+    get('reviews').hidden=false
+    const select=get('filesystem')
+    for (const volume of projectView.volumes) {
+      if (volume.filesystem_id) select.add(new Option(volume.filesystem_id,volume.filesystem_id))
+    }
+    if (report.selected_volume) select.value=report.selected_volume
+    const rank=get('ranked'), pressure=get('project-volumes')
+    const labels={hold:'Hold',investigate:'Investigate',rebuildable:'Rebuildable',
+      archive_first:'Archive first',ready:'Provider ready'}
+    const estimate=row=>row.estimated_bytes===null?'Estimate unknown':size(row.estimated_bytes)+' estimated recoverable'
+    select.onchange=()=>{
+      const view=projectReview(report,report.selected_volume || select.value)
+      pressure.replaceChildren()
+      rank.replaceChildren()
+      if (!view.rows.length) get('measurements').textContent='No storage findings in this selection.'
+      else get('measurements').textContent=view.rows.length.toLocaleString()+' findings · advisory estimates'
+      for (const volume of view.volumes) {
+        const free=volume.free_fraction===null?'Free space unknown':
+          volume.free_fraction.toLocaleString(undefined,{style:'percent',maximumFractionDigits:1})+
+          ' free · '+size(volume.free_bytes)+' of '+size(volume.capacity_bytes)
+        const entry=el('section',null,'project-volume')
+        entry.append(el('h3',volume.filesystem_id || 'Unassigned'),el('p',free),
+          el('p',[size(volume.allocated_bytes)+' allocated',size(volume.shared_bytes)+' known shared',
+            estimate(volume),volume.unknown_estimates+' unknown estimates',
+            size(volume.archive_bytes)+' archive first',size(volume.held_bytes)+' held',
+            size(volume.provider_savings)+' provider savings'].join(' · ')))
+        pressure.append(entry)
+      }
+      appendReviewPage(rank,view.rows,el,row=>{
+        const box=el('details')
+        box.append(el('summary',[row.finding_id,row.project || 'Unassigned',row.filesystem_id || 'Unknown filesystem',
+          labels[row.disposition],estimate(row)].join(' · ')))
+        box.ontoggle=()=>{
+          if (!box.open || box.querySelector('code')) return
+          box.append(el('code',row.path || 'Path unavailable'),el('p',row.category+' · '+size(row.allocated_bytes)+' allocated'))
+          if (row.duplicate_bytes) box.append(el('p',size(row.duplicate_bytes)+' duplicate content'))
+          for (const [label,values] of [['Reason',row.reason_codes],['Hold',row.holds],['Gap',row.gaps],
+            ['Recovery',[row.recovery]],['Next check',[row.next_check]]]) {
+            for (const value of values) if (value) box.append(el('code',label+' · '+value))
+          }
+          if (row.evidence) box.append(el('pre',JSON.stringify(row.evidence,null,2),'project-evidence'))
+        }
+        return box
+      })
+    }
+    select.onchange()
+  } else if (report.review?.length) {
     get('reviews').hidden=false
     const select=get('filesystem')
     const names=new Map()
@@ -593,6 +712,19 @@ function dashboard(report) {
       const diff = el('pre',null,'diff')
       diff.textContent = row.diff
       article.append(diff)
+    }
+    if (row.format==='directory-v1') {
+      if (row.receipt) article.append(el('p','Archive receipt · '+row.receipt))
+      article.append(el('p','Archive status · '+row.archive_status),
+        el('p','Independent recovery · '+row.independent_recovery),
+        el('p','Local retirement · Held'))
+      if (row.action==='restore-directory')
+        article.append(el('p','Choose an unused local destination per ID. Add --portable to relocate internal links.'))
+    }
+    if (row.build_retention && Array.isArray(row.build_retention.reasons)) {
+      const retention = row.build_retention
+      article.append(el('p','Build retention · '+retention.reasons.map(key=>monitorReasons.get(key) || 'Review').join(' · ')))
+      if (retention.working_build) article.append(el('p','Working build · '+retention.working_build))
     }
     if (row.recovery) article.append(el('p','Recovery · '+row.recovery))
     const evidence = el('details')

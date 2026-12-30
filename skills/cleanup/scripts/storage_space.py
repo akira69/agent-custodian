@@ -15,7 +15,8 @@ def _darwin_query():
 
 
 def _private(path, info):
-    if sys.platform != "darwin":
+    # Descriptor-only scans have allocation data but no path for getattrlist.
+    if path is None or sys.platform != "darwin":
         return None
     try:
         query, attrs = _darwin_query()

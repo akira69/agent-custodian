@@ -142,3 +142,32 @@ test('shared task storage stays protected and unavailable lifecycle evidence is 
   assert.match(view({...snapshot, storage:'shared', lifecycle_complete:false}), /Shared or unknown · protected\n.*Partial/)
   invalid(JSON.stringify(shared).replace('128', '128e0'))
 })
+
+test('project review is optional and never enables selection on a partial import',()=>{
+  const {projectReview,selection} = require('../../skills/cleanup/scripts/queue')
+  const historical = {version:1,items:[]}
+  assert.equal(projectReview(historical),null)
+  const injected = {...historical,partial:true,advisory:true,
+    items:[{id:'a'.repeat(20),status:'ready',action:'quarantine'}],
+    storage_review:{version:1,rows:[{finding_id:'a'.repeat(20),action:'quarantine',disposition:'ready'}],volumes:[]}}
+  const basket = selection(injected)
+  basket.toggle(injected.items[0],true)
+  assert.deepEqual(basket.commands('/unsafe'),[])
+})
+
+test('offline monitor shows unknown growth, volume pressure and redacted transitions',()=>{
+  const {monitorLines} = require('../../skills/cleanup/scripts/queue.js')
+  const view = monitorLines({
+    status:'warning', last_observation:now, coverage:{complete:true,reason:''},
+    projects:[{project:'build',allocated_bytes:4096,growth_bytes:4096,reason:'filesystem_changed',elapsed_seconds:60}],
+    volumes:[{id:'abcdeffedcba',free_bytes:1024,free_delta_bytes:-4096,reason:'',elapsed_seconds:60}],
+    alerts:[{kind:'free',subject:'abcdeffedcba',active:true,event:'raised',path:'/private/source'}],
+    retention:[{family:'demo',working_build:'last-working',reasons:['last_working_build']}]
+  }, value=>value+' bytes', value=>String(value))
+  assert.match(view.projects[0],/Growth unknown/)
+  assert.doesNotMatch(view.projects[0],/\+4096/)
+  assert.match(view.volumes[0],/−4096 bytes.*60 s/)
+  assert.match(view.alerts[0],/abcdeffedcba/)
+  assert.doesNotMatch(view.alerts[0],/private\/source/)
+  assert.match(view.retention[0],/last-working/)
+})

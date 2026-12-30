@@ -266,6 +266,21 @@ class Flow(unittest.TestCase):
         )
         self.assertEqual(restored["confirmed_reclaimed"], 0)
 
+    def test_legacy_receipt_restore(self):
+        f, approve = self.archive_fixture()
+        archived = approve("archive")
+        (entry,) = archived["results"].values()
+        receipt = Path(entry["result"]["receipt"])
+        self.assertEqual(receipt.parent.name, "archives")
+        self.assertEqual(queue_core._read(receipt)["version"], 1)
+        offline = f.source.rename(f.root / "legacy-original")
+        restored = approve("restore-archive")
+        (entry,) = restored["results"].values()
+        destination = Path(entry["result"]["restored"])
+        self.assertFalse(f.source.exists())
+        self.assertEqual(restored["confirmed_reclaimed"], 0)
+        self.assertEqual((destination / "result.log").read_bytes(), (offline / "result.log").read_bytes())
+
     def test_archive_allocations_and_uncertain_sharing(self):
         f, approve = self.archive_fixture()
         shutil.copytree(f.source, f.other / f.source.name)

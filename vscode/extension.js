@@ -41,7 +41,7 @@ function register(api, context, refresh) {
     try {
       html = require('./dashboard').queueDashboard(text)
     } catch {
-      return window.showWarningMessage('Open a JSON preview from Agent Custodian queue scan, queue space or queue orbit.')
+      return window.showWarningMessage('Open a JSON preview from Agent Custodian queue scan, queue space, queue monitor or queue orbit.')
     }
     queueView?.view.dispose()
     const view = window.createWebviewPanel('custodianQueue','Agent Custodian · Cleanup Review',api.ViewColumn.Beside,

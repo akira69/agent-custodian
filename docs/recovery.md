@@ -86,6 +86,115 @@ python3 "$S" purge --plan "$PURGE_PLAN" 2 4 --apply
 
 The plan is local and valid for up to 24 hours. Purge checks the whole selection before removal and each item again before acting. Changes, holds, open files and unverified copies block removal. A failure after removal starts can leave a partial batch. Inspect `history --json` and records marked `needs-review` before retrying.
 
+### Protect recovery copies by original build path
+
+Standalone `purge --expired` checks both the recovery payload and the original path recorded at quarantine. [Working-build enrollment](queue.md#protect-working-builds-by-family) applies even if quarantine happened before enrollment. A pin added after preview or a change in build evidence invalidates the selection. An absent original working build holds the family because the current tested inventory cannot be confirmed. Preserve that recovery copy and verify or restore the working build before reviewing its family again. Existing expiry, per-kind retention and manual holds still apply.
+
+Before downgrading from 1.7, disable the operator-managed monitor schedule and preserve working-build protection with explicit pins and recovery holds. Keep the private enrollment and evidence, monitor history, any archive or key material and the 1.6-compatible restore tooling required by retained receipts. Reconcile any interrupted action before retrying.
+
+## Verify and quarantine a secondary npm installation
+
+In the private version 1 queue profile, enroll the parent project in `roots`. Add one
+`dependency_rebuilds` entry per idle, disposable secondary install. Use canonical
+absolute paths for the exact `node_modules` directory and its independent owner-only
+local npm cache. This enrollment is the owner's confirmation that the installation
+is secondary. Nominated caches stay protected from disk actions in this profile.
+Keep primary, shared and active installations out of the list. A directory archive
+nomination protects the entire source. Queue removal cannot select that source,
+its parent or any member, including an enrolled dependency install.
+
+```json
+{
+  "version": 1,
+  "roots": ["/home/me/secondary-test"],
+  "dependency_rebuilds": [
+    {"path": "/home/me/secondary-test/node_modules", "cache": "/home/me/offline-npm"}
+  ]
+}
+```
+
+A `dependency_reviews` reference remains comparison evidence and existing comparison
+holds still apply. To verify an independently rebuilt copy, use a fresh queue scan and the displayed `verify-dependencies` ID.
+
+```sh
+python3 "$S" queue scan --profile "$PROFILE"
+python3 "$S" queue preview --profile "$PROFILE" --id "$ID" --action verify-dependencies
+python3 "$S" queue apply --profile "$PROFILE" --id "$ID" --action verify-dependencies --approve "$DIGEST"
+```
+
+The Linux verifier uses root-owned system Node and npm at `/usr/bin/node` and
+`/usr/bin/npm`. It copies the project manifest and lockfile to private local scratch
+and stages only the cache blobs matching the lock's SHA-512 tarball entries. The
+public npm registry tarballs must already be in the approved cache. The rebuild runs
+offline, with no lifecycle scripts, credentials, project npm config, audit, funding
+or version checks. It leaves the original project and cache in place. Simple npm tar
+files are supported within 1,024 lock records, 25,000 entries, 256 MiB and a two-minute
+cache and npm budget. Custom registries, linked dependencies, unsupported tar metadata
+and installations requiring lifecycle output or generated binary links stay on hold.
+Incomplete process visibility can also hold a project that otherwise compares exactly.
+The verifier checks every enclosing Git index. A tracked dependency, a changing or
+unreadable index, or a linked Git worktree holds the install. Quarantine checks
+the index again immediately before removing the original.
+
+The private receipt binds the two manifests, installed metadata, filesystem and file
+identities, trusted tool identity, retained cache blobs and matching tree digests. Rescan to see a
+`quarantine` offer for the unchanged folder, then use that scan's ID and a separate
+preview and approval. Each approval is single-use and expires in 900 seconds.
+Quarantine rechecks live inputs and the rebuild receipt, verifies a local recovery
+copy, and reports zero reclaimed bytes. Another scan can offer a separately approved
+`restore-output` to the absent original path. Follow the same preview and apply
+commands with those action names and the new IDs and digests. This offer uses the
+original private profile and stays available while the original path is within
+an enrolled root, even after removing the `dependency_rebuilds` nomination.
+`queue receipt` includes the local recovery ID. The copy is also visible in ordinary
+`history` and supports the existing `restore`, `hold`, `unhold` and separately
+approved manual `purge` commands above.
+
+For an interrupted batch, inspect `queue receipt` and local recovery history before
+reconciling the batch or retrying. To disable new dependency offers, remove
+`dependency_rebuilds` from the profile. Retain local quarantine manifests and payloads.
+Keep the 1.6 reader and private state for outstanding dependency quarantine or
+directory archive recovery before returning to 1.5. Use a fresh scan and preview after either upgrade or rollback.
+
+## Private queue archive recovery
+
+Keep the exact private profile path and its `queue/<profile-id>/` state. For each `directory-v1` archive,
+retain both `directory_archives/ID.json` and `directory_archives/ID.catalog`. Keep generated-run receipts
+under `archives/`. The opaque NAS objects and separately recovered keys complete the recovery set.
+Protect a private backup of state and profile outside the archive share, and keep keys in independent custody.
+Verify the recovery set while the source is still available.
+
+To restore after rotation, recover the historical passphrase into a private mode-0600 local file outside
+the repository and share. In the same profile at the same path, add its absolute path as
+`archive.historical_key_file`. Keep the current `key_file` entry. Rescan and take a new
+`restore-directory` or `restore-archive` preview. Historical-key mode only offers restores for matching
+receipts and disables archive-provider uploads and retirement. Remove the historical-key field when
+finished and rescan. Old approvals expire or become invalid when the profile changes. Confirm independent
+recovery again for the current published key before requesting any generated-run retirement. Its
+fingerprint hashes the passphrase bytes after removing one optional final newline.
+
+After host loss, preserve the backed-up state, matching profile path, compatible reader, independently
+recovered key and original encrypted objects. Reestablish the pinned export and verify its identity before
+importing any state. Confirm the local profile and state are privately owned. Start with a read-only scan
+and attempt a separately approved restore into a new directory. A rebuilt host may see different mount
+or remote object identities. The queue holds those archives until the verified original access can be
+restored. Preserve the recovery set and use your independent backup if the original identity cannot be
+reestablished. Changing receipt identifiers or importing a receipt as deletion authority cannot make a
+copy safe to use.
+
+After an interruption, read `queue receipt` with the approval digest. Look at each outcome's phase,
+archive receipt, object and staged destination. An incomplete directory receipt may have an opaque
+object on the share and local scratch from the interrupted verification. Preserve both plus the original.
+A verified first member in a partial batch remains recoverable independently. Failed directory restores
+can leave a private staging directory for inspection. Use the recorded stage path and inspect a restore
+with an uncertain final commit before reusing its destination. Reconcile the exact batch only after inspection,
+then rescan and request fresh approval. Successful retries use different archive IDs. Do not delete partial
+objects to make a retry possible.
+
+To roll back new offers, remove the `directory_archives` enrollment and keep the 1.6 recovery reader,
+private catalog and receipts, ciphertext and key access until every retained object is independently
+recoverable. Older generated-run readers ignore the separate directory receipt namespace.
+
 ## Search cleanup history
 
 ```sh

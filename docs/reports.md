@@ -158,3 +158,47 @@ Never clear a hold or abandoned claim based on a report or elapsed time.
 ---
 
 [Find disk space](space.md) · [Review cleanup history](recovery.md#search-cleanup-history)
+
+## Local storage monitor
+
+Run `queue monitor` when you want to know what grew between comparable local observations. It measures allocated regular-file bytes by project and the actual free bytes on each filesystem. A hard-linked file is counted once across the enrolled roots, assigned in deterministic scan order to the nearest enrolled project. Symlinks and special files contribute no bytes. Allocation can lag recent writes and differ from logical file size on compressed or copy-on-write filesystems. Growth and free-space change are reported separately.
+
+Create a dedicated version 1 profile in a private local directory outside your source trees. The profile file must be owner-only (`0600` on Linux). Enroll non-overlapping canonical directories in `roots`. Optional `repositories` paths inside those roots group the allocation by nearest project. With no repository entry, the root is the project. Use an enrolled root path as the representative of a volume in `min_free_bytes`. Use a root or enrolled repository path for each optional positive `growth_bytes` threshold.
+
+```json
+{
+  "version": 1,
+  "roots": ["/home/operator/builds"],
+  "repositories": ["/home/operator/builds/editor"],
+  "monitor": {
+    "min_free_bytes": {"/home/operator/builds": 21474836480},
+    "growth_bytes": {"/home/operator/builds/editor": 1073741824}
+  }
+}
+```
+
+```sh
+/usr/bin/python3 -B /home/operator/.agents/skills/cleanup/scripts/agent_cleanup.py queue monitor \
+  --profile /home/operator/private/monitor.json --json
+```
+
+Open the output from a private file in VS Code with **Agent Custodian · Show Cleanup Review**. Review the elapsed time, free space, alerts and any enrolled working build holds. A complete healthy observation exits 0, a complete warning exits 2, and an incomplete observation, overlap or state error exits 1. Free space warns below the floor. Growth warns at or above its threshold. Each crossing emits a redacted `raised` or `recovered` event. Continuing pressure stays visible with an empty event field. Missing measurements leave active alerts in place.
+
+Profiles with the same enrolled roots and projects share one history, writer lock and alert state. History retains up to 90 successful observations and 90 days of aggregate data at `${XDG_STATE_HOME:-$HOME/.local/state}/agent-cleanup/monitor`. A failed scan or a full state volume leaves the last complete record in place. A change of filesystem identity, scope or coverage, a new project, a backwards clock or a gap longer than seven days yields unknown growth. A missed run contributes the next real observation when monitoring resumes. History keeps aggregate counters and private identifiers. It carries no recovery receipts or approvals.
+
+Monitor sampling needs Linux mount identity evidence and a recognized local filesystem. A network mount, unknown mount type, mount nested within a scan root, aliased root, or remote and worker configuration returns incomplete coverage. The monitor never calls the normal queue providers or writes queue state. Use a smaller enrolled root if the scan exceeds its entry or time budget. On macOS and Windows, use manual reports while local monitor sampling is unavailable.
+
+### Optional monitor schedules
+
+First capture two comparable observations with the profile above and try one incomplete run in a disposable scope. Scheduling is off until you set it up. Direct any retained stdout or stderr to owner-private local files. The log needs independent space management. A failed observation leaves the complete report in the monitor state available for review.
+
+- **cron** · Use an absolute script and profile path. This example runs at 07:15 each day.
+
+  ```cron
+  15 7 * * * umask 077 && /usr/bin/python3 -B /home/operator/.agents/skills/cleanup/scripts/agent_cleanup.py queue monitor --profile /home/operator/private/monitor.json --json >> /home/operator/private/monitor.log 2>&1
+  ```
+
+- **launchd** · A LaunchAgent configuration can use absolute `ProgramArguments` of `/opt/homebrew/bin/python3`, `-B`, `/Users/operator/.agents/skills/cleanup/scripts/agent_cleanup.py`, `queue`, `monitor`, `--profile`, `/Users/operator/private/monitor.json` and `--json`. Set `StartCalendarInterval` to `Hour=7`, `Minute=15` and `StandardOutPath` and `StandardErrorPath` to files inside the private directory. Native macOS currently reports incomplete. Keep automatic sampling disabled pending platform support.
+- **Windows Task Scheduler** · A native Windows fixture can use program `C:\Python313\python.exe` and arguments `-B C:\Users\operator\.agents\skills\cleanup\scripts\agent_cleanup.py queue monitor --profile C:\Users\operator\private\monitor.json --json`. Run it as the profile owner. Native Windows currently reports incomplete. Keep automatic sampling disabled pending platform support.
+
+Review alert transitions from the local JSON and investigate pressure with a fresh manual storage review. Disable by removing the cron entry or disabling the corresponding LaunchAgent or scheduled task. After an overlap, wait for the writer to finish and retry once. After bad coverage or a failed write, fix the scope or private state volume first and rerun one observation. Keep prior history and recovery evidence during retries or rollback.

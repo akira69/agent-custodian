@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import patch
@@ -75,6 +76,65 @@ class RetentionTests(Fixture):
         with patch.object(recovery, "write_record", late), self.assertRaisesRegex(ValueError, "Multica"):
             recovery.purge(self.root, items, "b" * 24, lambda _: None)
         self.assertEqual((payload / "saved").read_bytes(), b"recoverable")
+
+    def test_purge_checks_original_pins_at_preview_and_apply(self):
+        key = self.make()
+        original = Path(recovery.load_record(self.root, key)["path"])
+        items, skipped = recovery.preview_purge(self.root, time.time(), lambda path: path == original)
+        self.assertEqual((items, skipped), ([], [key]))
+        plan = self.preview()
+        with patch.dict(self.env, {"AGENT_CLEANUP_PROTECT": str(original)}):
+            self.assertNotEqual(self.apply(plan, "1").returncode, 0)
+        self.assertTrue((self.root / key / "payload").exists())
+
+    def test_purge_holds_recovery_created_before_working_build_enrollment(self):
+        import queue_core
+
+        build_root = self.dev / "builds"
+        build_root.mkdir()
+        key = self.make("builds/last-tested", age=60, kind="backup")
+        plan = self.preview()
+        self.assertEqual(plan["items"][0]["record"], key)
+        index = self.state / "build-retention"
+        index.mkdir(mode=0o700)
+        family = dict(project="editor", target="desktop", platform="linux", architecture="x64", channel="stable",
+                      root=str(build_root), keep_count=2, min_days=7, success_record=str(self.tmp / "missing.json"))
+        queue_core._write(index / "families.json", {"version": 1, "build_families": [family]})
+        self.assertEqual(self.preview()["items"], [])
+        self.assertNotEqual(self.apply(plan, "1").returncode, 0)
+        self.assertTrue((self.root / key / "payload" / "saved").is_file())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "local build inventory requires Linux")
+    def test_purge_uses_receipt_age_when_original_build_path_is_reused(self):
+        import build_retention
+        import queue_core
+
+        root = self.dev / "builds"
+        root.mkdir()
+        key = self.make("builds/reused", age=40, kind="backup")
+        previous = self.preview()
+        self.assertEqual(previous["items"][0]["record"], key)
+        now = time.time()
+        for name, age in (("tested", 80), ("failed-a", 10), ("failed-b", 9), ("reused", 100)):
+            directory = root / name
+            directory.mkdir()
+            (directory / "artifact").write_text(name)
+            os.utime(directory, (now - age * DAY,) * 2)
+        index = self.state / "build-retention"
+        index.mkdir(mode=0o700)
+        tested = root / "tested"
+        success = self.tmp / "success.json"
+        family = dict(project="editor", target="desktop", platform="linux", architecture="x64", channel="stable",
+                      root=str(root), keep_count=2, min_days=60, success_record=str(success))
+        queue_core._write(index / "families.json", {"version": 1, "build_families": [family]})
+        queue_core._write(success, {
+            "version": 1, "family": {field: family[field] for field in build_retention.IDENTITY},
+            "path": str(tested), "inventory_digest": build_retention.inventory_digest(tested),
+            "tested_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        })
+        self.assertEqual(self.preview()["items"], [])
+        self.assertNotEqual(self.apply(previous, "1").returncode, 0)
+        self.assertTrue((self.root / key / "payload" / "saved").is_file())
 
     def test_expiry_hold_and_changed_preview(self):
         expired_unheld_id = self.make()

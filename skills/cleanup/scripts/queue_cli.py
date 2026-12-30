@@ -21,6 +21,21 @@ def register(sub):
     orbit.add_argument("--only", action="append", default=[], help="select one listed graph ID (repeatable)")
     orbit.add_argument("--json", action="store_true", help="print private evidence and eligible paths")
     orbit.add_argument("--apply", metavar="APPROVAL", help="recheck and remove only the exact approved graph batch")
+    build = operations.add_parser("build-inventory", help="print the inventory digest of a tested local build",
+                                  allow_abbrev=False)
+    build.add_argument("--path", type=Path, required=True, help="exact directory of the independently tested build")
+    monitor = operations.add_parser("monitor", help="run an enrolled local advisory storage observation",
+                                    allow_abbrev=False)
+    monitor.add_argument("--profile", type=Path, required=True, help="private local version 1 profile")
+    monitor.add_argument("--json", action="store_true", help="emit a read-only dashboard snapshot")
+    prebuild = operations.add_parser("prebuild", help="review Mac app copies before packaging",
+                                     allow_abbrev=False)
+    prebuild.add_argument("--root", type=Path, required=True, help="one explicit local build effort")
+    prebuild.add_argument("--executable", required=True, help="exact CFBundleExecutable name")
+    prebuild.add_argument("--working-marker", help="name of an existing working proof in each run")
+    prebuild.add_argument("--growth-bytes", type=int, default=20 << 30, help="recent package bytes warning threshold")
+    prebuild.add_argument("--previous", type=Path, help="earlier prebuild JSON for the same effort")
+    prebuild.add_argument("--json", action="store_true", help="emit a private, read-only advisory")
     capacity = operations.add_parser("capacity", help="estimate peak writes without dispatch", allow_abbrev=False)
     capacity.add_argument("--profile", type=Path, required=True, help="private version 1 JSON profile")
     capacity.add_argument("--request", type=Path, required=True, help="private estimates and reservations")
@@ -56,6 +71,8 @@ def register(sub):
     space.add_argument("--min-size", type=parse_size, default=100 << 20, help="minimum duplicate size (default 100M)")
     space.add_argument("--hash-budget", type=parse_size, default=32 << 30, help="limit fresh duplicate reads (default 32G)")
     space.add_argument("--html", type=Path, help="create a new private offline report")
+    space.add_argument("--volume", help="filter the ranked storage review by filesystem ID")
+    space.add_argument("--details", metavar="ID", help="expand one storage review in terminal output")
     space.add_argument("--json", action="store_true", help="emit a read-only VS Code queue snapshot")
     for name, description in (
         ("scan", "save a read-only inventory and changes since the last complete scan"),
@@ -91,10 +108,40 @@ def register(sub):
             cmd.add_argument("--id", dest="ids", action="append", required=True, help="selected ID, repeatable")
         if name in {"preview", "apply"}:
             cmd.add_argument("--action", choices=sorted(set().union(*queue_core.ACTIONS.values())), required=True)
+        if name == "preview":
+            cmd.add_argument("--destination", type=Path, action="append",
+                             help="new private local path per restore-directory ID, in selection order")
+            cmd.add_argument("--portable", action="store_true", help="relocate internal absolute links on restore")
         if name == "apply":
             cmd.add_argument("--approve", required=True, help="exact digest from a local preview")
         if name == "defer":
             cmd.add_argument("--days", type=int, required=True)
+
+
+def storage_summary(report, details=None):
+    block = report.get("storage_review")
+    if block is None:
+        return False
+    if details and not any(r["finding_id"] == details for r in block["rows"]):
+        raise ValueError("Review ID unavailable in this scan")
+    print("Project storage review · bytes · read only")
+    for volume in block["volumes"]:
+        free = volume["free_fraction"]
+        pressure = f"{free:.1%} free" if free is not None else "Free space unknown"
+        print(review.safe(volume["filesystem_id"] or "Unassigned"), pressure,
+              volume["allocated_bytes"], "allocated,", volume["shared_bytes"], "shared,",
+              volume["estimated_bytes"], "estimated recoverable,",
+              volume["unknown_estimates"], "unknown estimates,", volume["archive_bytes"], "archive first,",
+              volume["held_bytes"], "held,", volume["provider_savings"], "provider savings")
+    for row in block["rows"]:
+        estimate = row["estimated_bytes"]
+        print(row["finding_id"], row["disposition"], review.safe(row["filesystem_id"] or "Unassigned"),
+              review.safe(row["project"] or "Unassigned"), review.safe(row["path"]),
+              row["allocated_bytes"], "allocated,", "unknown" if estimate is None else estimate, "estimated,",
+              review.safe(row["next_check"]))
+        if row["finding_id"] == details:
+            print(json.dumps(row, indent=2))
+    return True
 
 
 def _summary(report, details=None):
@@ -124,8 +171,9 @@ def _summary(report, details=None):
             print(name, review.safe(source["error"]), file=sys.stderr)
     for volume, data in totals["volumes"].items():
         print(review.safe(volume), data["bytes"], "inspected bytes,", data["savings"], "potential bytes")
-    rows = report.get("review", [])
-    if details and not any(row["id"] == details for row in rows):
+    shown = storage_summary(report, details)
+    rows = [] if shown else report.get("review", [])
+    if not shown and details and not any(row["id"] == details for row in rows):
         raise ValueError("Review ID unavailable in this scan")
     if rows:
         print("Ranked storage review · bytes · read only")
@@ -148,21 +196,38 @@ def _summary(report, details=None):
 
 def _select_volume(report, volume):
     import queue_accounting
+    import storage_review
 
     rows = [r for r in report["review"] if volume in r["filesystems"]]
-    if not rows:
+    block = storage_review.select(report["storage_review"], volume) if "storage_review" in report else None
+    if not rows and not (block and block["volumes"]):
         raise ValueError("No review for that filesystem ID")
     totals = queue_accounting.summarize(rows)
-    totals["volumes"] = {volume: totals["volumes"][volume]}
+    totals["volumes"] = {fs: value for fs, value in totals["volumes"].items() if fs == volume}
     report["selected_volume"] = volume
     report["review"] = rows
+    if block is not None:
+        report["storage_review"] = block
     report["totals"]["review"] = totals
 
 
 def command(opts, state):
+    if opts.operation == "build-inventory":
+        import build_retention
+
+        print(build_retention.inventory_digest(opts.path))
+        return 0
+    if opts.operation == "prebuild":
+        import mac_prebuild
+
+        return mac_prebuild.command(opts)
+    if opts.operation == "monitor":
+        import scheduled_review
+
+        return scheduled_review.command(opts, state)
     if opts.operation == "orbit":
         import queue_orbit
-        return queue_orbit.command(opts)
+        return queue_orbit.command(opts, state)
     if opts.operation == "multica-setup":
         import multica_setup
         import run_archive
@@ -238,7 +303,7 @@ def command(opts, state):
         report = queue_space.scan(opts, state)
     else:
         report = queue_core.run(opts, state)
-    if opts.operation == "scan" and opts.volume:
+    if opts.operation in {"scan", "space"} and opts.volume:
         _select_volume(report, opts.volume)
     if opts.operation in {"scan", "space"} and opts.html:
         try:
@@ -250,6 +315,7 @@ def command(opts, state):
         queue_core._outside_repo(target)
         reporting._publish(target, queue_html.render(report))
     if opts.operation == "space" and not opts.json:
+        storage_summary(report, opts.details)
         queue_space.summary(report)
     elif opts.operation == "scan" and not opts.json:
         _summary(report, opts.details)
