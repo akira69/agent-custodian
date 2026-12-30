@@ -137,11 +137,14 @@ class Tree:
 
     @contextmanager
     def opened(self, parent, name, info, *, link=False):
-        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        flags = os.O_RDONLY | os.O_NONBLOCK
         if stat.S_ISDIR(info.st_mode):
             flags |= os.O_DIRECTORY
         if link:
-            flags |= 0x00200000  # Darwin O_SYMLINK
+            # Darwin opens the link itself with O_SYMLINK. Adding O_NOFOLLOW raises ELOOP.
+            flags |= getattr(os, "O_SYMLINK", 0x00200000)
+        else:
+            flags |= os.O_NOFOLLOW
         fd = os.open(name, flags, dir_fd=parent)
         try:
             if signature(os.fstat(fd)) != signature(info) or self.local.mount(fd) != self.mount:
