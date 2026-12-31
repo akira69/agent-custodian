@@ -276,3 +276,22 @@ class InventoryTest(ArchiveFixture):
             recovery.archive_run(self.state, self.old, entries, self.dest, ("mount", -1, 12), change_policy)
         self.assertTrue(self.config.exists())
         self.assertEqual((self.old / "log.txt").read_text(), "hello")
+
+    def test_coordinate_requires_complete_matching_peers_and_fresh_local_review(self):
+        args = ("coordinate", "--project", "studio", "--from", str(self.dest))
+        status, output = self.cli(*args)
+        self.assertEqual(status, 2)
+        self.assertEqual(json.loads(output)["missing"], [self.peer])
+        snapshot = self.exported()
+        snapshot["host"] = self.peer
+        self.remote.write_text(json.dumps(snapshot))
+        status, output = self.cli(*args)
+        self.assertEqual(status, 0)
+        data = json.loads(output)
+        self.assertFalse(data["authorizes_changes"])
+        self.assertEqual(data["runs"][0]["next"], "review_locally")
+        (self.old / ".active").touch()
+        self.assertEqual(self.cli(*args)[0], 2)
+        snapshot["at"] -= 3600
+        self.remote.write_text(json.dumps(snapshot))
+        self.assertEqual(self.cli(*args)[0], 1)

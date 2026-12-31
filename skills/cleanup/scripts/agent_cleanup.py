@@ -2275,6 +2275,11 @@ def main(argv=None):
                                  description=inventory.WARNING, allow_abbrev=False)
     listing.add_argument("--from", dest="directory", type=Path, required=True)
 
+    coordinate = actions.add_parser("coordinate", help="compare enrolled hosts against fresh local evidence",
+                                    description=inventory.WARNING, allow_abbrev=False)
+    coordinate.add_argument("--project", required=True)
+    coordinate.add_argument("--from", dest="directory", type=Path, required=True)
+
     h = sub.add_parser("history", help="search local action and recovery metadata", allow_abbrev=False)
     h.add_argument("--import-receipt", type=Path, help="preview one mounted run receipt")
     h.add_argument("--sha256", help="independently trusted package digest for import")

@@ -319,9 +319,39 @@ def export(opts, state, protected_paths):
     return validate(data, int(time.time()))
 
 
+def coordinate(opts, state, protected_paths):
+    """Local operator handoff only. Never execute, import plans or adopt remote paths."""
+    from argparse import Namespace
+
+    check_directory(opts.directory)
+    require(alias_ok(opts.project))
+    policy = policies(state).get(opts.project, {})
+    peers = policy.get("participants")
+    require(isinstance(peers, list) and 2 <= len(peers) <= 256 and all(map(host_ok, peers)))
+    local = recovery.host_id(state)
+    require(len(set(peers)) == len(peers) and local in peers)
+    remote = {r["host"]: r for r in reports(opts.directory, opts.project) if r["host"] != local}
+    require(remote.keys() <= set(peers))
+    current = export(Namespace(project=opts.project), state, protected_paths)
+    require(current["host"] == local and policies(state)[opts.project] == policy)
+    snapshots = {**remote, local: current}
+    indexed = {host: {r["alias"]: r for r in validate(data, int(time.time()))["runs"]}
+               for host, data in snapshots.items()}
+    missing = sorted(set(peers) - indexed.keys())
+    rows = []
+    for alias in sorted(set().union(*(set(entries) for entries in indexed.values()))):
+        held = sorted(host for host in peers if indexed.get(host, {}).get(alias, {}).get("hold", True))
+        different = len({(e[alias]["count"], e[alias]["bytes"]) for e in indexed.values() if alias in e}) > 1
+        rows.append({"alias": alias, "held_or_missing": held, "different_totals": different,
+                     "next": "hold" if held or different else "review_locally"})
+    return {**NOTICE, "project": opts.project, "local": local, "missing": missing, "runs": rows}
+
+
 def command(opts, state, protected_paths):
     try:
-        if opts.action == "export":
+        if opts.action == "coordinate":
+            result = coordinate(opts, state, protected_paths)
+        elif opts.action == "export":
             result = export(opts, state, protected_paths)
         else:
             require(opts.action == "list")
@@ -329,6 +359,8 @@ def command(opts, state, protected_paths):
             result = {**NOTICE, "reports": reports(opts.directory)}
         print(WARNING, file=sys.stderr)
         print(json.dumps(result, indent=2))
+        if opts.action == "coordinate" and any(row["next"] == "hold" for row in result["runs"]):
+            return 2
         return 0
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         print("Inventory unavailable. Check local configuration and report validity.", file=sys.stderr)
