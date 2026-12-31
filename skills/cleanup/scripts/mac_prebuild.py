@@ -17,7 +17,7 @@ MAX_COPIES = 500
 MAX_PREVIOUS = 8 << 20
 EXCLUDED = {
     "assets", "binaries", "cache", "content", "deriveddatacache", "intermediate",
-    "logs", "plugins", "source", "tmp",
+    "logs", "plugins", "source",
 }
 STAGE = ("Saved", "StagedBuilds", "Mac")
 PROOF_ALLOWED_HOLDS = {"working_proof", ".keep"}
@@ -113,6 +113,24 @@ class Scan:
             run["copies"].append({"path": str(path), "role": role, "bundle_id": identity,
                                   "holds": sorted(holds) + holds_for_copy, "allocated_bytes": None})
 
+    def _intermediates(self, fd, path, holds, depth):
+        # Separate from the final package even when tmp contains archive/ or logs/.
+        names = self.tree.members(fd, depth)
+        if ".git" in names:
+            return
+        holds = holds | (fs.PROTECTED & set(names)) | {"intermediate_review"}
+        self._apps(fd, path, "intermediate", path, holds, names)
+        for name in names:
+            if name.startswith(".") or name.casefold().endswith(".app") or name.casefold() in EXCLUDED:
+                continue
+            child = path / name
+            info = self.tree.info_at(fd, name, child)
+            if stat.S_ISLNK(info.st_mode):
+                self.issues.add("redirected_intermediate")
+            elif stat.S_ISDIR(info.st_mode):
+                with self.tree.opened(fd, name, info) as sub:
+                    self._intermediates(sub, child, holds, depth + 1)
+
     def _walk(self, fd, path, owner=None, source=False, inherited=frozenset(), depth=0):
         names = self.tree.members(fd, depth)
         holds = inherited | (fs.PROTECTED & set(names))
@@ -148,14 +166,19 @@ class Scan:
                 info = self.tree.info_at(fd, name, child)
                 if not stat.S_ISDIR(info.st_mode):
                     if stat.S_ISLNK(info.st_mode):
-                        if name == "archive":
+                        if name.casefold() == "tmp" and not source:
+                            self.issues.add("redirected_intermediate")
+                        elif name == "archive":
                             self.issues.add("redirected_archive")
                         elif (name == STAGE[0] or child.parts[-2:] == STAGE[:2]
                               or child.parts[-3:] == STAGE or name.casefold() == "src"):
                             self.issues.add("redirected_staging")
                     continue
                 with self.tree.opened(fd, name, info) as sub:
-                    if name == "archive":
+                    if name.casefold() == "tmp":
+                        if not source:
+                            self._intermediates(sub, child, holds, depth + 1)
+                    elif name == "archive":
                         members = self.tree.members(sub, depth + 1)
                         archive_holds = holds | (fs.PROTECTED & set(members))
                         self._apps(sub, child, "archive", owner, archive_holds, members)
@@ -234,7 +257,7 @@ class Scan:
             self.issues.add("conflicting_bundle_identity")
         row.update(path=str(path), evidence=[], bundle_id=identity)
         row["packaged_ns"] = self._package_stamp(path, row) if len(archive) == 1 and identity else None
-        proof = self._marker(path, row)
+        proof = self._marker(path, row) if archive else None
         self._refresh_holds(path, row)
         stamped = row["packaged_ns"]
         mismatch = proof is not None and stamped is not None and stamped != proof["packaged"]
@@ -348,6 +371,24 @@ def _comparison(local, path, current):
         return dict(unknown, reason="invalid_or_unavailable_prior_report")
 
 
+def retention(report, keep):
+    """Forecast only. Never release a pin, consume a proof or authorize removal."""
+    for family in report["families"]:
+        rows = [row for row in report["runs"] if row["bundle_id"] == family["bundle_id"]]
+        stamps = sorted({row["packaged_ns"] for row in rows if row["verified"]}, reverse=True)
+        cutoff = stamps[keep - 1] if not report["partial"] and len(stamps) >= keep else None
+        family["retention"] = {"target": keep, "verified_versions": len(stamps),
+                               "status": "hold" if cutoff is None else "review"}
+        for row in rows:
+            older = cutoff is not None and row["packaged_ns"] is not None and row["packaged_ns"] < cutoff
+            if older and row["status"] == "tested" and set(row["holds"]) == {"working_proof"}:
+                row["retention"] = "review_proof"
+            elif older and row["status"] == "superseded_review":
+                row["retention"] = "review_archive"
+            else:
+                row["retention"] = "keep"
+
+
 def command(opts):
     root = opts.root.expanduser().absolute()
     report = {"version": 1, "scope": {"root": str(root), "executable": opts.executable,
@@ -356,6 +397,7 @@ def command(opts):
               "runs": [], "families": [], "recent_allocated_bytes": None, "allocated_bytes": None,
               "recent_run_limit": RECENT_RUNS, "growth_threshold_bytes": opts.growth_bytes,
               "ancestor_holds": [], "issues": [], "warnings": [], "instruction": INSTRUCTION}
+    report["scope"].update(include_intermediates=True, keep_working=opts.keep_working)
     report["comparison"] = {"status": "unknown", "reason": "partial_coverage",
                             "free_delta_bytes": None, "package_delta_bytes": None, "elapsed_seconds": None}
     try:
@@ -413,6 +455,8 @@ def command(opts):
                 row["status"] = "untested"
             elif row["status"] == "working":
                 row["status"] = "tested"
+    if opts.keep_working:
+        retention(report, opts.keep_working)
     report["status"] = "incomplete" if report["partial"] else ("warning" if report["warnings"] else "healthy")
     if opts.json:
         print(json.dumps(report, sort_keys=True))
@@ -447,6 +491,8 @@ def _print(report):
         size = row["allocated_bytes"]
         print(f"  {row['status']}  {row['path']}  "
               f"({size if size is not None else 'unknown'} allocated bytes)")
+        if "retention" in row:
+            print(f"    retention: {row['retention']}")
         for copy in row["copies"]:
             print(f"    {copy['role']}  {copy['path']}  [{copy['bundle_id'] or 'identity unavailable'}]")
             if copy["holds"]:

@@ -344,3 +344,37 @@ class PrebuildTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_intermediates_are_held_and_never_supply_proof(self):
+        run, app = self.package("tested", 200)
+        working_marker(run, app)
+        extra = bundle(run / "tmp/first/archive")
+        (run / "tmp/.active").touch()
+        report = self.invoke("--keep-working", "1")
+        self.assertEqual(report["copy_count"], 2)
+        rows = {r["path"]: r for r in report["runs"]}
+        self.assertEqual(rows[str(run)]["status"], "working")
+        row = rows[str(extra.parent)]
+        self.assertEqual(row["copies"][0]["role"], "intermediate")
+        self.assertIn(".active", row["holds"])
+        self.assertEqual(row["retention"], "keep")
+        self.assertFalse(row["verified"])
+
+    def test_keep_target_holds_until_enough_distinct_verified_packages(self):
+        old, _ = self.package("a", 10)
+        runs = [self.package(str(i), i) for i in (20, 30, 40)]
+        for run, app in runs:
+            working_marker(run, app)
+        (runs[0][0] / ".keep").touch()
+        def results(n):
+            return {r["path"]: r["retention"] for r in self.invoke("--keep-working", n)["runs"]}
+        self.assertEqual(set(results("4").values()), {"keep"})
+        one = results("1")
+        self.assertEqual(one[str(old)], "review_archive")
+        self.assertEqual(one[str(runs[0][0])], "keep")
+        self.assertEqual(one[str(runs[1][0])], "review_proof")
+        self.assertEqual(one[str(runs[2][0])], "keep")
+        self.assertEqual(results("2")[str(runs[1][0])], "keep")
+        (self.root / "tmp").symlink_to(self.scratch)
+        partial = self.invoke("--keep-working", "1", code=1)
+        self.assertEqual({r["retention"] for r in partial["runs"]}, {"keep"})

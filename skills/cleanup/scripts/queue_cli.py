@@ -33,6 +33,8 @@ def register(sub):
     prebuild.add_argument("--root", type=Path, required=True, help="one explicit local build effort")
     prebuild.add_argument("--executable", required=True, help="exact CFBundleExecutable name")
     prebuild.add_argument("--working-marker", help="name of an existing working proof in each run")
+    prebuild.add_argument("--keep-working", type=int, choices=range(1, 101), metavar="N",
+                          help="review older packages beyond N verified versions per family")
     prebuild.add_argument("--growth-bytes", type=int, default=20 << 30, help="recent package bytes warning threshold")
     prebuild.add_argument("--previous", type=Path, help="earlier prebuild JSON for the same effort")
     prebuild.add_argument("--json", action="store_true", help="emit a private, read-only advisory")
