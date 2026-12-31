@@ -59,3 +59,29 @@ class AuditTest(unittest.TestCase):
                     patch.object(audit.run_archive, "run_tool", side_effect=responses):
                 self.assertEqual(audit.command(), expected)
             self.assertEqual(json.loads(output.getvalue())["cli"], "ok")
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "standard TOML reader")
+    def test_local_settings_fallback_preserves_uncertainty(self):
+        import subprocess
+        from types import SimpleNamespace
+        version = SimpleNamespace(stdout="codex-cli 0.178.0\n")
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"CODEX_HOME": temp}), \
+                patch.object(Path, "home", return_value=Path(temp)):
+            home = Path(temp)
+            (home / "config.toml").write_text('private="secret"\n[plugins."pdf@demo"]\nenabled=true\n')
+            for d in ("skills/pdf", "plugins/cache/demo/pdf/v1/skills/pdf"):
+                folder = home / d
+                folder.mkdir(parents=True)
+                (folder / "SKILL.md").write_text("---\nname: pdf\n---\n")
+            for offline in (False, True):
+                output = StringIO()
+                with patch.object(audit.run_archive, "run_tool", side_effect=[
+                        version, subprocess.TimeoutExpired("codex", 30)]) as run, redirect_stdout(output):
+                    self.assertEqual(audit.command(offline=offline), int(not offline))
+                    self.assertEqual(run.call_count, 1 if offline else 2)
+                data = json.loads(output.getvalue())
+                self.assertNotIn("secret", output.getvalue())
+                self.assertEqual(data["catalog"], "local_config_only")
+                self.assertTrue(data["plugins"][0]["configured_enabled"])
+                self.assertNotIn("enabled", data["plugins"][0])
+                self.assertIn("pdf", data["skill_name_overlaps"])

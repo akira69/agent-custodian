@@ -115,17 +115,18 @@ def inspect(home, shared, plugins):
         row = plugins.get(pid, {})
         current = row.get("installed")
         candidates = cached[pid]
-        if row.get("enabled"):
+        if row.get("enabled") or row.get("configured_enabled"):
             enabled[pid.split("@")[0]].append(pid)
             matching = [p for p, v in candidates if p.name == current or v == current]
             if not matching and len(candidates) == 1:
                 matching = [candidates[0][0]]
-                issues.add("unconfirmed_cache_version")
+                if "installed" in row:
+                    issues.add("unconfirmed_cache_version")
             if len(matching) == 1:
                 skills(matching[0] / "skills", pid)
             else:
                 issues.add("unresolved_enabled_plugin")
-        if "enabled" in row or candidates:
+        if "enabled" in row or "configured_enabled" in row or candidates:
             rows.append({"id": pid, **row, "cached": [v for _, v in candidates],
                          "cache_comparisons": [compare(current, v) for _, v in candidates],
                          "comparison": compare(current, row.get("available"))})
@@ -135,7 +136,28 @@ def inspect(home, shared, plugins):
             "skill_count": sum(map(len, names.values()))}
 
 
-def command():
+def configured(home):
+    """Only explicit profile declarations. Do not infer runtime activation from cache."""
+    try:
+        import tomllib
+    except ImportError:
+        return None
+    try:
+        entries = tomllib.loads(metadata(home / "config.toml")).get("plugins", {})
+        if not isinstance(entries, dict):
+            return None
+        rows = {}
+        for pid, settings in entries.items():
+            if (pid.count("@") != 1 or not all(TOKEN.fullmatch(part) for part in pid.split("@"))
+                    or not isinstance(settings, dict) or type(settings.get("enabled")) is not bool):
+                continue
+            rows[pid] = {"configured_enabled": settings["enabled"]}
+        return rows
+    except ERRORS:
+        return None
+
+
+def command(*, offline=False):
     result = {"version": None, "cli": "unavailable", "catalog": "unavailable", "authorizes_changes": False}
     plugins = {}
     try:
@@ -143,6 +165,7 @@ def command():
         match = re.fullmatch(r"codex-cli ([0-9][A-Za-z0-9.+-]{0,100})", raw.strip())
         if match:
             result.update(version=match[1], cli="ok")
+        if match and not offline:
             args = ["codex", "plugin", "list", "--json"]
             try:
                 data = run_archive.run_tool([*args, "--available"], text=True, timeout=30, check=True)
@@ -157,8 +180,14 @@ def command():
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
         if not home.is_absolute() or not home.is_dir():
             raise TypeError
+        if result["catalog"] == "unavailable":
+            local = configured(home)
+            if local is not None:
+                plugins = local
+                result["catalog"] = "local_config_only"
         result.update(inspect(home, Path.home() / ".agents/skills", plugins))
     except ERRORS:
         result["issues"] = ["profile_unavailable"]
     print(json.dumps(result, sort_keys=True))
-    return int(result["catalog"] != "reported" or bool(result["issues"]))
+    expected = "local_config_only" if offline else "reported"
+    return int(result["cli"] != "ok" or result["catalog"] != expected or bool(result["issues"]))

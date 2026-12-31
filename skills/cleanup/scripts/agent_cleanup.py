@@ -2266,8 +2266,9 @@ def main(argv=None):
     storage_cli.register(sub)
 
     nas_copy.register(sub)
-    sub.add_parser("codex-check", help="review local Codex CLI, plugins and skill duplicates",
-                   allow_abbrev=False)
+    check = sub.add_parser("codex-check", help="review local Codex CLI, plugins and skill duplicates",
+                           allow_abbrev=False)
+    check.add_argument("--offline", action="store_true", help="inspect explicit local settings and cache only")
     inv = sub.add_parser("inventory", help="advisory reports only", description=inventory.WARNING,
                          allow_abbrev=False)
     actions = inv.add_subparsers(dest="action", required=True)
@@ -2425,7 +2426,7 @@ def main(argv=None):
         return nas_copy.command(opts)
     if opts.cmd == "codex-check":
         import codex_check
-        return codex_check.command()
+        return codex_check.command(offline=opts.offline)
     if opts.cmd == "inventory":
         return inventory.command(opts, STATE_DIR, protected_paths)
     if opts.cmd == "archive":

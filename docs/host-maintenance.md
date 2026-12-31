@@ -6,6 +6,8 @@ From a trusted checkout set `cli=skills/cleanup/scripts/agent_cleanup.py`. For a
 
 Run `python3 -B "$cli" codex-check` in the profile's normal environment. The command checks CLI startup and requests the configured marketplace listing, which may use the network. It reports the versions returned by the CLI, cached manifests and overlaps between standalone, system and enabled plugin skill names. It reads only direct skill directories and skips links and the cache's latest alias. Check each separate profile. A timeout or unresolved metadata returns 1. A successful listing can still omit offline marketplaces.
 
+On Python 3.11 or newer, `codex-check --offline` skips marketplace access. A failed online request also attempts this fallback and still exits 1. The `local_config_only` result uses explicit plugin entries from the selected profile. It distinguishes `configured_enabled` from the CLI's `enabled`. A single cache candidate may supply skill names for review. Unlisted plugins and other profiles remain unconfirmed.
+
 Review the sources before deciding which installation to keep. Two plugins can legitimately export the same bare skill name. Numeric three-part versions are comparable. A revision hash alone cannot establish which copy is newer. A cache entry alone gives no evidence that a plugin is enabled. Nothing is uninstalled.
 
 ## Review one Mac effort

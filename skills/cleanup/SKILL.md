@@ -67,7 +67,7 @@ Use `queue monitor --profile PRIVATE_LOCAL_JSON --json` only for an explicitly e
 
 ## Codex installation review
 
-Run `python3 -B "$cli" codex-check` in the intended trusted profile. It invokes the CLI version and marketplace listing with timeouts. Report unavailable or partial coverage. Review overlapping skill names by source, enabled plugin IDs by marketplace and cached versions separately. An unavailable catalog, matching bare names, version hashes and disabled or cached copies cannot establish a duplicate. Preserve system-managed skills and profile overrides. Obtain explicit authorization before making changes.
+Run `python3 -B "$cli" codex-check` in the intended trusted profile. It invokes the CLI version and marketplace listing with timeouts. Use `codex-check --offline` on Python 3.11+ to inspect explicit local configuration without the marketplace. Report unavailable or partial coverage. A configured plugin is not proof of runtime activation. Review overlapping skill names by source, enabled plugin IDs by marketplace and cached versions separately. An unavailable catalog, matching bare names, version hashes and disabled or cached copies cannot establish a duplicate. Preserve system-managed skills and profile overrides. Obtain explicit authorization before making changes.
 
 ## Independent and shared clients
 
