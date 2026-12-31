@@ -20,6 +20,8 @@
 | :---: | :---: |
 | [![VS Code showing project folders and storage by category](assets/screenshots/vscode-overview.png)](assets/screenshots/vscode-overview.png) | [![Browser report showing disk allocation, caches and duplicate files](assets/screenshots/html-review.png)](assets/screenshots/html-review.png) |
 
+See the [host maintenance guide](docs/host-maintenance.md) for Codex checks, Mac package retention, verified NAS copies and coordinated review.
+
 ## Install
 
 **VS Code on Linux, macOS or Windows** — [Install the extension](https://marketplace.visualstudio.com/items?itemName=Finch13.agent-custodian). In a trusted local window, run **Agent Custodian · Scan Folder** from the Command Palette. Open **Explorer → Agent Custodian → Report → Overview** to see the results. [Follow the visual guide](docs/visual-guide.md).

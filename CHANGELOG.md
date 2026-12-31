@@ -1,5 +1,12 @@
 # Agent Custodian changelog
 
+## 1.8.0 · 2026-12-31
+
+- Count intermediate Mac apps under `tmp` and preview a project's working-version target without releasing pins or changing generic archive limits.
+- Check Codex startup, plugin versions and skill name overlaps for one profile.
+- Verify Mac SMB or SSH relay destinations and optionally copy an archive with SHA-256 verification and no replacement.
+- Refresh local inventory evidence and flag missing or conflicting participant reports before host-by-host review.
+
 ## 1.7.0 · 2026-12-29
 
 - Protect enrolled working builds by family in local reviews and apply-time checks. Standalone purge checks the original path and current holds before permanent removal.

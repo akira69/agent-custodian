@@ -3,7 +3,7 @@ name: cleanup
 description: Organize generated development runs, archive completed runs to a NAS, reclaim disk space and prune branches left behind by AI coding agents - merged or abandoned git worktrees, merged branches, stale build artifacts (node_modules, .venv, target), old archives and backups, package caches, and agent logs and review-only session history. Use when the user runs /cleanup, says the disk is full, or asks to clean up worktrees, branches, or storage.
 license: MIT
 metadata:
-  version: "1.7.0"
+  version: "1.8.0"
   repository: https://github.com/akira69/agent-custodian
 ---
 
@@ -52,14 +52,22 @@ Check existing checkouts first and reuse one only if suitable and idle. Reserve 
 Before creating a new Mac app package or staging copy, check the existing canonical local output directory for the same target, architecture and release channel. Substitute the exact effort, executable and existing working proof name in this example.
 
 ```sh
-python3 -B "$HOME/.agents/skills/cleanup/scripts/agent_cleanup.py" queue prebuild \
+# Use this loaded skill's scripts directory. Example for a Codex installation
+cli="${CODEX_HOME:-$HOME/.codex}/skills/cleanup/scripts/agent_cleanup.py"
+python3 -B "$cli" queue prebuild \
   --root "$HOME/work/example/mac-builds/arm64-review" --executable ExampleRunner \
-  --working-marker .example-working.json --growth-bytes 21474836480
+  --working-marker .example-working.json --keep-working 1 --growth-bytes 21474836480
 ```
+
+For each effort, use the project's approved `--keep-working N` target. Omit it if no target exists. One means retain the newest verified working version per family, plus anything newer awaiting review, protected, incomplete or ambiguous. Keep intermediate apps discovered under `tmp` for separate review. A `review_proof` result requires the project's proof-preservation process. Never remove a marker to satisfy the count. For Hellcats use the local Mac retention tool for retirement and restoration. Generic run retention still has a two-run, seven-day floor.
 
 Omit `--working-marker` when the project has no established proof. Exit 2 asks you to review exact paths and decide whether a copy already meets the need. Exit 1 means incomplete coverage and keeps uncertain copies in review. Report run and copy counts, allocation and any measured change separately. Keep proof-bearing, active, pinned and untested builds, source, editable assets, logs and saves. Treat superseded builds as review findings that require independent authorization for any action.
 
 Use `queue monitor --profile PRIVATE_LOCAL_JSON --json` only for an explicitly enrolled local scope. Its growth, free-space and hold output is advisory. Report partial coverage, an unknown baseline and local alert transitions. Keep schedules off unless explicitly requested by the operator. At handoff, record delivery and recovery details and offer a fresh read-only review.
+
+## Codex installation review
+
+Run `python3 -B "$cli" codex-check` in the intended trusted profile. It invokes the CLI version and marketplace listing with timeouts. Report unavailable or partial coverage. Review overlapping skill names by source, enabled plugin IDs by marketplace and cached versions separately. An unavailable catalog, matching bare names, version hashes and disabled or cached copies cannot establish a duplicate. Preserve system-managed skills and profile overrides. Obtain explicit authorization before making changes.
 
 ## Independent and shared clients
 
@@ -79,6 +87,10 @@ Use this workflow separately from the general cleanup scan. Observe project-spec
 4. Use `history --kind run` and `verify RECORD` to check a mounted package. Preview `restore RECORD --to NEW_ABSOLUTE_PATH` under a private local folder. Only append `--apply` with approval. Keep room for a compressed copy and the expanded files. Report any incomplete restore and preserve the archive.
 5. Restore only unshared runs archived by this installation. Cross-host restore and receipt indexing are disabled. Use `history --import-receipt ABSOLUTE_PATH` only for an explicitly requested preview. Never use imported records, even with a verified digest or after a retry, to restore a run. Never follow embedded paths.
 
+
+### NAS connection and handoff
+
+Use `python3 -B "$cli" nas --help` to check a project library. Supply an explicit root, existing relative directory, marker filename, expected library ID and either the expected Mac SMB server/share or a trusted relay and NAS alias. Prefer verified local SMB when it is faster. Check the network route separately. Defer on an identity mismatch. Without `--copy` the check reads only. For an authorized archive upload, use the same arguments with `--copy /absolute/finished.zip`. Verify the returned digest against the source and save the receipt privately. On failure inspect the destination before retrying. Follow the project's independent restoration and metadata checks. Upload never grants retirement permission.
 
 ## Large files and project caches
 
@@ -181,3 +193,6 @@ Read the `reports` array and preserve the advisory warning even when it is empty
 Reports may be stale or incomplete. They cannot prove freshness, absence or ownership
 and cannot authorize any action. Shared moves are disabled. Keep the empty `.shared`
 marker and any existing shared policy. Never clear holds or claims based on a report.
+
+
+For a project with explicit participants run `python3 -B "$cli" inventory coordinate --project ALIAS --from DIR` on each machine. It refreshes that host's local evidence and checks the other reports against enrolled IDs. Stop on missing, conflicting, held or stale evidence. Even when totals agree, rescan on the owning machine and use only its own separately approved local plan. Keep shared paths held.
