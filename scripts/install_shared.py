@@ -19,7 +19,7 @@ FILES = ("SKILL.md", "scripts/storage_space.py", "scripts/run_archive.py", "scri
          "scripts/queue_cli.py", "scripts/queue_core.py", "scripts/queue_batch.py", "scripts/queue_receipts.py", "scripts/queue_accounting.py",
          "scripts/storage_review.py", "scripts/dependency_evidence.py", "scripts/dependency_rebuild.py", "scripts/build_evidence.py",
          "scripts/build_retention.py", "scripts/storage_trends.py", "scripts/scheduled_review.py",
-         "scripts/mac_prebuild.py", "scripts/mac_prebuild_fs.py",
+         "scripts/codex_check.py", "scripts/mac_prebuild.py", "scripts/mac_prebuild_fs.py",
          "scripts/queue_capacity.py", "scripts/queue_git.py", "scripts/queue_git_actions.py",
          "scripts/queue_github.py", "scripts/queue_disk.py", "scripts/queue_orbit.py", "scripts/queue_space.py", "scripts/queue_disk_actions.py",
          "scripts/queue_disk_policy.py", "scripts/queue_archive.py", "scripts/queue_archive_io.py",

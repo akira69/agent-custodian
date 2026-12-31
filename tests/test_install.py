@@ -169,7 +169,8 @@ class InstallTest(unittest.TestCase):
                              "scripts/recovery.py", "scripts/diagnostics.py", "scripts/inventory.py", "scripts/multica_inventory.py",
                              "scripts/reporting.py", "scripts/review.py", "scripts/dependency_rebuild.py",
                              "scripts/build_retention.py", "scripts/storage_trends.py", "scripts/scheduled_review.py",
-                             "scripts/mac_prebuild.py", "scripts/mac_prebuild_fs.py"):
+                             "scripts/mac_prebuild.py", "scripts/mac_prebuild_fs.py",
+                             "scripts/codex_check.py"):
                     self.assertTrue((skill / name).is_file())
                 self.assertIn(b"0 updated", self.install("--agent", agent).stdout)
                 (skill / "SKILL.md").write_text("custom")

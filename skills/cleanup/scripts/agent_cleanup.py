@@ -2264,6 +2264,8 @@ def main(argv=None):
     queue_cli.register(sub)
     storage_cli.register(sub)
 
+    sub.add_parser("codex-check", help="review local Codex CLI, plugins and skill duplicates",
+                   allow_abbrev=False)
     inv = sub.add_parser("inventory", help="advisory reports only", description=inventory.WARNING,
                          allow_abbrev=False)
     actions = inv.add_subparsers(dest="action", required=True)
@@ -2417,6 +2419,9 @@ def main(argv=None):
             return diagnostics.command(opts)
         except (OSError, RuntimeError, ValueError) as error:
             ap.error(str(error))
+    if opts.cmd == "codex-check":
+        import codex_check
+        return codex_check.command()
     if opts.cmd == "inventory":
         return inventory.command(opts, STATE_DIR, protected_paths)
     if opts.cmd == "archive":
