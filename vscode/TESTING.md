@@ -34,6 +34,12 @@ With Python 3.9+ and an authenticated Multica CLI on PATH, compare the CLI wizar
 
 Open vscode/test/sample.json and run **Agent Custodian · Show Report**. Expect 1,024 logical bytes including 256 protected bytes, a partial snapshot and three expired candidates. Editing or closing the document clears its results.
 
+## Native live-scan regression
+
+Run `node --test vscode/test/liveScan.test.js vscode/test/windows.test.js` after compiling with Node 22. On Windows use `./vscode/build/node_modules/.bin/tsc.cmd -p vscode/build`. The tests use disposable local fixtures, deterministic filesystem barriers and real directory junctions on Windows. The injected permission failure exercises the scanner's EPERM handling.
+
+To repeat against the checked package, run `python3 -I -B vscode/test/packaged.py --checked-output NEW_DIRECTORY`. Verify the VSIX matches the accompanying SHA-256, extract it to a fresh directory, set `CUSTODIAN_EXTENSION` to the absolute path of the extracted `extension` directory and run `node --test vscode/test/liveScan.test.js`. CI passes the already checked Linux build to Windows and uses those same package bytes for the Linux wall-clock gate.
+
 ## Long-running scan regression
 
 Run `node vscode/test/long-scan.js PATH_TO_EXTRACTED_EXTENSION_DIRECTORY` separately. Allow about six minutes. The first test delays 31 real directory reads by ten seconds apiece and checks that 62 entries and 124 logical bytes are reported after the old five-minute cutoff. The second stalls a directory read until the default inactivity timeout fires. Neither test changes the scanner clock.
