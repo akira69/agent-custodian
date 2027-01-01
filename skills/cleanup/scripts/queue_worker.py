@@ -224,7 +224,7 @@ def ticket_observations(profile, roots, jobs, evidence, checkouts):
                 folder["identity"] = binding["identity"]
                 receipts.append(dict(
                     runs[-1], trusted=True, path=path, identity=binding["identity"],
-                    observed_at=evidence["captured_at"],
+                    observed_at=evidence.get("captured_at"),
                 ))
             if info.get("reasons"):
                 folder["holds"].add("checkout_dependencies_or_local_changes")
@@ -240,7 +240,7 @@ def ticket_observations(profile, roots, jobs, evidence, checkouts):
     return {
         "ticket_snapshot": {"runs": runs, "receipts": receipts, "observations": {
             "available": bool(workspace and runtime and host and evidence.get("revision")),
-            "complete": not evidence["errors"], "observed_at": evidence["captured_at"],
+            "complete": not evidence["errors"], "observed_at": evidence.get("captured_at"),
         }},
         "ticket_folders": folders,
     }
