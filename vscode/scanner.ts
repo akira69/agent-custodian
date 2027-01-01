@@ -74,7 +74,9 @@ export interface ScanCheckpoint {
   options?: Inventory['options']
   root(stamp: string): void
   project(path: string, stamp: string): boolean
-  measured(path: string, values: number[], incomplete: boolean): void
+  measured(path: string, values: number[], incomplete: boolean, gapOverflow: number): void
+  unreadable?(path: string): void
+  paused?(): boolean
 }
 
 function stamp(stats: BigIntStats[], membership: boolean) {
@@ -116,6 +118,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   const gapCount = () => (review?.gaps.length ?? 0) + (review?.gapOverflow ?? 0)
   const direct = [0,0,0,0,0,0,0]
   let directIncomplete = false
+  let directOverflow = 0
   function charge() {
     if (checked() >= limit) throw new Error('too_large')
     if (review) {
@@ -143,6 +146,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   }
   function check() {
     if (finished || signal.aborted) throw new Error('cancelled')
+    if (checkpoint?.paused?.()) throw new Error('paused')
     lastActivity = performance.now()
     timer?.refresh()
   }
@@ -228,6 +232,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         if (checkpoint && !depth && attempts > 1) {
           direct.fill(0)
           directIncomplete = false
+          directOverflow = 0
           checkpoint.root(stamp([...original.slice(0,-1),stat],true))
         }
         return await measure(path,stat,depth,group,parent,inheritDigest,ancestor)
@@ -333,6 +338,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
           skip(join(path,item.name))
         } else {
           const child = join(path, item.name)
+          const overflowBefore = review?.gapOverflow ?? 0
           const stat = await lstat(child, {bigint: true}).catch(error => {
             if (review && error.code === 'ENOENT') {
               throw Object.assign(error, {detail:'missing',unit:path})
@@ -341,7 +347,9 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
           })
           if (!stat) {
             if (!depth && checkpoint) {
+              checkpoint.unreadable?.(item.name)
               directIncomplete = true
+              directOverflow += (review?.gapOverflow ?? 0) - overflowBefore
               direct[2] += skipped - skippedAtEntry
             }
             continue
@@ -381,13 +389,14 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
             }
             const start = project ? values() : []
             const oldGaps = gapCount()
+            const oldOverflow = review?.gapOverflow ?? 0
             // A retained unit is published only after rechecking its parent chain.
             const measured = await visit(child, stat, depth+1, childGroup, detail, !!digest, {path,stat:before,parent:ancestor})
             if (project) {
               await chain(original)
               await verifyUnit()
               check()
-              project.measured(item.name,values().map((n,i)=>n-start[i]),!measured || gapCount() !== oldGaps)
+              project.measured(item.name,values().map((n,i)=>n-start[i]),!measured || gapCount() !== oldGaps, (review?.gapOverflow ?? 0) - oldOverflow)
             }
             if (!measured) continue
             if (inventory && digest && detail) {
@@ -438,7 +447,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     const measured = await visit(folder, original[original.length-1], 0, 3)
     await chain(original)
     check()
-    if (checkpoint && measured) checkpoint.measured('.',direct,directIncomplete)
+    if (checkpoint && measured) checkpoint.measured('.',direct,directIncomplete,directOverflow)
     report()
     if (inventory) inventory.scannedAt = Date.now()
     return values()
@@ -448,9 +457,9 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     return await Promise.race([run(), interrupted])
   } catch (err) {
     const error = err as NodeJS.ErrnoException & {detail?: string}
-    const reason = signal.aborted ? 'cancelled' : ['idle','cancelled','changed','overflow','too_large'].includes(error.message)
+    const reason = signal.aborted ? 'cancelled' : ['idle','cancelled','paused','changed','overflow','too_large'].includes(error.message)
       ? error.message : stage
-    const detail = error.detail ?? (['idle','cancelled','overflow','too_large'].includes(reason)
+    const detail = error.detail ?? (['idle','cancelled','paused','overflow','too_large'].includes(reason)
       ? reason : systemDetail(error.code))
     throw Object.assign(new Error(reason), {code: error.code, detail, entries: checked(), limit,
       idleMs: Math.round(performance.now() - lastActivity)})

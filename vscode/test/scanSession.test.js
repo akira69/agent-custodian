@@ -112,3 +112,98 @@ test('persistent root failure replaces its prior gap after each targeted retry',
     assert.equal(next.measuredBytes,0)
   }
 })
+
+test('targeted retry revalidates an unselected root before retaining its bytes',async t=>{
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-targeted-')))
+  t.after(()=>fs.rmSync(base,{recursive:true,force:true}))
+  const target = path.join(base,'target')
+  const sibling = path.join(base,'second')
+  const stable = path.join(base,'stable')
+  for (const root of [target,sibling,stable]) {
+    fs.mkdirSync(path.join(root,'project'),{recursive:true})
+    fs.writeFileSync(path.join(root,'project','file'),'123')
+  }
+  const session = createSession([target,sibling,stable],'default')
+  const signal = new AbortController().signal
+  const initial = await session.resume(signal)
+  assert.equal(initial.measuredBytes,9)
+  const open = fs.promises.opendir
+  t.mock.method(fs.promises,'opendir',async (folder,...args)=>{
+    assert.notEqual(folder,path.join(stable,'project'))
+    return open(folder,...args)
+  })
+  fs.renameSync(sibling,path.join(base,'retired'))
+  fs.mkdirSync(sibling)
+  const attempt = await session.retry([initial.units.find(unit=>unit.root===1 && unit.path==='project').id],signal)
+  assert.equal(attempt.measuredBytes,6)
+  assert.equal(attempt.status,'stale')
+})
+
+test('pause waits for the directory handle to close after an in-flight read',async t=>{
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-pause-')))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const session = createSession([root],'default')
+  let finishRead, readStarted, closed = false
+  const entered = new Promise(resolve=>{readStarted=resolve})
+  t.mock.method(fs.promises,'opendir',async ()=>({
+    read:()=>new Promise(resolve=>{finishRead=resolve;readStarted()}),
+    close:async()=>{closed=true}
+  }))
+  const result = session.resume(new AbortController().signal)
+  await entered
+  session.pause()
+  setImmediate(()=>finishRead(null))
+  assert.equal((await result).status,'paused')
+  assert.equal(closed,true)
+})
+
+test('a repaired direct-file pass clears overflowing and duplicate gaps',async t=>{
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-gaps-')))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  fs.mkdirSync(path.join(root,'project'))
+  for (let i=0;i<1001;i++) fs.writeFileSync(path.join(root,'denied'+i),'x')
+  const lstat = fs.promises.lstat
+  let denied = true
+  t.mock.method(fs.promises,'lstat',async (file,...args)=>{
+    if (denied && path.basename(file).startsWith('denied')) {
+      throw Object.assign(new Error('synthetic denied'),{code:'EACCES'})
+    }
+    return lstat(file,...args)
+  })
+  const session = createSession([root],'default')
+  const signal = new AbortController().signal
+  const initial = await session.resume(signal)
+  assert.equal(initial.gaps.length,1000)
+  assert.equal(initial.gapOverflow,1)
+  const project = initial.units.find(unit=>unit.path==='project')
+  const retried = await session.retry([project.id],signal)
+  assert.equal(retried.gapOverflow,1)
+  assert.deepEqual(retried.gaps,initial.gaps)
+  denied = false
+  const repaired = await session.resume(signal)
+  assert.equal(repaired.gapOverflow,0)
+  assert.equal(repaired.gaps.length,0)
+  assert.equal(repaired.measuredBytes,1001)
+})
+
+test('aggregate size overflow leaves prior exact observations and a gap',async t=>{
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-sum-')))
+  t.after(()=>fs.rmSync(base,{recursive:true,force:true}))
+  const first = path.join(base,'first')
+  const next = path.join(base,'other')
+  for (const folder of [first,next]) {
+    fs.mkdirSync(folder)
+    fs.writeFileSync(path.join(folder,'file'),'x')
+  }
+  const stat = fs.promises.lstat
+  t.mock.method(fs.promises,'lstat',async (file,...args)=>{
+    const info = await stat(file,...args)
+    if (file === path.join(first,'file')) info.size = BigInt(Number.MAX_SAFE_INTEGER)
+    return info
+  })
+  const session = createSession([first,next],'default')
+  const result = await session.resume(new AbortController().signal)
+  assert.equal(result.measuredBytes,Number.MAX_SAFE_INTEGER)
+  assert.equal(result.status,'partial')
+  assert.equal(result.gaps[0].reason,'overflow')
+})
