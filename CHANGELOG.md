@@ -1,5 +1,11 @@
 # Agent Custodian changelog
 
+## 1.8.1 · 2027-01-01
+
+- Report oversized scans, timeouts and paths with incomplete coverage. Keep partial inventories out of approvals.
+- Show optional package and local Docker estimates separately from scoped folder totals. Distinguish decimal and binary units, worker claim thresholds and measured free-space changes.
+- Group ticket evidence without counting nested checkouts twice or treating a catalog match as a verified restore.
+
 ## 1.8.0 · 2026-12-31
 
 - Count intermediate Mac apps under `tmp` and preview a project's working-version target without releasing pins or changing generic archive limits.
