@@ -179,7 +179,8 @@ def review(profile, fd, key, access):
             yield _offer(Path(source), "restore-directory", "Restore one verified directory to a new private path.",
                          access, identity=path.stem, receipt=str(path), receipt_digest=normalized["receipt_digest"],
                          archive_digest=record["ciphertext_sha256"], inventory=record["inventory"],
-                         archive_status="verified", independent_recovery="verified", restore_coverage=coverage,
+                         archive_status="verified", restore_coverage=coverage,
+                         independent_recovery="verified" if coverage["independent"] else coverage["state"],
                          package=record["package"], launch=record["launch"], logical_bytes=record["logical_bytes"],
                          member_count=record["member_count"], catalog_bytes=record["catalog_bytes"])
 
@@ -456,7 +457,7 @@ def _publish(profile, item, notify, fd, key, state, source, snapshot, proof, bin
         archive._save(receipt, record, "verified", key)
     peak = record["ciphertext_bytes"] + record["plaintext_bytes"] + 2 * snapshot["logical_bytes"]
     return {"source": str(source), "receipt": str(receipt), "catalog": str(catalog_path), "package": package,
-                "status": "verified", "archive_status": "verified", "independent_recovery": "verified",
+                "status": "verified", "archive_status": "verified", "independent_recovery": "catalog_match",
                 "local_retirement_eligible": False, "archive_digest": record["ciphertext_sha256"],
                 "plaintext_digest": record["plaintext_sha256"], "ciphertext_bytes": record["ciphertext_bytes"],
                 "scratch_reserved_bytes": capacity["scratch"], "scratch_peak_payload_bytes": peak}

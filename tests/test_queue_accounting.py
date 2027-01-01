@@ -126,8 +126,22 @@ class Accounting(unittest.TestCase):
         self.assertEqual(stats["allocated"], 30)
         self.assertEqual(stats["volumes"]["7"]["allocated"], 10)
         self.assertEqual(stats["volumes"]["8"]["allocated"], 20)
-        report = {"review": rows, "totals": {}}
+        report = {
+            "review": rows, "totals": {},
+            "storage_review": {
+                "rows": [{"filesystems": ["7"]}, {"filesystems": ["8"]}],
+                "volumes": [{"filesystem_id": "7"}, {"filesystem_id": "8"}],
+            },
+            "ticket_review": {
+                "rows": [{"volume": "7", "holds": ["pin"]}, {"volume": "8", "holds": ["writer"]}],
+                "groups": [{"filesystem_id": "7"}, {"filesystem_id": "8"}],
+            },
+        }
         queue_cli._select_volume(report, "7")
+        self.assertEqual(report["storage_review"]["volumes"], [{"filesystem_id": "7"}])
+        self.assertEqual(report["storage_review"]["rows"], [{"filesystems": ["7"]}])
+        self.assertEqual(report["ticket_review"]["groups"], [{"filesystem_id": "7"}])
+        self.assertEqual(report["ticket_review"]["reasons"], {"pin": 1})
         self.assertEqual(list(report["totals"]["review"]["volumes"]), ["7"])
         duplicate = next(r for r in report["review"] if r["kind"] == "duplicate")
         self.assertEqual(duplicate["members"], ["/a", "/b"])

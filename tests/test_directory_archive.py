@@ -147,7 +147,10 @@ class DirectoryArchive(unittest.TestCase):
         peer.rename(f.parent / "peer-offline")
 
         def coverage():
-            return {r["path"]: r["restore_coverage"] for r in f.rows("restore-directory")}[str(source)]
+            item = next(r for r in f.rows("restore-directory") if r["path"] == str(source))
+            proof = item["restore_coverage"]
+            self.assertEqual(item["independent_recovery"] == "verified", proof["independent"])
+            return proof
 
         self.assertEqual(coverage()["state"], "catalog_match")
         f.restore(source, "exact")
