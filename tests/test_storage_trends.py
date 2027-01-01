@@ -20,6 +20,21 @@ def snapshot(scope="scope", volume="volume", at=BASE, allocated=2, free=20, part
 
 
 class Trends(unittest.TestCase):
+    def test_forecast_volume_drawdown_and_remount(self):
+        gib = 1 << 30
+        readings = [
+            {"at": BASE + i * DAY, "scope": "scope", "volumes": {
+                "volume": {"free_bytes": (10 - i) * gib, "capacity_bytes": 20 * gib}}}
+            for i in range(3)
+        ]
+        result = trends.forecast(readings, "volume", 5 * gib, 9 * gib, BASE + 2 * DAY)
+        self.assertEqual(result["bytes_per_day"], gib)
+        self.assertEqual(result["seconds_to_minimum"], 259200)
+        self.assertEqual(result["seconds_to_target"], 0)
+        readings[-1]["volumes"]["new_mount"] = readings[-1]["volumes"].pop("volume")
+        remounted = trends.forecast(readings, "new_mount", 5 * gib, 9 * gib, BASE + 2 * DAY)
+        self.assertIsNone(remounted["seconds_to_minimum"])
+
     def test_partial_does_not_replace(self):
         first = snapshot()
         self.assertIsNone(snapshot(partial=True))

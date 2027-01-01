@@ -9,6 +9,7 @@ from pathlib import Path
 
 import agent_cleanup
 import queue_core
+import storage_trends
 
 TICKET = re.compile(r"([A-Z][A-Z0-9]{0,15}-[0-9]{1,10})(?:[-_. ]|$)", re.IGNORECASE)
 
@@ -63,6 +64,8 @@ def options(parser):
         "--target-free", type=threshold, help="desired free space, e.g. 8G for 8 GiB"
     )
     parser.add_argument("--previous", type=Path, help="private prior queue JSON for measured free-space changes")
+    parser.add_argument("--claim-volume", help="filesystem ID for the explicit worker claim threshold")
+    parser.add_argument("--forecast-profile", type=Path, help="read forecasts for the matching private monitor profile")
 
 
 def _group(fs, label, source):
@@ -302,8 +305,10 @@ def prior(path):
 
 
 def pressure(usage, volumes, opts, now):
-    claim = getattr(opts, "multica_min_free", None)
-    target = max(claim or 0, getattr(opts, "target_free", None) or 0)
+    explicit_claim = getattr(opts, "multica_min_free", None)
+    claim_volume = getattr(opts, "claim_volume", None)
+    explicit_target = getattr(opts, "target_free", None)
+    monitored = getattr(opts, "forecast_view", {})
     previous = getattr(opts, "pressure_prior", {})
     try:
         boot = (
@@ -314,6 +319,15 @@ def pressure(usage, volumes, opts, now):
     for device, info in usage.items():
         fs = volumes.get(device, device)
         free = info["free"]
+        monitor = monitored.get((device, info.get("fsid"), info["capacity"]))
+        forecast_volume, samples, claim, target = monitor or (None, [], None, None)
+        origin = "monitor_profile" if claim is not None else None
+        if explicit_claim is not None and (claim_volume == fs or claim_volume is None and len(usage) == 1):
+            claim = explicit_claim
+            origin = "command_line"
+        if explicit_target is not None:
+            target = explicit_target
+        estimate = storage_trends.current_forecast(samples, forecast_volume, claim, target, now, free)
         identity = (
             queue_core._digest([boot, device, fs, info["capacity"], info["fsid"]])
             if boot and info.get("fsid")
@@ -337,9 +351,13 @@ def pressure(usage, volumes, opts, now):
             "claim_min_bytes": claim,
             "claim_shortfall_bytes": None if claim is None else max(0, claim - free),
             "below_claim_minimum": None if claim is None else free < claim,
+            "claim_min_origin": origin,
+            "can_claim_by_disk": None if claim is None else free >= claim,
             "target_bytes": target,
-            "shortfall_bytes": max(0, target - free),
-            "headroom_bytes": free - target,
+            "shortfall_bytes": None if target is None else max(0, target - free),
+            "headroom_bytes": None if target is None else free - target,
+            "forecast": estimate,
+            "forecast_warning": storage_trends.warning(estimate, free, claim, target),
         }
 
 
@@ -358,6 +376,17 @@ def augment(report, cache, profile, opts):
             item["filesystem_id"] = volumes.get(item["filesystem_id"], item["filesystem_id"])
 
 
+def forecast_line(estimate):
+    rate = estimate["bytes_per_day"]
+    if rate is None:
+        return "Forecast unavailable · " + estimate["confidence_reason"].replace("_", " ")
+    minimum = estimate["seconds_to_minimum"]
+    target = estimate["seconds_to_target"]
+    return (f"Forecast · {rate:.0f} bytes/day drawdown · {estimate['sample_count']} observations · "
+            f"claim minimum in {'unknown' if minimum is None else f'{minimum} s'} · "
+            f"target in {'unknown' if target is None else f'{target} s'}")
+
+
 def lines(report):
     def gib(value):
         return f"{value / (1 << 30):.2f} GiB"
@@ -366,7 +395,7 @@ def lines(report):
         free, target = volume["free_bytes"], volume["target_bytes"]
         delta = volume["free_delta_bytes"]
         line = f"Volume {volume['filesystem_id']} · {gib(free)} free ({free} bytes)"
-        if target:
+        if target is not None:
             line += f" · target {gib(target)} · headroom {gib(volume['headroom_bytes'])} · shortfall {gib(volume['shortfall_bytes'])}"
         yield line + " · measured change " + (f"{delta:+d} bytes" if delta is not None else "unknown")
         if volume["claim_min_bytes"] is not None:
@@ -375,9 +404,12 @@ def lines(report):
                 if volume["below_claim_minimum"]
                 else "Disk minimum met. Other checks still apply."
             )
-            yield f"Multica claim minimum {gib(volume['claim_min_bytes'])} · {status}"
+            yield f"Multica claim minimum {gib(volume['claim_min_bytes'])} · {volume['claim_min_origin']} · {status}"
+        estimate = volume.get("forecast")
+        if estimate:
+            yield forecast_line(estimate)
     if report.get("multica_live") and not any(v["claim_min_bytes"] is not None for v in report["volume_pressure"]):
-        yield "Multica claim minimum unknown. Online workers can still reject work. Set --multica-min-free."
+        yield "Multica claim minimum unknown. Online workers can still reject work. Supply the worker threshold for its filesystem."
     if "system_caches" not in report:
         yield "System caches not checked. Add --system-caches for package and local Docker estimates."
     else:

@@ -188,6 +188,16 @@ function checkoutLines(row) {
   return lines
 }
 
+function forecastLine(estimate) {
+  if (!estimate) return ''
+  if (!Number.isFinite(estimate.bytes_per_day))
+    return 'Forecast unavailable · '+String(estimate.confidence_reason).replaceAll('_',' ')
+  const seconds = value => value == null ? 'unknown' : Math.round(value).toLocaleString()+' s'
+  return 'Forecast · '+Math.round(estimate.bytes_per_day).toLocaleString()+' bytes/day drawdown · '+
+    estimate.sample_count+' observations · claim minimum in '+seconds(estimate.seconds_to_minimum)+
+    ' · target in '+seconds(estimate.seconds_to_target)
+}
+
 function capacityLines(capacity) {
   const lines=['Limiting volume among measured filesystems · '+(capacity.limiting_volume ?? 'unknown'),
     capacity.assumption]
@@ -197,6 +207,8 @@ function capacityLines(capacity) {
       (row.available ?? 'unknown')+' available · '+row.reserved+' reserved · '+row.required+
       ' required · '+(row.shortfall ?? 'unknown')+' shortfall',
       Object.entries(row.writes).map(([kind,value])=>kind+' '+value).join(' · '))
+    if (row.claim_min_bytes!=null) lines.push('Disk claim minimum · '+row.claim_min_bytes+' bytes · '+
+      (row.can_claim_by_disk==null?'Unknown':row.can_claim_by_disk?'Minimum met':'Below minimum'))
     if (row.allocated!==null) lines.push(row.allocated+' allocated at review'+
       (row.sharing_unknown?' · extent sharing unknown':''))
     if (row.status==='unknown') lines.push('Check current free space, headroom and reservations before dispatch.')
@@ -238,8 +250,8 @@ function monitorLines(view,size,when) {
       (row.reason || row.growth_bytes===null ? 'Growth unknown · '+reason(row.reason) : 'Growth '+delta(row.growth_bytes))+elapsed(row)),
     volumes:view.volumes.map(row=>'Filesystem '+row.id+' · '+size(row.free_bytes)+' free · '+
       (row.reason || row.free_delta_bytes===null ? 'Change unknown · '+reason(row.reason) :
-        'Free-space change '+delta(row.free_delta_bytes))+elapsed(row)),
-    alerts:view.alerts.map(alert=>(alert.kind==='free'?'Low free space':'Project growth')+' · '+alert.subject+
+        'Free-space change '+delta(row.free_delta_bytes))+elapsed(row)+(row.forecast?' · '+forecastLine(row.forecast):'')),
+    alerts:view.alerts.map(alert=>(alert.kind==='free'?'Low free space':alert.kind==='forecast'?'Filesystem headroom':'Project growth')+' · '+alert.subject+
       ' · '+(alert.event==='recovered'?'Recovered':alert.event==='raised'?'New warning':'Continuing pressure')),
     retention:view.retention.map(row=>[row.family,row.working_build,row.reasons.map(reason).join(' · ')].filter(Boolean).join(' · '))
   }
@@ -277,10 +289,11 @@ function pressureLines(report) {
   for (const v of Array.isArray(report.volume_pressure)?report.volume_pressure:[]) {
     if (!v || !Number.isSafeInteger(v.free_bytes)) continue
     lines.push('Volume '+v.filesystem_id+' · '+gib(v.free_bytes)+' free ('+v.free_bytes+' bytes)'+
-      (v.target_bytes?' · target '+gib(v.target_bytes)+' · headroom '+gib(v.headroom_bytes)+' · shortfall '+gib(v.shortfall_bytes):'')+
-      ' · measured change '+(Number.isSafeInteger(v.free_delta_bytes)?v.free_delta_bytes+' bytes':'unknown'))
+      (v.target_bytes!=null?' · target '+gib(v.target_bytes)+' · headroom '+gib(v.headroom_bytes)+' · shortfall '+gib(v.shortfall_bytes):'')+
+      ' · measured change '+(Number.isSafeInteger(v.free_delta_bytes)?(v.free_delta_bytes>0?'+':'')+v.free_delta_bytes+' bytes':'unknown'))
     if (Number.isSafeInteger(v.claim_min_bytes)) lines.push('Multica claim minimum '+gib(v.claim_min_bytes)+
       (v.below_claim_minimum?' · Below threshold by '+v.claim_shortfall_bytes+' bytes. An online worker can reject work.':' · Disk minimum met. Other checks still apply.'))
+    if (v.forecast) lines.push(forecastLine(v.forecast))
   }
   if (report.multica_live && Array.isArray(report.volume_pressure) && !report.volume_pressure.some(v=>v?.claim_min_bytes!=null))
     lines.push('Multica claim minimum unknown. Online workers can still reject work. Set --multica-min-free.')

@@ -318,6 +318,11 @@ def command(opts, state):
     if opts.operation in {"scan", "space"}:
         completed_retention.policy(opts)
         opts.pressure_prior = queue_pressure.prior(getattr(opts, "previous", None))
+        if getattr(opts, "claim_volume", None) and getattr(opts, "multica_min_free", None) is None:
+            raise ValueError("--claim-volume requires --multica-min-free")
+        if getattr(opts, "forecast_profile", None):
+            import scheduled_review
+            opts.forecast_view = scheduled_review.forecast_view(opts.forecast_profile, state)
     if opts.operation == "space":
         import queue_space
         report = queue_space.scan(opts, state)
