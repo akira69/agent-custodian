@@ -214,6 +214,13 @@ def _select_volume(report, volume):
     for section in ("system_caches", "volume_pressure", "ticket_groups"):
         if section in report:
             report[section] = [r for r in report[section] if r["filesystem_id"] == volume]
+    if "ticket_review" in report:
+        from collections import Counter
+
+        block = report["ticket_review"]
+        block["rows"] = [row for row in block["rows"] if row["volume"] == volume]
+        block["groups"] = [row for row in block["groups"] if row["filesystem_id"] == volume]
+        block["reasons"] = dict(Counter(reason for row in block["rows"] for reason in row["holds"]))
     report["selected_volume"] = volume
     report["review"] = rows
     if block is not None:

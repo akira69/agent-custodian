@@ -4,10 +4,12 @@ import os
 import re
 import stat
 import sys
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
 import agent_cleanup
+import queue_accounting
 import queue_core
 import ticket_review
 
@@ -344,6 +346,39 @@ def pressure(usage, volumes, opts, now):
         }
 
 
+def _ticket_groups(block, report, cache, profile):
+    rows = {row["path"]: row for row in block["rows"]}
+    inventories = queue_accounting.ticket_inventories(rows, cache)
+    checkouts = {item["path"]: item for item in cache.get("checkouts", {}).values()}
+    findings = {item["path"]: item for item in report["items"] if item["path"]}
+    edges = []
+    entries = []
+    for path, row in rows.items():
+        item = findings.get(path, {})
+        checkout = checkouts.get(path, {})
+        if not row["workspace"]:
+            row["workspace"] = next(
+                (str(root) for root in sorted(map(Path, profile.get("roots", ())), key=lambda p: -len(p.parts))
+                 if Path(path).is_relative_to(root)), None,
+            )
+        unknowns = {"outside_enrolled_scope"}
+        if path not in inventories or checkout.get("incomplete") or item.get("incomplete"):
+            unknowns.add("incomplete_inventory")
+        if report.get("partial") or report.get("coverage_gaps"):
+            unknowns.add("scan_gaps")
+        if item.get("status") == "keep" or checkout.get("reasons"):
+            row["holds"] = sorted(set(row["holds"]) | {"dependency_or_local_hold"})
+        if "incomplete_inventory" not in unknowns:
+            row["allocated_bytes"] = sum({tuple(f["identity"]): f["allocated"] for f in inventories[path]}.values())
+        row["unknowns"] = sorted(unknowns)
+        entries.append(dict(row, inventory=inventories[path]))
+    for path, checkout in checkouts.items():
+        edges.extend({"source": path, "target": edge["path"], "kind": edge["kind"]}
+                     for edge in checkout.get("dependencies", ()))
+    block["groups"] = ticket_review.summarize(entries, edges, {})
+    block["reasons"] = dict(Counter(reason for row in rows.values() for reason in row["holds"]))
+
+
 def augment(report, cache, profile, opts):
     volumes = cache.get("volumes", {})
     usage = dict(cache.get("usage", {}))
@@ -356,7 +391,7 @@ def augment(report, cache, profile, opts):
         path = marker.parent
         match = next((m for part in reversed(path.parts) if (m := TICKET.match(part))), None)
         folder = folders.setdefault(str(path), {
-            "path": str(path), "volume": str(device), "issue_hint": match[1].upper() if match else None,
+            "path": str(path), "volume": volumes.get(str(device), str(device)), "issue_hint": match[1].upper() if match else None,
             "holds": set(),
         })
         if marker.name != ".git":
@@ -369,6 +404,7 @@ def augment(report, cache, profile, opts):
             list(folders.values()), snapshot.get("runs", ()),
             dict(snapshot.get("observations", {}), now=report["scanned_at"]),
         )
+        _ticket_groups(report["ticket_review"], report, cache, profile)
     if not report.get("space"):
         report["ticket_groups"] = worker_groups(report, cache)
     if getattr(opts, "system_caches", False):
@@ -405,7 +441,16 @@ def lines(report):
             value = row["bytes"]
             size = "unknown" if value is None else f"{value / 1e9:.2f} GB / {gib(value)} ({value} bytes)"
             yield f"{row['filesystem_id'] or 'Volume unknown'} · {row['provider']} · {size} · {row['path']} · {row['reason']}"
-    for row in report.get("ticket_groups", []):
+    ticket = report.get("ticket_review", {})
+    for row in ticket.get("groups", []):
+        yield (
+            f"{row['issue'] or ('Shared volume allocation' if row['kind'] == 'shared_volume' else 'Unknown owner')}"
+            f" · {row['filesystem_id']} · {row['allocated_bytes']} allocated bytes · "
+            f"{row['shared_bytes']} shared bytes · {row['dependency_edges']} dependencies · "
+            f"holds {', '.join(row['holds']) or 'none observed'} · "
+            f"unknowns {', '.join(row['unknowns']) or 'none observed'} · review only"
+        )
+    for row in report.get("ticket_groups", []) if not ticket else []:
         shared = row["shared_objects"]
         yield (
             f"{row['ticket']} · {row['source']} · {row['filesystem_id']} · {gib(row['allocated_bytes'])} observed · "

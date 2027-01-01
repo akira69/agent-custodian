@@ -290,7 +290,16 @@ function pressureLines(report) {
       row.provider+' · '+(Number.isSafeInteger(row.bytes)?(row.bytes/1e9).toFixed(2)+' GB / '+gib(row.bytes)+' ('+row.bytes+' bytes)':'unknown')+
       ' · '+(row.path||'')+' · '+row.reason)
   } else if (report.volume_pressure) lines.push('System caches not checked. Add --system-caches to include package and local Docker estimates.')
-  for (const row of Array.isArray(report.ticket_groups)?report.ticket_groups:[]) {
+  const ticket = report.ticket_review
+  for (const row of Array.isArray(ticket?.groups)?ticket.groups:[]) {
+    if (!row || !Number.isSafeInteger(row.allocated_bytes)) continue
+    const label = row.issue || (row.kind === 'shared_volume' ? 'Shared volume allocation' : 'Unknown owner')
+    const holds = Array.isArray(row.holds) && row.holds.length ? row.holds.join(', ') : 'none observed'
+    const unknowns = Array.isArray(row.unknowns) && row.unknowns.length ? row.unknowns.join(', ') : 'none observed'
+    lines.push(label+' · '+(row.filesystem_id||'Volume unknown')+' · '+row.allocated_bytes+' allocated bytes · '+
+      row.shared_bytes+' shared bytes · '+row.dependency_edges+' dependencies · holds '+holds+' · unknowns '+unknowns+' · review only')
+  }
+  for (const row of !ticket && Array.isArray(report.ticket_groups)?report.ticket_groups:[]) {
     if (!row || !Number.isSafeInteger(row.checkouts)) continue
     lines.push(row.ticket+' · '+row.source+' · '+row.filesystem_id+' · '+gib(row.allocated_bytes)+' observed · '+
       gib(row.shared_bytes)+' shared · shared object files '+(row.shared_objects??'unknown')+

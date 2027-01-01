@@ -50,3 +50,41 @@ class OwnershipTests(unittest.TestCase):
         result = self.resolve(folder, [], [receipt])
         self.assertIn("stale_receipt", result["holds"])
         self.assertFalse(result["completion"])
+
+
+class AllocationTests(unittest.TestCase):
+    def test_nested_members_and_incoming_worktree(self):
+        def file(inode, links=1):
+            return {"identity": (7, inode), "bytes": 100, "allocated": 4096, "links": links}
+
+        def row(path, files, issue="WRK-1"):
+            return {
+                "path": path, "volume": "7", "workspace": "worker", "issue_id": issue, "issue": issue,
+                "inventory": files,
+            }
+
+        shared = file(1, 2)
+        outer = row("/workspace/a", [shared, file(2)])
+        nested = row("/workspace/a/nested", [shared, file(3)])
+        edge = {"source": "/workspace/b", "target": outer["path"], "kind": "attached worktree"}
+        group, = ticket_review.summarize([outer, nested], [edge], {})
+        self.assertEqual(group["allocated_bytes"], 12288)
+        self.assertEqual(group["shared_bytes"], 4096)
+        self.assertIn("incoming_worktree", group["holds"])
+        self.assertEqual(group["approved_savings"], 0)
+        peer = row("/workspace/b", [shared], "WRK-2")
+        groups = ticket_review.summarize([outer, nested, peer], [edge], {})
+        volume, = [g for g in groups if g["kind"] == "shared_volume"]
+        self.assertEqual(volume["allocated_bytes"], 4096)
+        self.assertEqual(sum(g["allocated_bytes"] for g in groups), 12288)
+
+    def test_many_nested_checkout_markers_do_not_multiply_allocation(self):
+        rows = [
+            {"path": "/workspace/" + "/".join(f"nested-{j}" for j in range(i + 1)),
+             "volume": "7", "workspace": "worker", "issue_id": "WRK-1", "issue": "WRK-1",
+             "inventory": [{"identity": (7, 1), "bytes": 100, "allocated": 4096, "links": 1}]}
+            for i in range(370)
+        ]
+        group, = ticket_review.summarize(rows, [], {})
+        self.assertEqual(group["allocated_bytes"], 4096)
+        self.assertEqual(group["members"], 370)

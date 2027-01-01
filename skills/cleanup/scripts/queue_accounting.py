@@ -7,6 +7,7 @@ The ranked projection has no actions or approval data.
 
 import heapq
 from collections import defaultdict
+from pathlib import Path
 
 import storage_space
 
@@ -262,3 +263,26 @@ def review(items, sources, cache, partial):
             }
         )
     return rank(rows, "")
+
+
+def ticket_inventories(paths, cache):
+    """Reuse measured disk and worker identities. Never open a path in this join."""
+    inventory = defaultdict(list)
+    for name, (_, info) in cache.get("measurements", {}).items():
+        if not paths:
+            break
+        for parent in Path(name).parents:
+            path = str(parent)
+            if path in paths:
+                inventory[path].append(info)
+                break
+    # Worker inventories can describe nested roots and may carry more detail.
+    # Prefer a single provider for a path, so different observation granularities
+    # do not turn a stable inode into a synthetic disagreement.
+    for path, files in cache.get("comparisons", {}).items():
+        if path in paths:
+            inventory[path] = files
+    for checkout in cache.get("checkouts", {}).values():
+        if checkout["path"] in paths:
+            inventory[checkout["path"]] = list(checkout["files"].values())
+    return inventory

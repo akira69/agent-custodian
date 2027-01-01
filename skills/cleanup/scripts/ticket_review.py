@@ -1,7 +1,7 @@
 """Explain scoped ownership observations without granting any action authority."""
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 MAX_AGE = 300
@@ -115,3 +115,78 @@ def report(folders, runs, observations):
         "reasons": dict(Counter(reason for row in rows for reason in row["holds"])),
         "observed_at": observations.get("observed_at"),
     }
+
+
+def summarize(rows, edges, coverage):
+    """Union by filesystem identity and attribute cross-group files to their volume."""
+    groups, observations = {}, {}
+    by_path = defaultdict(set)
+    dependencies = defaultdict(set)
+
+    def group(key, kind):
+        volume, workspace, project, issue_id = key
+        return groups.setdefault((kind, key), {
+            "kind": kind, "filesystem_id": volume, "workspace": workspace, "project_id": project,
+            "issue_id": issue_id, "issue": None, "members": 0, "logical_bytes": 0, "allocated_bytes": 0,
+            "shared_bytes": 0, "dependency_edges": 0, "holds": set(),
+            "restore_coverage": Counter(), "unknowns": set(), "approved_savings": 0,
+        })
+
+    for row in rows:
+        path = row["path"]
+        key = (row.get("volume"), row.get("workspace"), row.get("project_id"),
+               row.get("issue_id") or row.get("issue"))
+        by_path[path].add(key)
+        summary = group(key, "ticket")
+        summary["issue"] = row.get("issue")
+        summary["members"] += 1
+        summary["holds"].update(row.get("holds", ()))
+        summary["unknowns"].update(row.get("unknowns", ()))
+        if row.get("confidence") != "confirmed":
+            summary["unknowns"].add("ownership")
+        proof = coverage.get(path, {})
+        summary["restore_coverage"][proof.get("state", "none")] += 1
+        for file in row.get("inventory", ()):
+            identity = (key[0], *file["identity"])
+            entry = observations.setdefault(identity, (set(), set()))
+            entry[0].add(key)
+            shared = file["allocated"] if file["links"] > 1 else file.get("shared")
+            entry[1].add((file["bytes"], file["allocated"], shared))
+
+    for identity, (keys, measurements) in observations.items():
+        if len(measurements) != 1:
+            for key in keys:
+                group(key, "ticket")["unknowns"].add("changing_file_identity")
+            continue
+        logical, allocated, shared = next(iter(measurements))
+        if len(keys) > 1:
+            summary = group((identity[0], None, None, None), "shared_volume")
+            shared = allocated
+            for key in keys:
+                group(key, "ticket")["holds"].add("cross_group_shared_allocation")
+        else:
+            summary = group(next(iter(keys)), "ticket")
+        summary["logical_bytes"] += logical
+        summary["allocated_bytes"] += allocated
+        summary["shared_bytes"] += shared or 0
+        if shared is None:
+            summary["unknowns"].add("shared_extents")
+
+    for edge in edges:
+        source, target, kind = edge["source"], edge["target"], edge["kind"]
+        worktree = kind in {"attached worktree", "common Git directory"}
+        for path, direction in ((source, "outgoing"), (target, "incoming")):
+            for key in by_path[path]:
+                summary = group(key, "ticket")
+                dependencies[key].add((source, target, kind))
+                summary["holds"].add(f"{direction}_worktree" if worktree else f"{direction}_dependency")
+                if kind == "alternate":
+                    summary["holds"].add("shared_object_store")
+                if not by_path[target if direction == "outgoing" else source]:
+                    summary["unknowns"].add("dependency_outside_observation")
+
+    for (kind, key), summary in groups.items():
+        summary["dependency_edges"] = len(dependencies[key]) if kind == "ticket" else 0
+        for field in ("holds", "unknowns"):
+            summary[field] = sorted(summary[field])
+    return list(groups.values())
