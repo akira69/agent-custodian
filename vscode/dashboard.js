@@ -15,7 +15,7 @@ function reviewTotals(summary) {
   const seconds = Math.max(0,Math.round((summary.finishedAt-summary.startedAt)/1000))
   return [
     measured.toLocaleString()+' of '+projects.length.toLocaleString()+' projects measured'+
-      (summary.status === 'paused' || summary.limited ? ' among projects found so far' : ''),
+      (['paused','partial','stale'].includes(summary.status) || summary.limited ? ' among projects found so far' : ''),
     size(summary.measuredBytes)+' measured · '+summary.measuredFiles.toLocaleString()+' files',
     summary.attempted.toLocaleString()+' entries checked in the last pass · '+seconds+'s since start',
     summary.retries.toLocaleString()+' retries · '+(summary.gaps.length + summary.gapOverflow).toLocaleString()+' gaps',
