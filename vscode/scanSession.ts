@@ -131,6 +131,14 @@ export function createSession(roots: string[], settingsKey: string): ScanSession
           gapCount++
           pathBytes += length
         }
+        function removeGaps(matches: (gap: Gap) => boolean) {
+          root.gaps = root.gaps.filter(gap=>{
+            if (!matches(gap)) return true
+            gapCount--
+            pathBytes -= Buffer.byteLength(gap.path)
+            return false
+          })
+        }
         const review: ReviewProgress = {attempted:0,retries:0,retryLimit:64-autoRetries,gaps:[],advisoryOnly:false}
         let opened = false
         const ensureUnit = (path: string, stamp: string) => {
@@ -180,13 +188,7 @@ export function createSession(roots: string[], settingsKey: string): ScanSession
             if (!hasCredit()) return
             const unit = root.units.get(path)!
             if (ids && path==='.' && !targets.has(root.id) && !targets.has(unit.id)) return
-            const matches = (gap: Gap) => gap.unitId === unit.id || gap.path.split(sep)[0] === path
-            root.gaps = root.gaps.filter(gap=>{
-              if (!matches(gap)) return true
-              gapCount--
-              pathBytes -= Buffer.byteLength(gap.path)
-              return false
-            })
+            removeGaps(gap=>gap.unitId === unit.id || gap.path.split(sep)[0] === path)
             Object.assign(unit,{values,measuredAt:Date.now(),incomplete})
           }
         }
@@ -196,12 +198,7 @@ export function createSession(roots: string[], settingsKey: string): ScanSession
             (count,seconds,rate,bytes)=>options.progress?.(attempted+count,seconds,rate,bytes),
             inventory,false,ENTRY_LIMIT-attempted,review,checkpoint)
           if (hasCredit()) {
-            root.gaps = root.gaps.filter(gap=>{
-              if (gap.unitId !== root.id) return true
-              gapCount--
-              pathBytes -= Buffer.byteLength(gap.path)
-              return false
-            })
+            removeGaps(gap=>gap.unitId === root.id)
             if (inventory && !review.advisoryOnly) options.onComplete?.(inventory,values)
           }
         } catch (error) {
@@ -215,6 +212,7 @@ export function createSession(roots: string[], settingsKey: string): ScanSession
             continue
           }
           if (!opened) forget(root)
+          else removeGaps(gap=>gap.unitId === root.id)
           if (reason === 'too_large') limited = true
           addGap({root:root.index,path:'.',reason,attempts:1,unitId:root.id})
         } finally {

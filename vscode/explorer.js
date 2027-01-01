@@ -13,6 +13,10 @@ function advisoryRows(results, review) {
   if (review.protected) rows.push('Protection markers observed')
   results.forEach((result,i) => {
     if (results.length > 1) rows.push('Folder '+(i+1)+' of '+results.length)
+    if (result.failure) {
+      rows.push(result.failure)
+      return
+    }
     if (result.values.every(value => value === 0) && result.firstGap !== result.lastGap) {
       rows.push('No verified measurements for this folder')
     }
@@ -494,7 +498,16 @@ function createPanel(api,context,notify=()=>{}) {
     samples = scan?.samples
     roots = index ? sections() : []
   }
-  function set(rows, inventory, values, results) {
+  let priorSummary
+  function summary() {
+    const first = scans[0]
+    return first ? {
+      measuredAt:first.inventory.scannedAt,
+      rows:first.rows.slice(1,-1)
+    } : priorSummary
+  }
+  function set(rows, inventory, values, results, previous) {
+    priorSummary = previous
     scans = inventory ? results || [{inventory,values,rows}] : []
     for (const scan of scans) {
       const result = trends.record(scan.inventory,scan.values)
@@ -504,10 +517,13 @@ function createPanel(api,context,notify=()=>{}) {
     show(scans[0])
     if (!inventory && rows.length) roots = [
       {label:'Report',icon:'custodian',expanded:true,children:()=>rows.map(note)},
+      ...(previous?.measuredAt ? [section('Previous complete measurement','history',
+        new Date(previous.measuredAt).toLocaleString(),()=>previous.rows.map(note))] : []),
       action('Scan Folder…','folder-opened','agentCustodian.refreshFolder')
     ]
   }
-  function showReview(summary) {
+  function showReview(summary, previous = priorSummary) {
+    priorSummary = previous
     scans = []
     show()
     const command = (label,icon,id,...args) => {
@@ -568,7 +584,8 @@ function createPanel(api,context,notify=()=>{}) {
         })))] : []),
         ...(summary.gapOverflow ? [note(summary.gapOverflow.toLocaleString()+' additional gaps')] : [])
       ]
-    }]
+    }, ...(previous?.measuredAt ? [section('Previous complete measurement','history',
+      date(previous.measuredAt),()=>previous.rows.map(note))] : [])]
   }
   function item(row) {
     const state = api.TreeItemCollapsibleState
@@ -606,7 +623,7 @@ function createPanel(api,context,notify=()=>{}) {
       ...rows, verifyAction()
     ]}]
   }
-  return {set,showReview,item,children,importRows,verification,hasScan:()=>!!index}
+  return {set,showReview,summary,item,children,importRows,verification,hasScan:()=>!!index}
 }
 
 module.exports = {createPanel, reportTree, review, advisoryRows}

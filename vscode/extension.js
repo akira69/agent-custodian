@@ -141,10 +141,10 @@ function register(api, context, refresh) {
   if (refresh) {
     const trusted = () => workspace.isTrusted && !api.env.remoteName && api.env.uiKind === api.UIKind.Desktop
     const current = request => pending === request && !request.signal.aborted && trusted()
-    function showReview(summary) {
+    function showReview(summary, previous) {
       reviewSummary = summary
       measuring = summary.status === 'running'
-      panel.showReview(summary)
+      panel.showReview(summary, previous)
       changes.fire(undefined)
     }
     function reviewCommand(id) {
@@ -177,6 +177,7 @@ function register(api, context, refresh) {
       }
     }
     async function run(mode) {
+      const previous = panel.summary()
       clear()
       const request = new AbortController()
       pending = request
@@ -190,7 +191,7 @@ function register(api, context, refresh) {
           start(session) {
             if (!current(request)) return
             reviewSession = session
-            showReview({id:session.id,status:'running'})
+            showReview({id:session.id,status:'running'},previous)
           }
         })
         if (!current(request)) {
@@ -206,7 +207,7 @@ function register(api, context, refresh) {
           reviewSession = undefined
           reviewSummary = undefined
           measuring = false
-          panel.set(result, inventory, values, scans)
+          panel.set(result, inventory, values, scans, inventory ? undefined : previous)
           changes.fire(undefined)
         }
         return commands.executeCommand('agentCustodian.report.focus')

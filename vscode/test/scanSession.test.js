@@ -95,3 +95,20 @@ test('the next attempt stops at the entry cap and leaves an advisory size warnin
   assert.equal(reads,1_000_001)
   assert.equal(review.gaps.at(-1).reason,'too_large')
 })
+
+test('persistent root failure replaces its prior gap after each targeted retry',async t=>{
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-root-gap-')))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  t.mock.method(fs.promises,'opendir',async ()=>{
+    throw Object.assign(new Error('synthetic denial'),{code:'EACCES'})
+  })
+  const session = createSession([root],'default')
+  const signal = new AbortController().signal
+  const first = await session.resume(signal)
+  const id = first.gaps[0].unitId
+  for (let i = 0; i < 2; i++) {
+    const next = await session.retry([id],signal)
+    assert.deepEqual(next.gaps,first.gaps)
+    assert.equal(next.measuredBytes,0)
+  }
+})

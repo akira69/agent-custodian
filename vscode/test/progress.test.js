@@ -153,3 +153,24 @@ test('a recovered Scan Folder report uses measured totals and publishes no actio
   assert.ok(rows.includes('Logical size · 18 bytes'))
   assert.ok(rows.includes('1 retry started'))
 })
+
+test('unsafe folder is isolated from a quiet selected peer and publishes no inventory', async t => {
+  const {dir,api} = setup(t)
+  const one=path.join(dir,'one'), two=path.join(dir,'two')
+  fs.mkdirSync(one)
+  fs.mkdirSync(two)
+  fs.writeFileSync(path.join(two,'quiet'),'12345')
+  api.window.showOpenDialog=async()=>[one,two].map(fsPath=>({scheme:'file',fsPath}))
+  api.window.showWarningMessage=()=>{}
+  const stat=fs.promises.lstat
+  let seen=0
+  t.mock.method(fs.promises,'lstat',async (file,...args)=>{
+    const value=await stat(file,...args)
+    if (file===one && ++seen===2) value.ino+=1n
+    return value
+  })
+  const rows=await refresh(api,new AbortController().signal,'folder',assert.fail)
+  assert.match(rows[0],/Review only/)
+  assert.ok(rows.some(row=>/identity could not be verified/i.test(row)))
+  assert.ok(rows.includes('Logical size · 5 bytes'))
+})
