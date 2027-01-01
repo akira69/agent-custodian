@@ -28,11 +28,13 @@ ERRORS = (OSError, ValueError, TypeError, RuntimeError, KeyError, IndexError, Ov
 
 
 def validate(config):
-    if (not isinstance(config, dict) or config.keys() - {"min_free_bytes", "growth_bytes"}
+    if (not isinstance(config, dict) or config.keys() - {"min_free_bytes", "claim_min_free_bytes", "growth_bytes"}
             or not isinstance(config.get("min_free_bytes"), dict)
+            or not isinstance(config.get("claim_min_free_bytes", {}), dict)
             or not isinstance(config.get("growth_bytes", {}), dict)):
         raise ValueError("Invalid local monitor configuration")
-    for limits, minimum in ((config["min_free_bytes"], 0), (config.get("growth_bytes", {}), 1)):
+    for limits, minimum in ((config["min_free_bytes"], 0), (config.get("claim_min_free_bytes", {}), 0),
+                            (config.get("growth_bytes", {}), 1)):
         if (len(limits) > MAX_PROJECTS or not all(
             queue_core._path(k) and str(Path(k)) == k and type(v) is int and minimum <= v < 2**63
             for k, v in limits.items()
@@ -67,7 +69,7 @@ def _configuration(profile, path, state):
             or any(build_retention.overlap(root, other) for i, root in enumerate(roots) for other in roots[:i])
             or any(not root.name or build_retention.overlap(root, state) or path.is_relative_to(root) for root in roots)
             or any(not any(project.is_relative_to(root) for root in roots) for project in projects)
-            or set(config["min_free_bytes"]) - set(map(str, roots))
+            or (set(config["min_free_bytes"]) | set(config.get("claim_min_free_bytes", {}))) - set(map(str, roots))
             or set(config.get("growth_bytes", {})) - set(map(str, set(roots + projects)))):
         raise ValueError("Expected independent local roots, thresholds and private state outside roots")
     for family in profile.get("build_families", []):
@@ -216,7 +218,8 @@ def observe(mounts, roots, projects, deadline):
                 usage = os.fstatvfs(fd)
                 if usage.f_frsize <= 0 or not 0 <= usage.f_bavail <= usage.f_blocks:
                     raise ValueError("Missing measured free space")
-                volumes[filesystem] = {"free_bytes": usage.f_bavail * usage.f_frsize}
+                volumes[filesystem] = {"free_bytes": usage.f_bavail * usage.f_frsize,
+                                       "capacity_bytes": usage.f_blocks * usage.f_frsize}
             paths[str(root)] = (filesystem, identity)
             visit(fd, root, root, filesystem, number, 0)
     after = LocalMounts()
@@ -353,6 +356,118 @@ def _retention_details(row):
     }
 
 
+def _forecast_scope(profile, scope):
+    return queue_core._digest([scope, profile["monitor"]])
+
+
+def _forecasts(file, scope):
+    try:
+        queue_core._private(file)
+        if file.stat().st_size > 128 << 10:
+            return []
+        data = queue_core._read(file)
+        samples = data["samples"]
+        if (data.keys() == {"version", "scope", "samples"} and type(data["version"]) is int
+                and data["version"] == 1 and data["scope"] == scope
+                and isinstance(samples, list) and len(samples) <= storage_trends.FORECAST_SAMPLES
+                and all(storage_trends.valid_forecast_sample(row) and row["scope"] == scope for row in samples)
+                and all(a["at"] < b["at"] for a, b in zip(samples, samples[1:]))):
+            return samples
+    except ERRORS:
+        pass
+    return []
+
+
+def _limits(config, volume_by_root):
+    limits = {}
+    for field in ("claim_min_free_bytes", "min_free_bytes"):
+        values = {}
+        for root, amount in config.get(field, {}).items():
+            volume = volume_by_root.get(root)
+            if volume is not None:
+                values[volume] = max(amount, values.get(volume, 0))
+        limits[field] = values
+    return limits
+
+
+def forecast_view(path, state):
+    """Read only explicitly enrolled, currently pinned monitor roots and their history."""
+    try:
+        path = path.expanduser().absolute()
+        mounts = LocalMounts()
+        mounts.local(path, state)
+        profile = _profile(path)
+        roots, projects, config = _configuration(profile, path, state)
+        scope = queue_core._digest([list(map(str, roots)), list(map(str, projects))])
+        file = state / "monitor" / scope[:24] / "forecast.json"
+        mounts.local(file)
+        for directory in (state, file.parent.parent, file.parent):
+            queue_core._private(directory, directory=True)
+        samples = _forecasts(file, _forecast_scope(profile, scope))
+        ids = {}
+        identities = {}
+        for root in roots:
+            with mounts.directory(root, tree=True) as (fd, volume, _, info):
+                usage = os.fstatvfs(fd)
+                key = (str(info.st_dev), usage.f_fsid, usage.f_blocks * usage.f_frsize)
+                ids[str(root)] = volume
+                identities.setdefault(key, set()).add(volume)
+        limits = _limits(config, ids)
+        return {key: (volume, samples, limits["claim_min_free_bytes"].get(volume),
+                      limits["min_free_bytes"].get(volume))
+                for key, volumes in identities.items() if len(volumes) == 1 for volume in volumes}
+    except (*ERRORS, AttributeError):
+        return {}
+
+
+def _prior_forecast_volumes(previous):
+    monitor = previous.get("monitor") if isinstance(previous, dict) else None
+    volumes = monitor.get("volumes") if isinstance(monitor, dict) else None
+    if not isinstance(volumes, list) or len(volumes) > MAX_ROOTS:
+        return {}
+    return {row["id"]: row for row in volumes
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+            and re.fullmatch(r"[a-f0-9]{12}", row["id"])}
+
+
+def _forecast_rows(observed, config, samples, changes, previous, now):
+    limits = _limits(config, observed["roots"])
+    former = _prior_forecast_volumes(previous)
+    alerts = []
+    rows = []
+    for volume, info in observed["volumes"].items():
+        subject = volume[:12]
+        minimum = limits["claim_min_free_bytes"].get(volume)
+        target = limits["min_free_bytes"].get(volume)
+        estimate = storage_trends.forecast(samples, volume, minimum, target, now)
+        free = info["free_bytes"]
+        preceding = former.get(subject, {})
+        was_active = preceding.get("forecast_warning") is True
+        # The legacy target alert reports measured deficits. Keep a forecast
+        # alert active once the forecasted crossing actually occurs.
+        if target is not None and free < target and not was_active:
+            warning = storage_trends.warning(dict(estimate, seconds_to_target=None), free, minimum, None)
+        else:
+            warning = storage_trends.warning(estimate, free, minimum, target)
+        same_policy = (minimum, target) == (preceding.get("claim_min_bytes"), preceding.get("target_bytes"))
+        if was_active and same_policy and estimate["confidence_reason"] == "insufficient_history":
+            warning = True
+        if warning or was_active:
+            event = "raised" if warning and not was_active else "recovered" if was_active and not warning else ""
+            alerts.append({"kind": "forecast", "subject": subject, "active": warning, "event": event})
+        rows.append(dict(changes[volume], **info, id=subject, forecast=estimate, forecast_warning=warning,
+                         target_bytes=target, claim_min_bytes=minimum,
+                         claim_min_origin="monitor_profile" if minimum is not None else None,
+                         can_claim_by_disk=free >= minimum if minimum is not None else None))
+    present = {row["id"] for row in rows}
+    alerts.extend(
+        {"kind": "forecast", "subject": subject, "active": False, "event": "retired",
+         "reason": "filesystem_changed"}
+        for subject in sorted(former.keys() - present) if former[subject].get("forecast_warning") is True
+    )
+    return rows, alerts
+
+
 def _complete(state, path, profile, mounts, roots, projects, config, families, scope, directory, before, now):
     deadline = time.monotonic() + MAX_SECONDS
     observed = observe(mounts, roots, projects, deadline)
@@ -369,6 +484,15 @@ def _complete(state, path, profile, mounts, roots, projects, config, families, s
     alerts, active = transitions(config, free, {
         name: changes["projects"][key]["growth_bytes"] for name, key in identifiers.items()
     }, before["active"])
+    forecast_scope = _forecast_scope(profile, scope)
+    forecast_file = directory / "forecast.json"
+    forecast_sample = {"scope": forecast_scope, "at": now, "volumes": observed["volumes"]}
+    forecast_samples = _forecasts(forecast_file, forecast_scope)
+    if storage_trends.valid_forecast_sample(forecast_sample):
+        forecast_samples = [*forecast_samples, forecast_sample][-storage_trends.FORECAST_SAMPLES:]
+    volume_rows, forecast_alerts = _forecast_rows(observed, config, forecast_samples, changes["volumes"],
+                                                  before["report"], now)
+    alerts.extend(forecast_alerts)
     retention = build_retention.Snapshot(state, families, now=now, stop_at=deadline, local=mounts.local)
     details = [_retention_details(row) for row in retention.working(roots)]
     status = "warning" if any(row["active"] for row in alerts) else "healthy"
@@ -378,7 +502,7 @@ def _complete(state, path, profile, mounts, roots, projects, config, families, s
         projects=[dict(changes["projects"][key], project=Path(name).name, id=key[:12],
                        allocated_bytes=observed["projects"][name]["allocated_bytes"])
                   for name, key in identifiers.items()],
-        volumes=[dict(changes["volumes"][key], id=key[:12], **info) for key, info in observed["volumes"].items()],
+        volumes=volume_rows,
     )
     # Writers never traverse queue state. Recheck private destination and
     # profile immediately before replacing one complete record.
@@ -388,6 +512,11 @@ def _complete(state, path, profile, mounts, roots, projects, config, families, s
         raise ValueError("Monitor profile changed during observation")
     publish(directory / "latest.json", {"version": 1, "history": storage_trends.record(history, current),
                                              "active": active, "report": report})
+    if forecast_samples and forecast_samples[-1]["at"] == now:
+        # The companion series never advances when the authoritative observation fails.
+        with suppress(*ERRORS):
+            live.local(forecast_file)
+            publish(forecast_file, {"version": 1, "scope": forecast_scope, "samples": forecast_samples})
     return 2 if status == "warning" else 0, report
 
 
@@ -396,6 +525,8 @@ def run(path, state):
     reason = "monitor_unavailable"
     last = None
     active = {}
+    before = None
+    readable_latest = None
     try:
         mounts = LocalMounts()
         mounts.local(path, state)
@@ -403,15 +534,21 @@ def run(path, state):
         roots, projects, config = _configuration(profile, path, state)
         scope = queue_core._digest([list(map(str, roots)), list(map(str, projects))])
         directory = state / "monitor" / scope[:24]
+        latest = directory / "latest.json"
+        queue_core._outside_repo(latest)
+        if os.path.lexists(directory):
+            for folder in (state, directory.parent, directory):
+                queue_core._private(folder, directory=True)
+            mounts.local(latest)
+            readable_latest = latest
         for root in roots:
             mounts._confirm(root, tree=True)
-        queue_core._outside_repo(directory / "latest.json")
         recovery._directory(directory, create=True)
         for folder in (state, directory.parent, directory):
             queue_core._private(folder, directory=True)
         reason = "monitor_busy_or_state_unavailable"
         with writer(directory):
-            before = _previous(directory / "latest.json")
+            before = _previous(latest)
             last = before["history"][-1]["at"] if before["history"] else None
             active = before["active"]
             if last is not None and now <= last:
@@ -427,11 +564,23 @@ def run(path, state):
                   "Monitor smaller subfolders.", file=sys.stderr)
         else:
             print("Local monitor incomplete. Check enrollment, storage or a concurrent run.", file=sys.stderr)
+        # A busy writer or unavailable enrolled root can fail before the
+        # locked read. Atomic publication still leaves a complete local snapshot.
+        if before is None and readable_latest is not None:
+            with suppress(*ERRORS):
+                before = _previous(readable_latest)
+                last = before["history"][-1]["at"] if before["history"] else None
+                active = before["active"]
         continuing = [
             {"kind": kind, "subject": subject[:12], "active": True, "event": ""}
             for key, pressure in sorted(active.items()) if pressure
             for kind, subject in [key.split(":", 1)]
         ]
+        prior = _prior_forecast_volumes(before["report"] if before else None)
+        continuing.extend(
+            {"kind": "forecast", "subject": subject, "active": True, "event": ""}
+            for subject, row in sorted(prior.items()) if row.get("forecast_warning") is True
+        )
         return 1, _envelope(now, "incomplete", {"complete": False, "reason": reason}, continuing, last=last)
 
 
@@ -440,7 +589,12 @@ def command(opts, state):
     if opts.json:
         print(json.dumps(report, allow_nan=False))
     else:
+        from queue_pressure import forecast_line
+
         print("Local monitor " + report["status"])
+        for volume in report["monitor"]["volumes"]:
+            print(f"Filesystem {volume['id']} · {volume['free_bytes']} free bytes")
+            print(forecast_line(volume["forecast"]))
         for alert in report["alerts"]:
             if alert["event"]:
                 print(f"{alert['kind']} {alert['event']} ({alert['subject']})")

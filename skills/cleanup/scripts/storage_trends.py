@@ -1,5 +1,6 @@
 """Bounded private aggregates for comparable observations on one local host."""
 import math
+from statistics import median
 
 DAY = 86400
 MAX_AGE = 90 * DAY
@@ -90,3 +91,99 @@ def record(history, current):
     if not current or history and current["at"] <= history[-1]["at"]:
         return history
     return [row for row in [*history, current] if current["at"] - row["at"] <= MAX_AGE][-MAX_SAMPLES:]
+
+FORECAST_SAMPLES = 7
+FORECAST_WINDOW = 2 * DAY
+
+
+def _time(value):
+    return type(value) in (int, float) and 0 < value < 2**63 and math.isfinite(value)
+
+
+def valid_forecast_sample(sample):
+    return (isinstance(sample, dict) and sample.keys() == {"at", "scope", "volumes"}
+            and _time(sample["at"]) and isinstance(sample["scope"], str) and bool(sample["scope"])
+            and isinstance(sample["volumes"], dict) and len(sample["volumes"]) <= 32
+            and all(isinstance(fs, str) and fs and isinstance(v, dict)
+                    and v.keys() == {"free_bytes", "capacity_bytes"}
+                    and all(_bytes(value) for value in v.values())
+                    and v["free_bytes"] <= v["capacity_bytes"] for fs, v in sample["volumes"].items()))
+
+
+def forecast(samples, filesystem_id, minimum, target, now):
+    """Estimate free-space drawdown from complete readings of one unchanged mount."""
+    result = {"bytes_per_day": None, "seconds_to_minimum": None, "seconds_to_target": None,
+              "confidence_reason": "insufficient_history", "sample_count": 0}
+    comparable = []
+    previous = None
+    for reading in samples:
+        if not valid_forecast_sample(reading) or reading["at"] > now:
+            continue
+        volume = reading["volumes"].get(filesystem_id)
+        if not volume:
+            comparable.clear()
+            previous = None
+            continue
+        stamp = reading["at"]
+        key = reading["scope"], volume["capacity_bytes"]
+        if previous is not None and (previous != key or stamp < comparable[-1][0]
+                                     or stamp - comparable[-1][0] > MAX_GAP):
+            comparable.clear()
+        if comparable and stamp == comparable[-1][0]:
+            continue
+        previous = key
+        comparable.append((stamp, volume["free_bytes"]))
+    comparable = comparable[-FORECAST_SAMPLES:]
+    result["sample_count"] = len(comparable)
+    if not comparable or now - comparable[-1][0] > DAY:
+        return dict(result, confidence_reason="stale_or_missing_observation")
+    latest, free = comparable[-1]
+    thresholds = {"seconds_to_minimum": minimum, "seconds_to_target": target}
+    policy = {name: limit for name, limit in thresholds.items() if _bytes(limit)}
+    for name, limit in policy.items():
+        if free <= limit:
+            result[name] = 0
+    if not policy:
+        return dict(result, confidence_reason="missing_policy")
+    if len(comparable) < 3 or latest - comparable[0][0] < DAY:
+        return result
+    if free > comparable[-2][1]:
+        return dict(result, confidence_reason="latest_free_space_increased")
+    drawdown = median((before - after) * DAY / (t2 - t1)
+                      for (t1, before), (t2, after) in zip(comparable, comparable[1:]))
+    if not math.isfinite(drawdown) or drawdown <= 0:
+        return dict(result, confidence_reason="nonpositive_drawdown")
+    result.update(bytes_per_day=drawdown, confidence_reason="comparable_observations")
+    for name, limit in policy.items():
+        if free > limit:
+            seconds = (free - limit) * DAY / drawdown - (now - latest)
+            if math.isfinite(seconds):
+                result[name] = max(0, math.ceil(seconds))
+    return result
+
+
+def current_forecast(samples, filesystem_id, minimum, target, now, free):
+    """Use recent history for the rate and an independent fresh reading for headroom."""
+    result = forecast(samples, filesystem_id, minimum, target, now)
+    rate = result["bytes_per_day"]
+    if rate is not None and free > samples[-1]["volumes"][filesystem_id]["free_bytes"]:
+        rate = None
+        result.update(bytes_per_day=None, confidence_reason="latest_free_space_increased")
+    for name, limit in (("seconds_to_minimum", minimum), ("seconds_to_target", target)):
+        if not _bytes(limit):
+            result[name] = None
+        elif free <= limit:
+            result[name] = 0
+        elif rate:
+            seconds = (free - limit) * DAY / rate
+            result[name] = math.ceil(seconds) if math.isfinite(seconds) else None
+        else:
+            result[name] = None
+    return result
+
+
+def warning(estimate, free, minimum, target):
+    return (any(_bytes(limit) and free < limit for limit in (minimum, target))
+            or estimate["bytes_per_day"] is not None and any(
+                estimate[key] is not None and estimate[key] <= FORECAST_WINDOW
+                for key in ("seconds_to_minimum", "seconds_to_target")))

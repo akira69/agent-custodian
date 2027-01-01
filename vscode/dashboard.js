@@ -207,7 +207,8 @@ function queueDashboard(text) {
     Array.isArray(m.volumes) && m.volumes.every(row=>record(row) && monitorId(row.id) &&
       bytes(row.free_bytes) && change(row,'free_delta_bytes')) &&
     Array.isArray(m.alerts) && m.alerts.every(row=>record(row) && monitorId(row.subject) &&
-      ['free','growth'].includes(row.kind) && ['','raised','recovered'].includes(row.event) &&
+      ['free','growth','forecast'].includes(row.kind) && (['','raised','recovered'].includes(row.event) ||
+        row.kind==='forecast' && row.event==='retired' && row.active===false) &&
       typeof row.active==='boolean') &&
     Array.isArray(m.retention) && m.retention.every(row=>record(row) && typeof row.family==='string' &&
       (row.working_build===null || typeof row.working_build==='string') && strings(row.reasons))

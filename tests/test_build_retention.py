@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -55,6 +56,19 @@ class BuildRetention(unittest.TestCase):
             key: self.family[key] for key in ("project", "target", "platform", "architecture", "channel", "root")
         }, "path": str(path), "inventory_digest": build_retention.inventory_digest(path),
             "tested_at": dt.datetime.fromtimestamp(self.now - 1, dt.timezone.utc).isoformat()})
+
+    def test_non_mac_prebuild_uses_only_enrolled_working_inventory(self):
+        profile = self.base / "builds.json"
+        queue_core._write(profile, {"version": 1, "build_families": [self.family]})
+        self.make("unenrolled-output", 1)
+        result = subprocess.run([sys.executable, "-B", str(Path(build_retention.__file__).with_name("agent_cleanup.py")),
+                                 "queue", "prebuild", "--root", str(self.root), "--executable", self.family["target"],
+                                 "--profile", str(profile), "--json"], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        report = json.loads(result.stdout)
+        family, = report["families"]
+        self.assertEqual(family["members"], [str(self.working)])
+        self.assertEqual(family["protected"], [str(self.working)])
 
     def test_newer_failure(self):
         failed = [self.make("failed-a", 10), self.make("failed-b", 9)]

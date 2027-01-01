@@ -9,6 +9,8 @@ from collections import defaultdict
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+import build_evidence
+import build_retention
 import mac_prebuild_fs as fs
 from storage_trends import BASIS, MAX_GAP
 
@@ -20,7 +22,7 @@ EXCLUDED = {
     "logs", "plugins", "source",
 }
 STAGE = ("Saved", "StagedBuilds", "Mac")
-PROOF_ALLOWED_HOLDS = {"working_proof", ".keep"}
+PROOF_ALLOWED_HOLDS = {"working_proof", "enrolled_working_proof", ".keep"}
 IDENTITY_ERRORS = fs.ERRORS + (plistlib.InvalidFileException, ExpatError, OverflowError, RecursionError, TypeError)
 COMPARISON_ERRORS = fs.ERRORS + (RuntimeError, TypeError)
 INSTRUCTION = ("Review the exact paths and evidence before packaging. Reuse an existing copy only if it "
@@ -69,15 +71,17 @@ def _identity(tree, app, executable):
         info = tree.info_at(fd, executable, folder / executable)
         if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
             raise fs.Hold("unsafe_or_unavailable_executable")
-        with tree.opened(fd, executable, info):
-            return identity
+        with tree.opened(fd, executable, info) as opened:
+            revision = data.get("CFBundleVersion")
+            return identity, revision if _name(revision) else None, fs.architectures(opened, info.st_size)
 
 
 class Scan:
-    def __init__(self, tree, executable, marker):
+    def __init__(self, tree, executable, marker, enrollment=None):
         self.tree = tree
         self.executable = executable
         self.marker = marker
+        self.enrollment = enrollment
         self.runs = {}
         self.issues = set()
         self.copies = 0
@@ -93,13 +97,15 @@ class Scan:
                 observed = info.st_mtime_ns
                 if not stat.S_ISDIR(info.st_mode):
                     raise fs.Hold("redirected_app")
-                identity = _identity(self.tree, path, self.executable)
-                if identity is False:
+                metadata = _identity(self.tree, path, self.executable)
+                if metadata is False:
                     continue
+                identity, revision, architectures = metadata
             except IDENTITY_ERRORS as exc:
                 # A malformed package might be for the requested executable.
                 self.issues.add("unavailable_bundle_identity")
-                identity = None
+                identity = revision = None
+                architectures = ()
                 holds_for_copy = [str(exc) if isinstance(exc, fs.Hold) else "unavailable_bundle_identity"]
             else:
                 holds_for_copy = []
@@ -111,7 +117,7 @@ class Scan:
             if role == "archive":
                 run["holds"].update(holds)
             run["copies"].append({"path": str(path), "role": role, "bundle_id": identity,
-                                  "holds": sorted(holds) + holds_for_copy, "allocated_bytes": None})
+                                  "revision": revision, "architectures": architectures, "holds": sorted(holds) + holds_for_copy, "allocated_bytes": None})
 
     def _intermediates(self, fd, path, holds, depth):
         # Separate from the final package even when tmp contains archive/ or logs/.
@@ -255,7 +261,16 @@ class Scan:
         if len(identities) > 1 or len(archive) > 1:
             row["holds"].add("conflicting_bundle_identity")
             self.issues.add("conflicting_bundle_identity")
-        row.update(path=str(path), evidence=[], bundle_id=identity)
+        architecture_sets = {copy["architectures"] for copy in copies if copy["architectures"]}
+        if len(architecture_sets) > 1:
+            row["holds"].add("conflicting_executable_architecture")
+            self.issues.add("conflicting_executable_architecture")
+        if len(archive) == 1:
+            revision, architectures = archive[0]["revision"], archive[0]["architectures"]
+        else:
+            revision = None
+            architectures = next(iter(architecture_sets)) if len(architecture_sets) == 1 else ()
+        row.update(path=str(path), evidence=[], bundle_id=identity, revision=revision, architectures=architectures)
         row["packaged_ns"] = self._package_stamp(path, row) if len(archive) == 1 and identity else None
         proof = self._marker(path, row) if archive else None
         self._refresh_holds(path, row)
@@ -276,7 +291,7 @@ class Scan:
                     row["holds"].update(holds)
                 if prove and copy in archive and digest is not None:
                     mismatch = (digest != proof["bundle"] or
-                                _identity(self.tree, Path(copy["path"]), self.executable) != identity)
+                                _identity(self.tree, Path(copy["path"]), self.executable) != (identity, revision, architectures))
                     row["verified"] = not mismatch
             except IDENTITY_ERRORS as exc:
                 coverage = False
@@ -297,6 +312,46 @@ class Scan:
         row["allocated_bytes"] = sum(files.values()) if coverage else None
         return files
 
+    def _enrolled_working(self):
+        if self.enrollment is None:
+            return
+        record = Path(self.enrollment["success_record"])
+        try:
+            import queue_core
+
+            with self.tree.local.directory(record.parent) as parent:
+                reader = fs.Tree(self.tree.local, record.parent, parent)
+                raw, info = reader.read(record, 16 << 10)
+                if info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+                    raise fs.Hold("working_build_unverified")
+                queue_core._outside_repo(record)
+                data = _unique_json(raw)
+                path = build_retention.record_path(data, self.enrollment, time.time(), nested=True)
+                matches = [(row, copy) for directory, row in self.runs.items() if row["bundle_id"]
+                           for copy in row["copies"] if copy["role"] == "archive"
+                           and path in (directory, Path(copy["path"]))]
+                if len(matches) != 1:
+                    raise fs.Hold("working_build_unverified")
+                row, copy = matches[0]
+                self._refresh_holds(Path(row["path"]), row)
+                if (not row["holds"] <= PROOF_ALLOWED_HOLDS
+                        or not _architecture_matches(self.enrollment["architecture"], row["architectures"])):
+                    raise fs.Hold("working_build_unverified")
+                _, digest, holds = self.tree.inspect(path, True)
+                metadata = _identity(self.tree, Path(copy["path"]), self.executable)
+                current, current_info = reader.read(record, 16 << 10)
+                self._refresh_holds(Path(row["path"]), row)
+                if (holds or digest != data["inventory_digest"] or current != raw
+                        or fs.signature(current_info) != fs.signature(info)
+                        or metadata != (row["bundle_id"], row["revision"], row["architectures"])
+                        or not row["holds"] <= PROOF_ALLOWED_HOLDS):
+                    raise fs.Hold("working_build_unverified")
+                row["verified"] = True
+                row["holds"].add("enrolled_working_proof")
+                row["evidence"].append(str(record))
+        except (*IDENTITY_ERRORS, *build_retention.ERRORS):
+            self.issues.add("working_build_unverified")
+
     def run(self, ancestor_holds):
         try:
             self._walk(self.tree.fd, self.tree.root, inherited=ancestor_holds)
@@ -308,24 +363,33 @@ class Scan:
             files = self._inspect(path, row)
             all_files.update(files)
             observations[path] = files
+        self._enrolled_working()
         families = defaultdict(list)
         for row in self.runs.values():
             if row["bundle_id"]:
-                families[row["bundle_id"]].append(row)
+                families[row["bundle_id"], row["architectures"]].append(row)
 
         result_families = []
-        for identity, rows in sorted(families.items()):
+        for (identity, architectures), rows in sorted(families.items()):
             tested = [row for row in rows if row["verified"] and row["holds"] <= PROOF_ALLOWED_HOLDS]
-            latest = max((row["packaged_ns"] for row in tested), default=None)
+            latest = max((row["packaged_ns"] for row in tested if row["packaged_ns"] is not None), default=None)
+            family = {"root": str(self.tree.root), "platform": "macOS",
+                      "target": self.executable, "bundle_id": identity, "architectures": list(architectures)}
+            if self.enrollment and _architecture_matches(self.enrollment["architecture"], architectures):
+                family.update({key: self.enrollment[key] for key in build_retention.IDENTITY})
+            candidates = [dict(row, family=family, complete=not self.issues, **(
+                {"allocations": observations[Path(row["path"])]} if row["allocated_bytes"] is not None else {}
+            )) for row in rows]
+            summary = build_evidence.family_summary(candidates, family, {row["path"] for row in tested})
+            superseded = set(summary["possible_supersession"])
             for row in rows:
-                timestamp = row["packaged_ns"]
                 if row in tested:
-                    row["status"] = "working" if timestamp == latest else "tested"
-                elif (not row["holds"] and timestamp is not None and latest is not None
-                      and timestamp < latest and not self.issues):
+                    working = row["packaged_ns"] == latest or "enrolled_working_proof" in row["holds"]
+                    row["status"] = "working" if working else "tested"
+                elif row["path"] in superseded:
                     row["status"] = "superseded_review"
-            result_families.append({"bundle_id": identity, "executable": self.executable,
-                                    "run_count": len(rows), "copy_count": sum(len(row["copies"]) for row in rows)})
+            result_families.append(dict(summary, bundle_id=identity, executable=self.executable,
+                                        run_count=len(rows), copy_count=sum(len(row["copies"]) for row in rows)))
         for row in self.runs.values():
             row.setdefault("status", "protected" if row["holds"] else
                            ("untested" if row["packaged_ns"] is not None else "incomplete"))
@@ -374,8 +438,8 @@ def _comparison(local, path, current):
 def retention(report, keep):
     """Forecast only. Never release a pin, consume a proof or authorize removal."""
     for family in report["families"]:
-        rows = [row for row in report["runs"] if row["bundle_id"] == family["bundle_id"]]
-        stamps = sorted({row["packaged_ns"] for row in rows if row["verified"]}, reverse=True)
+        rows = [row for row in report["runs"] if row["path"] in family["members"]]
+        stamps = sorted({row["packaged_ns"] for row in rows if row["verified"] and row["packaged_ns"] is not None}, reverse=True)
         cutoff = stamps[keep - 1] if not report["partial"] and len(stamps) >= keep else None
         family["retention"] = {"target": keep, "verified_versions": len(stamps),
                                "status": "hold" if cutoff is None else "review"}
@@ -387,6 +451,64 @@ def retention(report, keep):
                 row["retention"] = "review_archive"
             else:
                 row["retention"] = "keep"
+
+
+def _architecture_matches(architecture, observed):
+    aliases = {"aarch64": "arm64", "x64": "x86_64", "amd64": "x86_64"}
+    cpu = architecture.casefold()
+    if cpu in {"universal", "universal2"}:
+        return observed == ("arm64", "x86_64")
+    return observed == (aliases.get(cpu, cpu),)
+
+
+def _enrollment(local, path, root, target):
+    import queue_core
+
+    path = path.expanduser().absolute()
+    with local.directory(path.parent) as parent:
+        raw, info = fs.Tree(local, path.parent, parent).read(path, 256 << 10)
+    if info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+        raise fs.Hold("build_profile_not_private")
+    queue_core._outside_repo(path)
+    data = _unique_json(raw)
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise fs.Hold("invalid_build_profile")
+    families = data.get("build_families", [])
+    build_retention.validate(families)
+    return next((f for f in families if f["root"] == str(root) and f["target"] == target), None)
+
+
+def inventory_digest(path):
+    """Produce the Mac success record digest for a checked local package directory."""
+    local = fs.Local()
+    with local.directory(path) as package, local.directory(path.parent) as parent:
+        initial = fs.signature(os.fstat(package))
+        tree = fs.Tree(local, path.parent, parent)
+        if not os.path.samestat(os.fstat(package), tree.info_at(parent, path.name, path)):
+            raise fs.Hold("changed_bundle")
+        _, digest, holds = tree.inspect(path, True)
+        if initial != fs.signature(tree.info_at(parent, path.name, path)):
+            raise fs.Hold("changed_bundle")
+    if not digest or holds:
+        raise ValueError("Tested build inventory is unavailable or held")
+    return digest
+
+
+def _enrolled_package(scan, enrollment):
+    try:
+        path = build_retention.working_path(enrollment)
+        observed, _, holds = scan.tree.inspect(Path(path), False)
+    except build_retention.ERRORS:
+        scan.issues.add("working_build_unverified")
+        return [], [], None, None
+    allocations = sum(observed.values())
+    row = {"path": path, "status": "working", "verified": True, "family": {
+        k: enrollment[k] for k in build_retention.IDENTITY},
+        "allocated_bytes": allocations, "holds": sorted(set(holds) | {"working_proof"}),
+        "evidence": [enrollment["success_record"]], "copies": [], "packaged_ns": None, "bundle_id": None}
+    summary = build_evidence.family_summary([dict(row, allocations=observed)], row["family"], {path})
+    summary.update(bundle_id=None, executable=scan.executable, run_count=1, copy_count=0)
+    return [row], [summary], allocations, allocations
 
 
 def command(opts):
@@ -407,13 +529,23 @@ def command(opts):
                 or not 0 < opts.growth_bytes < 2**63):
             raise fs.Hold("invalid_effort_or_options")
         local = fs.Local()
+        profile = getattr(opts, "profile", None)
+        enrollment = _enrollment(local, profile, root, opts.executable) if profile else None
+        if profile and not enrollment:
+            raise fs.Hold("build_family_not_enrolled")
+        report["scope"]["family"] = ({k: enrollment[k] for k in build_retention.IDENTITY}
+                                     if enrollment else None)
         inherited = set()
         with local.directory(root, ancestor_holds=inherited) as fd:
             tree = fs.Tree(local, root, fd)
             report["scope"].update(host=local.host, mount=list(tree.mount), root_inode=tree.info.st_ino)
-            scan = Scan(tree, opts.executable, opts.working_marker)
+            scan = Scan(tree, opts.executable, opts.working_marker, enrollment)
+            if enrollment and enrollment["platform"].casefold() not in {"mac", "macos", "darwin", "osx"}:
+                result = _enrolled_package(scan, enrollment)
+            else:
+                result = scan.run({marker.name for marker in inherited})
             (report["runs"], report["families"], report["recent_allocated_bytes"],
-             report["allocated_bytes"]) = scan.run({marker.name for marker in inherited})
+             report["allocated_bytes"]) = result
             fresh_holds = set()
             try:
                 with local.directory(root, ancestor_holds=fresh_holds) as fresh:
@@ -430,6 +562,8 @@ def command(opts):
             report["issues"] = sorted(scan.issues)
             report["partial"] = bool(scan.issues)
         report["comparison"] = _comparison(local, opts.previous, report)
+        if len(report["families"]) == 1:
+            report["families"][0]["growth_bytes"] = report["comparison"]["package_delta_bytes"]
     except fs.ERRORS as exc:
         report["issues"].append(str(exc) if isinstance(exc, fs.Hold) else "effort_unavailable")
     runs = report["runs"]
@@ -437,6 +571,8 @@ def command(opts):
     report["copy_count"] = sum(len(row["copies"]) for row in runs)
     if runs:
         report["warnings"].append("existing_package")
+    if not report["partial"] and any("possible_reuse" in f["reasons"] for f in report["families"]):
+        report["warnings"].append("possible_reuse")
     recent = report["recent_allocated_bytes"]
     if not report["partial"] and len(runs) > 1 and recent is not None and recent >= opts.growth_bytes:
         report["warnings"].append("recent_package_growth")
@@ -467,7 +603,7 @@ def command(opts):
 
 def _print(report):
     scope = report["scope"]
-    print(f"Mac pre-package review for {scope['root']} ({scope['executable']})")
+    print(f"Pre-package review for {scope['root']} ({scope['executable']})")
     runs, copies = report["run_count"], report["copy_count"]
     print(f"{report['status']}: {runs} {'run' if runs == 1 else 'runs'}, "
           f"{copies} {'app copy' if copies == 1 else 'app copies'}")

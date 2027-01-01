@@ -34,6 +34,14 @@ class Peak(unittest.TestCase):
         self.volumes = {"work": {"free": 1000, "headroom": 200}}
         self.busy = {"id": "job", "volume": "work", "bytes": 400, "expires_at": 4102444800}
 
+    def test_disk_minimum_is_independent_of_online_and_target_headroom(self):
+        self.volumes["work"].update(claim_minimum=1001, online=True)
+        below = queue_capacity.estimate(self.request, self.volumes, [])["volumes"]["work"]
+        self.assertFalse(below["can_claim_by_disk"])
+        self.volumes["work"]["claim_minimum"] = 1000
+        equal = queue_capacity.estimate(self.request, self.volumes, [])["volumes"]["work"]
+        self.assertTrue(equal["can_claim_by_disk"])
+
     def test_combined_peak(self):
         report = queue_capacity.estimate(self.request, self.volumes, [self.busy, self.busy.copy()])
         self.assertEqual(report["limiting_volume"], "work")

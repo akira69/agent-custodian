@@ -7,6 +7,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+import completed_retention
 import queue_accounting
 import queue_core
 import queue_pressure
@@ -301,6 +302,7 @@ def scan(opts, state):
     totals["review"] = queue_accounting.summarize(report["review"])
     report["storage_review"] = storage_review.build(report, profile, cache)
     queue_pressure.augment(report, cache, profile, opts)
+    completed_retention.augment(report, opts)
     return report
 
 
