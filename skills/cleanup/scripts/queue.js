@@ -297,6 +297,13 @@ function pressureLines(report) {
       ' · '+row.dependency_edges+' dependency edges · '+(row.pins??'unknown')+' pins · '+row.verified_restores+'/'+row.checkouts+
       ' checkout restores verified · no cleanup credit')
   }
+  if (Array.isArray(report.completed_retention)) {
+    lines.push('Completed work retention preview')
+    for (const row of report.completed_retention)
+      lines.push(row.state+' · '+row.path+' · '+row.reasons.join(', '))
+    for (const [reason, bytes] of Object.entries(report.completed_retention_held_bytes || {}))
+      lines.push(reason+' · '+bytes+' held bytes')
+  }
   return lines
 }
 

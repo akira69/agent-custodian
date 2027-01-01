@@ -386,6 +386,12 @@ def lines(report):
             value = row["bytes"]
             size = "unknown" if value is None else f"{value / 1e9:.2f} GB / {gib(value)} ({value} bytes)"
             yield f"{row['filesystem_id'] or 'Volume unknown'} · {row['provider']} · {size} · {row['path']} · {row['reason']}"
+    if "completed_retention" in report:
+        yield "Completed work retention preview"
+        for row in report["completed_retention"]:
+            yield f"  {row['state']} · {row['path']} · {', '.join(row['reasons'])}"
+        for reason, size in report.get("completed_retention_held_bytes", {}).items():
+            yield f"  {reason} · {size} held bytes"
     for row in report.get("ticket_groups", []):
         shared = row["shared_objects"]
         yield (
