@@ -420,12 +420,19 @@ def forecast_view(path, state):
         return {}
 
 
+def _prior_forecast_volumes(previous):
+    monitor = previous.get("monitor") if isinstance(previous, dict) else None
+    volumes = monitor.get("volumes") if isinstance(monitor, dict) else None
+    if not isinstance(volumes, list) or len(volumes) > MAX_ROOTS:
+        return {}
+    return {row["id"]: row for row in volumes
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+            and re.fullmatch(r"[a-f0-9]{12}", row["id"])}
+
+
 def _forecast_rows(observed, config, samples, changes, previous, now):
     limits = _limits(config, observed["roots"])
-    monitor = previous.get("monitor") if isinstance(previous, dict) else None
-    previous_volumes = monitor.get("volumes") if isinstance(monitor, dict) else None
-    former = {row["id"]: row for row in previous_volumes if isinstance(row, dict) and isinstance(row.get("id"), str)
-              } if isinstance(previous_volumes, list) else {}
+    former = _prior_forecast_volumes(previous)
     alerts = []
     rows = []
     for volume, info in observed["volumes"].items():
@@ -452,6 +459,12 @@ def _forecast_rows(observed, config, samples, changes, previous, now):
                          target_bytes=target, claim_min_bytes=minimum,
                          claim_min_origin="monitor_profile" if minimum is not None else None,
                          can_claim_by_disk=free >= minimum if minimum is not None else None))
+    present = {row["id"] for row in rows}
+    alerts.extend(
+        {"kind": "forecast", "subject": subject, "active": False, "event": "retired",
+         "reason": "filesystem_changed"}
+        for subject in sorted(former.keys() - present) if former[subject].get("forecast_warning") is True
+    )
     return rows, alerts
 
 
@@ -512,6 +525,8 @@ def run(path, state):
     reason = "monitor_unavailable"
     last = None
     active = {}
+    before = None
+    readable_latest = None
     try:
         mounts = LocalMounts()
         mounts.local(path, state)
@@ -519,15 +534,21 @@ def run(path, state):
         roots, projects, config = _configuration(profile, path, state)
         scope = queue_core._digest([list(map(str, roots)), list(map(str, projects))])
         directory = state / "monitor" / scope[:24]
+        latest = directory / "latest.json"
+        queue_core._outside_repo(latest)
+        if os.path.lexists(directory):
+            for folder in (state, directory.parent, directory):
+                queue_core._private(folder, directory=True)
+            mounts.local(latest)
+            readable_latest = latest
         for root in roots:
             mounts._confirm(root, tree=True)
-        queue_core._outside_repo(directory / "latest.json")
         recovery._directory(directory, create=True)
         for folder in (state, directory.parent, directory):
             queue_core._private(folder, directory=True)
         reason = "monitor_busy_or_state_unavailable"
         with writer(directory):
-            before = _previous(directory / "latest.json")
+            before = _previous(latest)
             last = before["history"][-1]["at"] if before["history"] else None
             active = before["active"]
             if last is not None and now <= last:
@@ -543,11 +564,23 @@ def run(path, state):
                   "Monitor smaller subfolders.", file=sys.stderr)
         else:
             print("Local monitor incomplete. Check enrollment, storage or a concurrent run.", file=sys.stderr)
+        # A busy writer or unavailable enrolled root can fail before the
+        # locked read. Atomic publication still leaves a complete local snapshot.
+        if before is None and readable_latest is not None:
+            with suppress(*ERRORS):
+                before = _previous(readable_latest)
+                last = before["history"][-1]["at"] if before["history"] else None
+                active = before["active"]
         continuing = [
             {"kind": kind, "subject": subject[:12], "active": True, "event": ""}
             for key, pressure in sorted(active.items()) if pressure
             for kind, subject in [key.split(":", 1)]
         ]
+        prior = _prior_forecast_volumes(before["report"] if before else None)
+        continuing.extend(
+            {"kind": "forecast", "subject": subject, "active": True, "event": ""}
+            for subject, row in sorted(prior.items()) if row.get("forecast_warning") is True
+        )
         return 1, _envelope(now, "incomplete", {"complete": False, "reason": reason}, continuing, last=last)
 
 
