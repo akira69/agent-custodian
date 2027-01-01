@@ -1,5 +1,9 @@
 # Agent Custodian changelog
 
+## 1.8.2 · Unreleased
+
+- Retry busy folders during review, retain stable measurements and explain scan failures without enabling cleanup from incomplete results.
+
 ## 1.8.1 · 2027-01-01
 
 - Report oversized scans, timeouts and paths with incomplete coverage. Keep partial inventories out of approvals.
