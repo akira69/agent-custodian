@@ -376,7 +376,7 @@ def _ticket_groups(block, report, cache, profile):
                 (str(root) for root in roots
                  if Path(path).is_relative_to(root)), None,
             )
-        unknowns = {"outside_enrolled_scope"}
+        unknowns = set() if row["workspace"] else {"outside_enrolled_scope"}
         if path not in inventories or checkout.get("incomplete") or item.get("incomplete"):
             unknowns.add("incomplete_inventory")
         if report.get("partial") or report.get("coverage_gaps"):
