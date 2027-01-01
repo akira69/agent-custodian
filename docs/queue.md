@@ -267,4 +267,12 @@ The guidance offered through `update-agents` explains checkout discovery, safe r
 
 Before creating package output, run `queue prebuild --root DIR --executable NAME --json` against the existing effort. Check `possible_reuse` before starting another copy and confirm that any reuse meets the requested revision. If another build is intentional, leave the working proof, pinned output, source and assets in place. Family results report observed bundle versions, protected members and allocated bytes across the latest ten runs. Mac packages with distinct executable architectures stay in separate families. To include a private enrolled project and channel, pass `--profile` with a matching `build_families` entry. An enrolled Linux family uses its verified working-package inventory and leaves other directories out of the preview.
 
-Use `queue space --keep-completed N --min-completed-days D` to add a private completed-work retention preview. Supply both positive limits together. The preview retains the newest completed runs for each confirmed project, ticket and work type, including ties. Queue scans with enrolled ticket evidence accept the same limits. Missing timestamps, scope, work type, recovery proof and active holds remain visible. Archive review is a separate advisory reason for older work pending recovery proof. The preview grants no cleanup approval.
+To preview completed work, use a private profile with enrolled worker roots and a pinned Multica workspace and runtime. This command requests read-only service evidence.
+
+```sh
+python3 -B "$CLI" queue scan --profile "$PROFILE" --multica-live --keep-completed 2 --min-completed-days 7 --json
+```
+
+This example keeps the newest two distinct runs for each project, ticket and work type, including ties. It also keeps work completed within seven days. Multiple folders from one run use a single slot. Both limits must be positive and supplied together. An ownership hold still applies when the preview recommends keeping or reviewing a run. Older work without proof of independent recovery stays on hold for archive review.
+
+For a disk-only check, `queue space --keep-completed 2 --min-completed-days 7` can show unknown ownership and missing evidence. It has no live worker records, so it cannot confirm completed runs. Neither preview grants cleanup approval.
