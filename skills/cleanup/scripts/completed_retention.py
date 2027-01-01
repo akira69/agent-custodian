@@ -64,7 +64,8 @@ def retention(rows, keep_completed, min_days, now):
         stamps.sort(reverse=True)
         boundaries[key] = stamps[min(keep_completed, len(stamps)) - 1]
     result = []
-    for row, key, stamp, reasons in observed:
+    for row, key, stamp, holds in observed:
+        reasons = holds
         state = "hold"
         if not reasons:
             if stamp >= boundaries[key]:

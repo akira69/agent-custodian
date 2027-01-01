@@ -206,8 +206,8 @@ def family_summary(candidates, family, proofs):
     protected = [row["path"] for row in members if row["path"] in proofs or row.get("holds")]
     recent = members[:10]
     allocations = {}
-    for row in recent:
-        allocations.update(row.get("allocations", {}))
+    for member in recent:
+        allocations.update(member.get("allocations", {}))
     recent_bytes = (sum(allocations.values()) if all("allocations" in row for row in recent) else None)
     known = Counter(revision for revision in revisions.values() if revision is not None)
     comparisons = {path: ("unknown" if revision is None else

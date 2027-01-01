@@ -11,8 +11,8 @@ from pathlib import Path
 import agent_cleanup
 import queue_accounting
 import queue_core
-import ticket_review
 import storage_trends
+import ticket_review
 
 TICKET = ticket_review.TICKET
 
