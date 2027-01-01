@@ -30,6 +30,8 @@ from queue_disk_policy import (
     sensitive,
 )
 
+SCAN_SECONDS = 120
+MAX_FINDINGS = 10_000
 HASH_BUDGET = 8 << 30
 CACHE_LIMIT = 128 << 20
 UNCERTAIN = "Allocated bytes only. Shared extents and snapshots may reduce savings."
@@ -82,8 +84,8 @@ def _duplicates(policy, sizes):
                 remaining -= size
                 try:
                     sha = _digest(path, stamp)
-                except ERRORS:
-                    yield row(path, "unverified", "unknown", "Changed or unreadable duplicate candidate")
+                except ERRORS as exc:
+                    yield row(path, "unverified", "unknown", "Duplicate check failed. " + _unavailable(exc))
                     continue
                 if metrics is not None:
                     metrics["bytes_hashed"] += size
@@ -259,6 +261,26 @@ def _retention(groups):
                 )
 
 
+class ScanLimit(Exception):
+    """Unwind the whole walk without repeatedly probing skipped siblings."""
+
+    def __init__(self, path, reason):
+        self.path = path
+        super().__init__(reason + ". Scan smaller subfolders separately.")
+
+
+def _unavailable(exc):
+    if isinstance(exc, FileNotFoundError):
+        return "Path not found or disappeared during scan"
+    if isinstance(exc, PermissionError):
+        return "Permission denied"
+    if isinstance(exc, OSError):
+        return f"Filesystem error {exc.errno} ({exc.strerror or type(exc).__name__})"
+    if isinstance(exc, ValueError):
+        return str(exc) or "Unsafe or changed path"
+    return "Cannot inspect path (" + type(exc).__name__ + ")"
+
+
 class _Storage:
     def __init__(self, policy, *, dependencies_only=False):
         self.policy = policy
@@ -278,6 +300,8 @@ class _Storage:
         self.scope = review.setdefault("scope_measurements", {}) if review is not None and policy.profile.get("_storage_review") else None
         self.dependencies_only = dependencies_only
         self.rows = []
+        self.entries = 0
+        self.deadline = time.monotonic() + SCAN_SECONDS
         self.dirs = set()
         self.files = set()
         self.mounts = mount_points()
@@ -399,7 +423,12 @@ class _Storage:
         ):
             self.sizes[info.st_size].append((path, run_archive.stamp(info), allocated))
 
+    def _check_time(self, path):
+        if time.monotonic() >= self.deadline:
+            raise ScanLimit(path, f"Scan timed out after {SCAN_SECONDS} seconds")
+
     def _walk(self, path, info, parent=None):
+        self._check_time(path)
         key = (info.st_dev, info.st_ino)
         if key in self.dirs:
             self.policy.pin(path)
@@ -428,11 +457,19 @@ class _Storage:
                         if not os.path.samestat(path.lstat(), current) or path.resolve() != path:
                             raise ValueError("Changed volume path")
                     if 0 <= free <= capacity and capacity > 0:
-                        self.usage[str(info.st_dev)] = {"free": free, "capacity": capacity}
+                        self.usage[str(info.st_dev)] = {"free": free, "capacity": capacity,
+                                                        "fsid": getattr(usage, "f_fsid", None)}
                 except ERRORS:
                     pass
+            entries = []
             with os.scandir(handle) as listing:
-                entries = sorted(listing, key=lambda e: e.name)
+                for entry in listing:
+                    self._check_time(path)
+                    if self.entries >= agent_cleanup.TREE_LIMIT:
+                        raise ScanLimit(path, f"Folder too large for scan budget of {agent_cleanup.TREE_LIMIT} entries")
+                    self.entries += 1
+                    entries.append(entry)
+            entries.sort(key=lambda e: e.name)
             opened.callback(setattr, self, "build_path", self.build_path)
             self._children(path, info, parent, entries, handle if isinstance(handle, int) else None)
 
@@ -470,6 +507,9 @@ class _Storage:
             self.policy.excluded.add(path)
             return
         for entry in entries:
+            self._check_time(path)
+            if len(self.rows) >= MAX_FINDINGS:
+                raise ScanLimit(path, f"Folder too large for one report ({MAX_FINDINGS:,} findings)")
             child = path / entry.name
             if child in self.mounts:
                 if candidate is not None:
@@ -496,6 +536,9 @@ class _Storage:
                         candidate["problems"].add(str(exc))
                 if entry.name == ".git" and (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
                     self.policy.git_markers.add(child)
+                if self.policy.profile.get("_space") and self.metrics is not None and (
+                        entry.name in HOLDS or child in self.policy.git_markers):
+                    self.policy.profile["_review_cache"].setdefault("ticket_markers", []).append((child, str(st.st_dev)))
                 if stat.S_ISLNK(st.st_mode):
                     target = (
                         os.readlink(entry.name, dir_fd=directory)
@@ -518,20 +561,27 @@ class _Storage:
                     self.policy.pin(child)
                     self.rows.append(row(child, "boundary", "keep", "Separate filesystem or redirected path"))
                 elif stat.S_ISDIR(st.st_mode) and not recovery.database_kind(entry.name):
+                    if len(child.parts) - self.root_depth > 128:
+                        raise ScanLimit(child, "Folder too deep for one scan (128 levels)")
                     self._walk(child, st, owner)
                 elif not self.dependencies_only and stat.S_ISREG(st.st_mode):
                     self._file(child, st, owner)
-            except ERRORS:
+            except ERRORS as exc:
                 if candidate is not None:
                     candidate["problems"].add("Build entry unavailable")
                 self.policy.gap(child)
-                self.rows.append(row(child, "unavailable", "unknown", "Cannot inspect entry. Check access."))
+                self.rows.append(row(child, "unavailable", "unknown", _unavailable(exc)))
 
     def collect(self, *, outputs_only=False):
         policy = self.policy
         # An external configured root may contain a link to a generated run.
         roots = policy.outputs | policy.projects | policy.roots | policy.tasks
+        stopped = None
         for root in sorted(roots, key=lambda p: (len(p.parts), p)):
+            if stopped:
+                self.rows.append(row(root, "unavailable-root", "unknown", "Scan stopped earlier. " + stopped, incomplete=True))
+                continue
+            self.root_depth = len(root.parts)
             if any(sensitive(part) for part in root.parent.parts) or any(
                 root.is_relative_to(p) for p in policy.excluded
             ):
@@ -548,17 +598,14 @@ class _Storage:
                     continue
                 if (info.st_dev, info.st_ino) not in self.dirs:
                     self._walk(root, info)
-            except ERRORS:
+            except ScanLimit as exc:
+                stopped = str(exc)
                 policy.gap(root)
-                self.rows.append(
-                    row(
-                        root,
-                        "unavailable-root",
-                        "unknown",
-                        "Missing, linked or inaccessible root",
-                        incomplete=True,
-                    )
-                )
+                self.rows.append(row(exc.path, "scan-limit", "unknown", stopped, incomplete=True,
+                                     scan_root=str(root), entries=self.entries))
+            except ERRORS as exc:
+                policy.gap(root)
+                self.rows.append(row(root, "unavailable-root", "unknown", _unavailable(exc), incomplete=True))
         if self.dependencies_only:
             return
         groups = defaultdict(list)
@@ -573,7 +620,17 @@ class _Storage:
         _retention(groups)
         if outputs_only:
             return [r for r in self.rows if r["kind"] == "generated"]
-        self.rows.extend(_duplicates(policy, self.sizes))
+        if stopped:
+            return self.rows
+        for finding in _duplicates(policy, self.sizes):
+            if len(self.rows) >= MAX_FINDINGS:
+                path = Path(finding["path"])
+                policy.gap(path)
+                self.rows.append(row(path, "scan-limit", "unknown",
+                                     f"Duplicate report too large ({MAX_FINDINGS:,} findings). "
+                                     "Scan smaller subfolders separately.", incomplete=True))
+                return self.rows
+            self.rows.append(finding)
         if self.scope is not None and (self.build_candidates or self.build_references):
             import build_evidence
             build_evidence.finish(policy, self.build_candidates, self.build_references, self.rows)

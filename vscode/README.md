@@ -18,6 +18,8 @@ Find out which folders take up the most space in your projects. Compare scans, i
 
 Scans are read-only and run locally without Python. Scan the same folder again to see what changed under **Storage Trends**.
 
+**If a scan stops**, check the notification. The selection limit is 1,000,000 entries across all folders, including excluded entries. Scan smaller subfolders separately. A timeout means 30 seconds without filesystem progress. Check the disk or synced files and retry on a local subfolder. Run **Agent Custodian · Show Diagnostics** for counts, elapsed time and the system error code when available. An interrupted scan cannot supply a new cleanup inventory.
+
 ## Local cleanup
 
 Choose **Cleanup → Select items for preview**. Check each folder and its size. Selecting **OK** saves your choices for review and leaves the files in place.

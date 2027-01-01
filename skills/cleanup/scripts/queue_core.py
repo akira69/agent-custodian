@@ -15,6 +15,7 @@ from pathlib import Path
 import inventory
 import queue_accounting
 import queue_batch
+import queue_pressure
 import queue_receipts
 import recovery
 import reporting
@@ -325,6 +326,10 @@ def _providers(profile):
                 raise ValueError("Duplicate finding identity")
             if any(row.get("incomplete") for row in rows):
                 error = "Incomplete evidence"
+                if source == "disk":
+                    gaps = queue_pressure.coverage_gaps(rows)
+                    if gaps:
+                        error = queue_pressure.gap_summary(gaps)
             items.extend(rows)
         except Exception as exc:  # noqa: BLE001 - isolate provider failures and retain last good inventory.
             error = f"{type(exc).__name__}: {exc}"
@@ -356,7 +361,7 @@ def _totals(rows):
             "savings": sum(r["savings"] for r in rows), "volumes": volumes}
 
 
-def _scan(root, profile, scope):
+def _scan(root, profile, scope, opts=None):
     last = _read(root / "last-good.json", {})
     previous = {r["id"]: r["fingerprint"] for r in last.get("items", [])}
     cache = {}
@@ -387,11 +392,13 @@ def _scan(root, profile, scope):
     report = dict(version=1, **scope, scanned_at=now, last_good=last.get("scanned_at") if partial else now,
                   partial=partial, sources=sources, items=items, totals=_totals(items),
                   protected_paths=profile["protected_paths"], protected_branches=profile["protected_branches"])
+    report["coverage_gaps"] = queue_pressure.coverage_gaps(i for i in items if i["provider"] == "disk")
     report["scan_id"] = uuid.uuid4().hex
     report["receipts"] = [queue_receipts.summary(r) for r in cache.get("journals", _journals(root))]
     report["review"] = reviews
     report["totals"]["review"] = queue_accounting.summarize(report["review"])
     report["storage_review"] = storage_review.build(report, profile, cache)
+    queue_pressure.augment(report, cache, profile, opts)
     _write(root / "current.json", report)
     if not partial:
         _write(root / "last-good.json", report)
@@ -661,5 +668,5 @@ def run(opts, state):
         if opts.operation in {"receipt", "reconcile"}:
             return _receipt_command(root, opts)
         if opts.operation == "scan":
-            return _scan(root, profile, scope)
+            return _scan(root, profile, scope, opts)
         return _review(root, profile, scope, opts)

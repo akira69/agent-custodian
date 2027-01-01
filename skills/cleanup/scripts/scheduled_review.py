@@ -150,6 +150,10 @@ class LocalMounts:
             os.close(fd)
 
 
+class MonitorLimit(ValueError):
+    pass
+
+
 def observe(mounts, roots, projects, deadline):
     """Measure allocated regular-file bytes once, by nearest enrolled project."""
     seen, root_ids = set(), set()
@@ -159,8 +163,10 @@ def observe(mounts, roots, projects, deadline):
 
     def visit(parent, path, project, filesystem, mount_id, depth):
         nonlocal entries
-        if depth > MAX_DEPTH or time.monotonic() >= deadline:
-            raise ValueError("Monitor exceeded its scan budget")
+        if depth > MAX_DEPTH:
+            raise MonitorLimit("Folder too deep for scan budget")
+        if time.monotonic() >= deadline:
+            raise MonitorLimit("Monitor timed out during scan budget")
         directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         try:
             before = os.fstat(directory)
@@ -175,12 +181,14 @@ def observe(mounts, roots, projects, deadline):
                 names = []
                 for child in children:
                     entries += 1
-                    if entries > MAX_ENTRIES or time.monotonic() >= deadline:
-                        raise ValueError("Monitor exceeded its scan budget")
+                    if entries > MAX_ENTRIES:
+                        raise MonitorLimit("Folder too large for scan budget")
+                    if time.monotonic() >= deadline:
+                        raise MonitorLimit("Monitor timed out during scan budget")
                     names.append(child.name)
             for name in sorted(names):
                 if time.monotonic() >= deadline:
-                    raise ValueError("Monitor exceeded its scan budget")
+                    raise MonitorLimit("Monitor timed out during scan budget")
                 child = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
                 try:
                     info = os.fstat(child)
@@ -412,8 +420,13 @@ def run(path, state):
             reason = "observation_or_state_write_failed"
             return _complete(state, path, profile, mounts, roots, projects, config, profile.get("build_families", []),
                              scope, directory, before, now)
-    except ERRORS:
-        print("Local monitor incomplete. Check enrollment, storage or a concurrent run.", file=sys.stderr)
+    except ERRORS as exc:
+        if isinstance(exc, MonitorLimit):
+            reason = "scan_timeout" if "timed out" in str(exc) else "folder_too_large"
+            print(f"{exc} ({MAX_ENTRIES} entries, {MAX_DEPTH} levels, {MAX_SECONDS} seconds). "
+                  "Monitor smaller subfolders.", file=sys.stderr)
+        else:
+            print("Local monitor incomplete. Check enrollment, storage or a concurrent run.", file=sys.stderr)
         continuing = [
             {"kind": kind, "subject": subject[:12], "active": True, "event": ""}
             for key, pressure in sorted(active.items()) if pressure

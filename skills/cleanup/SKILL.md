@@ -3,7 +3,7 @@ name: cleanup
 description: Organize generated development runs, archive completed runs to a NAS, reclaim disk space and prune branches left behind by AI coding agents - merged or abandoned git worktrees, merged branches, stale build artifacts (node_modules, .venv, target), old archives and backups, package caches, and agent logs and review-only session history. Use when the user runs /cleanup, says the disk is full, or asks to clean up worktrees, branches, or storage.
 license: MIT
 metadata:
-  version: "1.8.0"
+  version: "1.8.1"
   repository: https://github.com/akira69/agent-custodian
 ---
 
@@ -30,6 +30,8 @@ Generate a fresh plan after upgrades and when switching computers. A plan belong
 ## Combined review
 
 When asked to recover disk space, start with `python3 -B scripts/agent_cleanup.py queue space` on each requested machine. Resolve the script relative to this skill. Add `--include-defaults --root DIR` for other authorized folders. Use `--html NEW_FILE` for a private report or `--json` for VS Code. Report free space, cache candidates and duplicate estimates separately. Explain any incomplete scans. Keep VM images, Git packs, archives and managed workspaces protected. Verify ownership, active use, installed versions and recovery before offering any cleanup. A space report grants no approval.
+
+For low disk space, point out the separate `--system-caches` check. Use it when local system cache discovery is in scope. Supply the worker's configured `--multica-min-free` and desired `--target-free` for the affected volume. An online heartbeat does not prove the worker can accept new claims. Compare private reports with `--previous`. Report measured free-space changes separately from provider estimates. If a folder is too large or times out, identify the coverage gap and review smaller authorized subfolders.
 
 For selective Linux Orbit cleanup, use `python3 -B scripts/agent_cleanup.py queue orbit --root CHECKOUT_PARENT --exclude PROTECTED_PROJECT --json`. Verify the parent volume is mounted. Show exact missing checkout and graph paths, allocated bytes and holds. Narrow the preview with repeatable `--only ID` flags. Require explicit approval before repeating the same arguments with `--apply APPROVAL` within 15 minutes. Keep revision databases, locks and manifests. Never run a global reset for selective cleanup.
 

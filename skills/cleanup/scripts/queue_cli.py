@@ -5,6 +5,7 @@ from pathlib import Path
 
 import inventory
 import queue_core
+import queue_pressure
 import reporting
 import review
 
@@ -67,6 +68,7 @@ def register(sub):
     check.add_argument("--restored", type=Path, required=True)
     check.add_argument("--attestation", type=Path, help="private runner receipt")
     space = operations.add_parser("space", help="measure caches, older packages and duplicate files", allow_abbrev=False)
+    queue_pressure.options(space)
     space.add_argument("--root", type=Path, action="append", default=[],
                        help="inspect only these directories instead of standard locations (repeatable)")
     space.add_argument("--include-defaults", action="store_true", help="also inspect standard locations with --root")
@@ -100,6 +102,7 @@ def register(sub):
             continue
         cmd.add_argument("--multica-live", action="store_true", help="refresh read-only worker evidence")
         if name == "scan":
+            queue_pressure.options(cmd)
             cmd.add_argument("--confirmations", type=Path, help="verify pinned worker replies and recovery for a nominated batch")
             cmd.add_argument("--approve-release", help="confirm worker release with a fresh ISSUED.DIGEST from --confirmations")
             cmd.add_argument("--release-request", type=Path, help="write a new unsigned Multica worker handoff for all nominated checkouts")
@@ -202,10 +205,15 @@ def _select_volume(report, volume):
 
     rows = [r for r in report["review"] if volume in r["filesystems"]]
     block = storage_review.select(report["storage_review"], volume) if "storage_review" in report else None
-    if not rows and not (block and block["volumes"]):
+    if not rows and not (block and block["volumes"]) and not any(
+            row["filesystem_id"] == volume for section in ("system_caches", "volume_pressure")
+            for row in report.get(section, [])):
         raise ValueError("No review for that filesystem ID")
     totals = queue_accounting.summarize(rows)
     totals["volumes"] = {fs: value for fs, value in totals["volumes"].items() if fs == volume}
+    for section in ("system_caches", "volume_pressure", "ticket_groups"):
+        if section in report:
+            report[section] = [r for r in report[section] if r["filesystem_id"] == volume]
     report["selected_volume"] = volume
     report["review"] = rows
     if block is not None:
@@ -300,6 +308,8 @@ def command(opts, state):
 
         print(json.dumps(worker_roots.describe(opts.path, opts.mount, opts.role), indent=2))
         return 0
+    if opts.operation in {"scan", "space"}:
+        opts.pressure_prior = queue_pressure.prior(getattr(opts, "previous", None))
     if opts.operation == "space":
         import queue_space
         report = queue_space.scan(opts, state)
@@ -316,6 +326,11 @@ def command(opts, state):
         inventory.guard_multica(state, target)
         queue_core._outside_repo(target)
         reporting._publish(target, queue_html.render(report))
+    if opts.operation in {"scan", "space"} and not opts.json:
+        for line in queue_pressure.lines(report):
+            print(review.safe(line))
+        for gap in report.get("coverage_gaps", []):
+            print("Coverage", review.safe(gap["path"]), review.safe(gap["reason"]), file=sys.stderr)
     if opts.operation == "space" and not opts.json:
         storage_summary(report, opts.details)
         queue_space.summary(report)

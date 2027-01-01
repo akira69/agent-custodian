@@ -270,7 +270,7 @@ class ScanTests(Fixture):
         output = self.call(f"a.render({rows!r}, False)")
         self.assertIn("340 B additional", output)
         self.assertIn("700 B recommended", output)
-        self.assertIn("up to 1 KB", output)
+        self.assertIn("up to 1 KiB", output)
 
 
     def test_squash_merged_worktree_is_remove(self):

@@ -16,6 +16,12 @@ import run_archive
 import worker_roots
 from queue_disk_policy import HOLDS, sensitive
 
+MAX_ENTRIES = 200_000
+
+
+class CheckoutLimit(Exception):
+    pass
+
 
 def _overlap(a, b):
     return a.is_relative_to(b) or b.is_relative_to(a)
@@ -93,18 +99,27 @@ def _file(fd, st, path, pointers):
                 "blob": blob.hexdigest(), "tracked": False}
 
 
-def _walk(fd, path, root, files, dirs, pointers, gaps, stamps):
+def _walk(fd, path, root, files, dirs, pointers, gaps, stamps, budget, depth=0):
+    if depth > 128:
+        raise CheckoutLimit(f"Worker folder too deep (128 levels) at {path}")
     before = os.fstat(fd)
     dirs[path] = [before.st_dev, before.st_ino]
     stamps[path] = run_archive.stamp(before)
-    for name in sorted(os.listdir(f"/proc/self/fd/{fd}")):
+    names = []
+    with os.scandir(f"/proc/self/fd/{fd}") as listing:
+        for entry in listing:
+            if not budget[0]:
+                raise CheckoutLimit(f"Worker folder too large for {MAX_ENTRIES} entries at {path}")
+            budget[0] -= 1
+            names.append(entry.name)
+    for name in sorted(names):
         child = path / name
         try:
             if not name.isprintable() or (name not in HOLDS | {".git"} and sensitive(name)):
                 raise ValueError
             with _opened(fd, name, *root["identity"][:2]) as (handle, st):
                 if stat.S_ISDIR(st.st_mode):
-                    _walk(handle, child, root, files, dirs, pointers, gaps, stamps)
+                    _walk(handle, child, root, files, dirs, pointers, gaps, stamps, budget, depth + 1)
                 else:
                     stamps[child] = run_archive.stamp(st)
                     files[child] = _file(handle, st, child, pointers)
@@ -120,7 +135,7 @@ def _discover(job, binding, base, root, activity):
         st = os.fstat(fd)
         if [st.st_dev, st.st_ino] != binding["identity"]:
             raise ValueError
-        _walk(fd, base, root, files, dirs, pointers, gaps, stamps)
+        _walk(fd, base, root, files, dirs, pointers, gaps, stamps, [MAX_ENTRIES])
     paths = set(files) | set(dirs) | set(gaps)
     checkouts = {p.parent for p in paths if p.name == ".git" and ".git" not in p.parent.parts}
     markers = [p for p in paths if p.name in HOLDS | queue_git.OPERATIONS
@@ -133,8 +148,19 @@ def _discover(job, binding, base, root, activity):
         job["reasons"].extend(f"unsafe or unreadable path {p}" for p in gaps[:5])
     if markers:
         job["reasons"].extend(f"hold or lock {p}" for p in sorted(markers)[:5])
+    # Index once by containing checkout. Keep each nested copy independent
+    # because later Git evidence annotates each checkout's tracked files.
+    inventories = defaultdict(dict)
+    memberships = 0
+    for file, data in files.items():
+        for parent in file.parents:
+            if parent in checkouts:
+                memberships += 1
+                if memberships > MAX_ENTRIES:
+                    raise CheckoutLimit(f"Nested checkout inventory too large under {base} ({MAX_ENTRIES} entries)")
+                inventories[parent][str(file.relative_to(parent))] = data.copy()
     for path in sorted(checkouts):
-        inventory = {str(p.relative_to(path)): data.copy() for p, data in files.items() if path in p.parents}
+        inventory = inventories[path]
         identity = queue_core._digest([binding["filesystem_id"], dirs[path]])
         reasons = [*job["reasons"], *([] if gaps else activity(path))]
         if any(f["links"] > 1 for f in inventory.values()):
@@ -434,6 +460,9 @@ def inspect(jobs: list, git, activity) -> dict:
             if multica_live._bind(str(base), git.roots) != binding:
                 raise ValueError
             rows.update(_discover(job, binding, base, roots[binding["root"]], activity))
+        except CheckoutLimit as exc:
+            job["incomplete"] = True
+            job["reasons"].append(f"{exc}. Review smaller approved scopes separately.")
         except queue_git.ERRORS:
             job["incomplete"] = True
             job["reasons"].append(f"changed or unreadable worker path {base}")
