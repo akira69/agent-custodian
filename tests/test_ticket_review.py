@@ -24,6 +24,40 @@ class OwnershipTests(unittest.TestCase):
             receipts, dict(self.snapshot, **snapshot),
         )
 
+    def test_report_matches_resolver_with_single_pass_evidence(self):
+        folders = [self.folder, dict(self.folder, path="/scratch/12345678"),
+                   dict(self.folder, path="/scratch/123456781", issue_hint="work-42"),
+                   dict(self.folder, path="/other", identity="id"), dict(self.folder, host="other")]
+        runs = [self.job, dict(self.job, paths=[], issue="OTHER-9", issue_id="other"),
+                dict(self.job, run_id="different", status="running", holds=["pin"])]
+        receipts = [dict(self.job, trusted=True, path="/other", identity="id", observed_at=1000),
+                    dict(self.job, trusted=True, path="/other", observed_at=1)]
+        rows = ticket_review.report(folders, iter(runs), self.snapshot, iter(receipts))["rows"]
+        for folder, row in zip(folders, rows):
+            self.assertEqual(row, dict(self.resolve(folder, runs, receipts),
+                                       path=folder["path"], workspace="workspace", volume=None))
+
+    def test_shared_ticket_keeps_bindings_and_limits_repeated_hints(self):
+        from unittest.mock import patch
+        folders = [dict(self.folder, path=f"/scratch/{i}", issue_hint="WORK-42", run_id=self.run)
+                   for i in range(40)]
+        runs = [dict(self.job, paths=[f["path"]]) for f in folders]
+        runs.append(dict(runs[0], status="running"))
+        counts = []
+        original = ticket_review.resolve
+
+        def counted(folder, candidates, receipts, observations):
+            candidates = list(candidates)
+            counts.append(len(candidates))
+            return original(folder, candidates, receipts, observations)
+
+        with patch.object(ticket_review, "resolve", counted):
+            rows = ticket_review.report(folders, runs, self.snapshot)["rows"]
+        self.assertEqual(counts, [3] + [2] * 39)
+        self.assertIn("active_run", rows[0]["holds"])
+        for folder, row in zip(folders, rows):
+            self.assertEqual(row["evidence"], self.resolve(folder, runs)["evidence"])
+
     def test_receipt_requires_same_owner(self):
         import queue_worker
         binding = dict(path=self.folder["path"], filesystem_id="volume", identity="source")
