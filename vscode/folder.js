@@ -104,6 +104,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
   }, async (progress, token) => {
     let stage = 'opening', activeRoot
     let entries = 0, completed = 0
+    const review = mode === 'folder' ? {attempted:0,retries:0,gaps:[],advisoryOnly:false} : undefined
     const started = performance.now()
     const controller = new AbortController()
     const cancel = () => controller.abort()
@@ -118,7 +119,9 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
         stage = 'opening'
         completed = entries
         const prefix = roots.length>1 ? (results.length+1)+'/'+roots.length+' · ' : ''
-        const inventory = new Inventory(uri.fsPath,agent?.agent,options)
+        let inventory = new Inventory(uri.fsPath,agent?.agent,options)
+        const firstGap = review?.gaps.length
+        const retries = review?.retries
         const values = await scan(uri.fsPath, async () => {
           if (!current() || controller.signal.aborted) return false
           stage = 'scanning'
@@ -126,10 +129,18 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
         }, controller.signal, 30000, (count, seconds, rate, bytes) => {
           entries = completed + count
           progress.report({ message: prefix + progressMessage(count, seconds, rate, bytes) })
-        }, inventory, false, 1_000_000 - completed)
+        }, inventory, false, 1_000_000 - completed, review)
+        if (review?.advisoryOnly) inventory = undefined
+        if (review) entries = review.attempted
         if (!current() || controller.signal.aborted) return
         const rows = folderRows(JSON.stringify(values) + '\n')
-        results.push({inventory,values,rows})
+        results.push({inventory,values,rows,firstGap,lastGap:review?.gaps.length,
+          retries:review ? review.retries - retries : 0})
+      }
+      if (review?.advisoryOnly) {
+        for (const result of results) result.inventory = undefined
+        record(api, stage, 'review-only', started, entries, undefined, review.reasonCounts)
+        return require('./explorer').advisoryRows(results, review)
       }
       const first = results[0]
       onInventory?.(first.inventory,first.values,results)
@@ -149,7 +160,9 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
       ])
       const code = reasons.has(error.message) ? error.message : 'unexpected'
       if (Number.isSafeInteger(error.entries)) error.entries += completed
-      const text = record(api, stage, code, started, entries, error)
+      const reasonCounts = review?.reasonCounts
+      if (reasonCounts && error.detail) reasonCounts[error.detail] = (reasonCounts[error.detail] ?? 0) + 1
+      const text = record(api, stage, code, started, entries, error, reasonCounts)
       let reason = reasons.get(code) || 'Could not measure this local folder.'
       if (error.detail === 'metadata') reason = 'Folder contents changed during measurement. Try a fresh scan.'
       if (['EPERM','EACCES'].includes(error.code)) reason = 'Folder access denied. Choose a folder you have permission to read.'

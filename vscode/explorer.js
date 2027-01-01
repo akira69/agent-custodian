@@ -7,6 +7,26 @@ const {supported,trash,recycle} = require('./recycle')
 const labels = ['Dependencies', 'Build output', 'Caches', 'Other']
 const clean = text => text.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�')
 const {history,changes,dashboard,size,delta,date} = require('./dashboard')
+function advisoryRows(results, review) {
+  const reasons = {metadata:'Directory was changing',missing:'Entry disappeared',denied:'Access denied'}
+  const rows = ['Review only · A fresh complete scan is required for cleanup and trends']
+  if (review.protected) rows.push('Protection markers observed')
+  results.forEach((result,i) => {
+    if (results.length > 1) rows.push('Folder '+(i+1)+' of '+results.length)
+    if (result.values.every(value => value === 0) && result.firstGap !== result.lastGap) {
+      rows.push('No verified measurements for this folder')
+    }
+    rows.push(...result.rows.slice(1,-1))
+    if (result.retries) rows.push(result.retries+' '+(result.retries === 1 ? 'retry' : 'retries')+' started')
+    for (let j = result.firstGap; j < result.lastGap; j++) {
+      const gap = review.gaps[j]
+      rows.push(reasons[gap.reason]+' · '+clean(gap.path)+' · '+gap.attempts+' '+(gap.attempts === 1 ? 'attempt' : 'attempts'))
+    }
+  })
+  if (review.gapOverflow) rows.push(review.gapOverflow+' additional gaps')
+  return rows
+}
+
 function localName(dir) {
   const parts = []
   for (let d = dir; d?.parent; d = d.parent) parts.push(d.name)
@@ -526,4 +546,4 @@ function createPanel(api,context,notify=()=>{}) {
   return {set,item,children,importRows,verification,hasScan:()=>!!index}
 }
 
-module.exports = {createPanel, reportTree, review}
+module.exports = {createPanel, reportTree, review, advisoryRows}

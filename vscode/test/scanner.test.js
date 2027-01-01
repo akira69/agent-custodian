@@ -134,3 +134,69 @@ test('distinguishes timestamp churn from an unsafe directory identity', t => {
   assert.equal(changeKind(dir,altered({ino:0n}),true),'unsafe')
   assert.equal(changeKind(dir,dir,false),'unsafe')
 })
+
+for (const variant of ['once','busy','strict','missing','missing-directory','denied','cancel','substituted']) {
+  test('directory measurement with ' + variant, async t => {
+    const dir = tree(t)
+    const child = path.join(dir,'build')
+    const quiet = path.join(dir,'quiet')
+    const nested = path.join(child,'nested')
+    fs.mkdirSync(child)
+    fs.mkdirSync(quiet)
+    if (variant==='missing-directory') fs.mkdirSync(nested)
+    fs.writeFileSync(path.join(quiet,'stable'),Buffer.alloc(10))
+    fs.writeFileSync(path.join(child,'old'),Buffer.alloc(5))
+    const {Inventory} = require('../dist/inventory')
+    const index = new Inventory(dir,undefined,{depth:64,minimum:0,staleDays:14,exclusions:['.hold']})
+    const review = {attempted:0,retries:0,gaps:[],advisoryOnly:false}
+    const controller = new AbortController()
+    const open = fs.promises.opendir
+    const stat = fs.promises.lstat
+    let childVisits=0, quietVisits=0
+    t.mock.method(fs.promises,'lstat',async (file,...args)=>{
+      if (file===child && variant==='denied') throw Object.assign(Error(),{code:'EPERM'})
+      if (file===path.join(child,'old') && variant==='missing' && childVisits===1) fs.unlinkSync(file)
+      if (file===child && variant==='substituted' && review.advisoryOnly && !fs.lstatSync(child).isSymbolicLink()) {
+        const moved = child+'-old'
+        fs.renameSync(child,moved)
+        fs.symlinkSync(quiet,child,'junction')
+      }
+      return stat(file,...args)
+    })
+    t.mock.method(fs.promises,'opendir',async (file,...args)=>{
+      if (file===quiet) quietVisits++
+      if (file===nested && variant==='missing-directory') fs.rmdirSync(nested)
+      const handle = await open(file,...args)
+      if (file!==child) return handle
+      childVisits++
+      const read = handle.read.bind(handle)
+      handle.read = async ()=>{
+        const result = await read()
+        if (!result && (variant==='busy' || childVisits===1) && variant!=='missing' && variant!=='missing-directory') {
+          fs.writeFileSync(path.join(child,'.hold'),variant)
+          fs.utimesSync(child,new Date(),new Date(Date.now()+childVisits*2000))
+          if (variant==='cancel') queueMicrotask(()=>controller.abort())
+        }
+        return result
+      }
+      return handle
+    })
+    const result = scan(dir,yes,controller.signal,30000,undefined,index,
+      variant==='strict',1_000_000,review)
+    if (variant==='strict' || variant==='cancel' || variant==='substituted') {
+      await assert.rejects(result,variant==='cancel'?/cancelled/:/changed/)
+      assert.equal(index.scannedAt,undefined)
+      if (variant==='strict') assert.equal(review.retries,0)
+      if (variant==='substituted') assert.equal(childVisits,1)
+      return
+    }
+    const values = await result
+    assert.equal(index.scannedAt,undefined)
+    assert.equal(review.advisoryOnly,true)
+    assert.equal(quietVisits,1)
+    assert.equal(values.slice(3).reduce((a,b)=>a+b),variant==='once'||variant==='missing-directory'?15:10)
+    assert.equal(review.retries,variant==='denied'?0:variant==='busy'?2:1)
+    assert.equal(review.gaps.length,variant==='busy'||variant==='denied'?1:0)
+    if (variant==='once') assert.equal(review.protected,true)
+  })
+}

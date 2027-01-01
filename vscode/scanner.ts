@@ -1,3 +1,4 @@
+import {setTimeout as delay} from 'node:timers/promises'
 import {createHash} from 'node:crypto'
 import { Inventory, Directory } from './inventory'
 import { lstat, opendir, realpath } from 'node:fs/promises'
@@ -55,11 +56,34 @@ function verifyIdentity(before: BigIntStats, after: BigIntStats) {
   if (changeKind(before, after, true) === 'unsafe') throw changed('identity_changed')
 }
 
+type GapReason = 'metadata' | 'missing' | 'denied'
+
+export interface ReviewProgress {
+  attempted: number
+  retries: number
+  gaps: {path: string, reason: GapReason, attempts: number}[]
+  advisoryOnly: boolean
+  protected?: boolean
+  gapOverflow?: number
+  gapPathBytes?: number
+  reasonCounts?: Partial<Record<GapReason, number>>
+}
+
+type Ancestor = {path: string, stat: BigIntStats, parent?: Ancestor}
+
 export async function scan(folder: string, canStart: () => Promise<boolean>, signal: AbortSignal,
   timeout = 30000, progress: (count: number, seconds: number, entriesPerSecond: number, bytes: number) => void = () => {},
-  inventory?: Inventory, fingerprint = false, limit = 1_000_000) {
+  inventory?: Inventory, fingerprint = false, limit = 1_000_000, review?: ReviewProgress) {
   if (signal.aborted) throw new Error('Unsupported folder')
-  const {root, parts} = selection(folder)
+  if (fingerprint) review = undefined
+  let selected
+  try { selected = selection(folder) } catch {
+    throw Object.assign(new Error('Unsupported folder'), {detail:'unsupported'})
+  }
+  const {root, parts} = selected
+  const options = inventory?.options
+  let attempted = 0
+  let original: BigIntStats[]
   const totals = [0, 0, 0, 0]
   let files = 0, folders = 0, skipped = 0, bytes = 0
   let lastActivity = performance.now()
@@ -73,6 +97,32 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   const idle = () => interrupt(new Error('idle'))
   signal.addEventListener('abort', cancel, {once: true})
   const count = () => files + folders + skipped
+  const checked = () => review ? attempted : count()
+  function charge() {
+    if (checked() >= limit) throw new Error('too_large')
+    if (review) {
+      attempted++
+      review.attempted++
+    }
+  }
+  function abandon(reason: GapReason) {
+    if (!review) return
+    inventory = undefined
+    review.advisoryOnly = true
+    const counts = review.reasonCounts ??= {}
+    counts[reason] = (counts[reason] ?? 0) + 1
+  }
+  function gap(path: string, reason: GapReason, attempts: number) {
+    if (!review) return
+    const name = relative(folder,path) || '.'
+    const pathBytes = (review.gapPathBytes ?? 0) + Buffer.byteLength(name)
+    if (review.gaps.length >= 1000 || pathBytes > 4*1024*1024) {
+      review.gapOverflow = (review.gapOverflow ?? 0) + 1
+      return
+    }
+    review.gapPathBytes = pathBytes
+    review.gaps.push({path:name,reason,attempts})
+  }
   function check() {
     if (finished || signal.aborted) throw new Error('cancelled')
     lastActivity = performance.now()
@@ -99,24 +149,36 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   function report() {
     const elapsed = (performance.now() - started) / 1000
     const seconds = Math.floor(elapsed)
-    if (finished || signal.aborted || (lastCount === count() && lastSecond === seconds)) return
-    lastCount = count()
+    if (finished || signal.aborted || (lastCount === checked() && lastSecond === seconds)) return
+    lastCount = checked()
     lastSecond = seconds
     const rate = elapsed > 0 ? lastCount / elapsed : 0
     progress(lastCount, seconds, rate, bytes)
   }
 
-  async function verify(path: string, before: BigIntStats) {
-    check()
-    if (relative(path, await realpath(path)) !== '') throw changed('redirected')
+  async function identity(path: string, before: BigIntStats) {
     check()
     const after = await lstat(path, {bigint:true})
     verifyIdentity(before, after)
-    if (changeKind(before, after, true) === 'metadata') throw changed('metadata')
+    if (relative(path, await realpath(path)) !== '') throw changed('redirected')
     check()
+    return after
   }
 
-  const excluded = new Set(inventory?.options.exclusions)
+  async function verify(path: string, before: BigIntStats) {
+    const after = await identity(path,before)
+    if (changeKind(before, after, true) === 'metadata') throw changed('metadata')
+  }
+
+  async function revalidate(path: string, before: BigIntStats, ancestor?: Ancestor) {
+    await chain(original)
+    const parents: Ancestor[] = []
+    for (let p = ancestor; p && p.path !== folder; p = p.parent) parents.push(p)
+    for (const p of parents.reverse()) await identity(p.path,p.stat)
+    return identity(path,before)
+  }
+
+  const excluded = new Set(options?.exclusions)
   function skip(path: string) {
     skipped++
     // A filtered document or its missing parent makes completion evidence incomplete.
@@ -128,20 +190,75 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     // Root access and cleanup verification must still fail closed.
     if (path === folder || fingerprint || (code !== 'EPERM' && code !== 'EACCES')) throw error
     check()
+    if (review) {
+      abandon('denied')
+      gap(path,'denied',1)
+    }
     skip(path)
     inventory?.inaccessible.push(relative(folder, path))
   }
-  async function visit(path: string, before: BigIntStats, depth: number, group: number, parent?: Directory, inheritDigest = false) {
+  async function visit(path: string, before: BigIntStats, depth: number, group: number,
+    parent?: Directory, inheritDigest = false, ancestor?: Ancestor): Promise<boolean> {
+    if (!review) return measure(path,before,depth,group,parent,inheritDigest,ancestor)
+    const snapshot = [files,folders,skipped,bytes,...totals]
+    let stat = before
+    for (let attempts = 1; ; attempts++) {
+      try {
+        return await measure(path,stat,depth,group,parent,inheritDigest,ancestor)
+      } catch (error) {
+        const failure = error as {detail?: string, unit?: string}
+        if (signal.aborted) throw new Error('cancelled')
+        const reason = failure.detail
+        if (failure.unit !== path || (reason !== 'metadata' && reason !== 'missing' && reason !== 'denied')) throw error
+        abandon(reason)
+        ;[files,folders,skipped,bytes] = snapshot
+        for (let i = 0; i < totals.length; i++) totals[i] = snapshot[i+4]
+        if (reason !== 'denied' && attempts <= 2 && review.retries < 64) {
+          await delay(attempts === 1 ? 50 : 200, undefined, {signal})
+          stat = await revalidate(path,before,ancestor)
+          charge()
+          review.retries++
+          continue
+        }
+        if (reason === 'denied' && ancestor) {
+          await revalidate(ancestor.path,ancestor.stat,ancestor.parent)
+          try { await identity(path,before) } catch (error) {
+            if (systemDetail((error as NodeJS.ErrnoException).code) !== 'denied') throw error
+          }
+        } else {
+          await revalidate(path,before,ancestor)
+        }
+        gap(path,reason,attempts)
+        return false
+      }
+    }
+  }
+
+  async function measure(path: string, before: BigIntStats, depth: number, group: number,
+    parent?: Directory, inheritDigest = false, ancestor?: Ancestor) {
+    function missingUnit(error: unknown) {
+      if (review && ancestor && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw Object.assign(new Error('missing'), {code:'ENOENT',detail:'missing',unit:ancestor.path})
+      }
+    }
+    async function verifyUnit() {
+      try { await verify(path,before) } catch (error) {
+        missingUnit(error)
+        if ((error as {detail?: string}).detail !== 'metadata') throw error
+        throw Object.assign(changed('metadata'), {unit:path})
+      }
+    }
     let dir
     try {
-      await verify(path, before)
+      await verifyUnit()
       dir = await opendir(path, {bufferSize: 64})
     } catch (error) {
+      missingUnit(error)
       denied(error, path)
       return false
     }
     try {
-      await verify(path, before)
+      await verifyUnit()
       if (depth) folders++
       if (count() === 1) report()
       const detail = inventory?.enter(path, before, group, parent)
@@ -155,13 +272,22 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
       const skippedBefore = skipped
       for (;;) {
         check()
-        const item = await dir.read().catch(error => denied(error, path))
+        const item = await dir.read().catch(error => {
+          missingUnit(error)
+          if (review && depth && systemDetail(error.code) === 'denied') {
+            throw Object.assign(error, {detail:'denied',unit:path})
+          }
+          return denied(error,path)
+        })
         check()
         if (!item) break
-        if (count() >= limit) throw new Error('too_large')
+        charge()
         const key = item.name.toLowerCase()
+        if (review && ['.hold','.keep','.shared','.active','.git','.hg','.svn'].includes(key)) {
+          review.protected = true
+        }
         // Observe protection markers even when the caller filters them out.
-        if (detail) {
+        if (inventory && detail) {
           if (key === '.archive-ready') detail.ready = 'invalid'
           if (key === '.hold' || key === '.hg' || key === '.svn' || key === '.git') detail.containsProtected = true
           if (key === '.keep' || key === '.hold') detail.keep = true
@@ -169,21 +295,27 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
           if (key === '.active') detail.active = true
           if (detail.keep || detail.shared || detail.active) detail.containsProtected = true
         }
-        if (detail && key === '.git') inventory!.repositories.push(detail)
+        if (inventory && detail && key === '.git') inventory.repositories.push(detail)
         if (excluded.has(key) || key === '.git' || item.isSymbolicLink() || !validName(item.name)) {
           skip(join(path,item.name))
         } else {
           const child = join(path, item.name)
-          const stat = await lstat(child, {bigint: true}).catch(error => denied(error, child))
+          const stat = await lstat(child, {bigint: true}).catch(error => {
+            if (review && error.code === 'ENOENT') {
+              throw Object.assign(error, {detail:'missing',unit:path})
+            }
+            return denied(error,child)
+          })
           if (!stat) continue
           check()
+          if (review && item.isDirectory() && stat.isSymbolicLink()) throw changed('redirected')
           if (stat.isSymbolicLink() || stat.dev !== before.dev) {
             skip(child)
           } else if (stat.isFile()) {
             const size = Number(stat.size)
             if (size < 0 || !Number.isSafeInteger(bytes + size)) throw new Error('overflow')
-            if (detail && item.name === '.archive-ready' && size === 0 && stat.nlink === 1n) detail.ready = true
-            if (size < (inventory?.options.minimum ?? 0)) {
+            if (inventory && detail && item.name === '.archive-ready' && size === 0 && stat.nlink === 1n) detail.ready = true
+            if (size < (options?.minimum ?? 0)) {
               skip(child)
               if (count() === 1) report()
               continue
@@ -191,12 +323,12 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
             bytes += size
             totals[group] += size
             files++
-            record(item.name,stat)
-            if (detail) inventory!.file(detail, item.name, size, stat)
-          } else if (stat.isDirectory() && depth < (inventory?.options.depth ?? 64)) {
+            if (inventory) record(item.name,stat)
+            if (detail && inventory) inventory.file(detail, item.name, size, stat)
+          } else if (stat.isDirectory() && depth < (options?.depth ?? 64)) {
             const index = groups.findIndex(names => names.has(key))
-            if (!await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group, detail, !!digest)) continue
-            if (digest && detail) {
+            if (!await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group, detail, !!digest, {path,stat:before,parent:ancestor})) continue
+            if (inventory && digest && detail) {
               record(item.name,stat)
               digest.update(detail.children[detail.children.length-1].fingerprint!)
             }
@@ -206,8 +338,8 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         }
         if (count() === 1) report()
       }
-      await verify(path, before)
-      if (detail) {
+      await verifyUnit()
+      if (inventory && detail) {
         detail.runMarkers = {ready:detail.ready,shared:detail.shared,active:detail.active}
         detail.fingerprint = digest?.digest("hex")
         detail.skipped = skipped - skippedBefore
@@ -221,7 +353,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
 
   async function run() {
     timer = setTimeout(idle, timeout)
-    const original = await chain()
+    original = await chain()
     if (process.platform === 'linux' && folder === '/var/tmp/vibe-kanban/worktrees') {
       const uid = process.getuid?.()
       if (uid === undefined || original.slice(-2).some(stat =>
@@ -247,11 +379,11 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     return await Promise.race([run(), interrupted])
   } catch (err) {
     const error = err as NodeJS.ErrnoException & {detail?: string}
-    const reason = ['idle','cancelled','changed','overflow','too_large'].includes(error.message)
+    const reason = signal.aborted ? 'cancelled' : ['idle','cancelled','changed','overflow','too_large'].includes(error.message)
       ? error.message : stage
     const detail = error.detail ?? (['idle','cancelled','overflow','too_large'].includes(reason)
       ? reason : systemDetail(error.code))
-    throw Object.assign(new Error(reason), {code: error.code, detail, entries: count(), limit,
+    throw Object.assign(new Error(reason), {code: error.code, detail, entries: checked(), limit,
       idleMs: Math.round(performance.now() - lastActivity)})
   } finally {
     finished = true

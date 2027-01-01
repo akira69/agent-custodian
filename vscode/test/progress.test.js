@@ -129,3 +129,27 @@ for (const partial of [false,true]) {
     assert.match(text,partial ? /^Stage scanning$/m : /^Stage opening$/m)
   })
 }
+
+test('a recovered Scan Folder report uses measured totals and publishes no action inventory', async t=>{
+  const {dir,api} = setup(t)
+  const child=path.join(dir,'build')
+  fs.mkdirSync(child)
+  fs.writeFileSync(path.join(child,'old'),'12345')
+  fs.writeFileSync(path.join(dir,'quiet'),'1234567890')
+  api.window.showWarningMessage=assert.fail
+  let added=false
+  const read=fs.Dir.prototype.read
+  t.mock.method(fs.Dir.prototype,'read',async function(...args) {
+    const item=await read.apply(this,args)
+    if (!item && this.path===child && !added) {
+      added=true
+      fs.writeFileSync(path.join(child,'new'),'123')
+      fs.utimesSync(child,new Date(),new Date(Date.now()+2000))
+    }
+    return item
+  })
+  const rows=await refresh(api,new AbortController().signal,'folder',assert.fail)
+  assert.match(rows[0],/Review only/)
+  assert.ok(rows.includes('Logical size · 18 bytes'))
+  assert.ok(rows.includes('1 retry started'))
+})
