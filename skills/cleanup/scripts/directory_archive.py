@@ -19,6 +19,7 @@ import queue_archive_io as transport
 import queue_batch
 import queue_core
 import run_archive
+import ticket_review
 from queue_disk_policy import ERRORS, row
 
 FORMAT = "directory-v1"
@@ -107,41 +108,80 @@ def _catalog(path, record, *, parse=False):
 
 def _offer(source, action, reason, access, **extra):
     item = archive._offer(source, action, reason, access, **extra)
-    return dict(item, recovery=RESTORE, format=FORMAT, local_retirement_eligible=False)
+    return dict(item, recovery=RESTORE, format=FORMAT,
+                local_retirement_eligible=False, retirement_eligible=False)
+
+
+def _drill_path(path):
+    return path.with_suffix(".drill")
+
+
+def _restore_drill(path, record, key):
+    """Return only authenticated, receipt-bound success from the verifier."""
+    try:
+        check = json.loads(_bounded(_drill_path(path), RECORD_LIMIT), object_pairs_hook=queue_core._unique)
+        signature = check.pop("signature", "")
+        if (check["version"] == 1 and check["kind"] == "directory-restore-drill"
+                and check["status"] == "verified"
+                and check["receipt_digest"] == queue_core._digest(record)
+                and record["updated_ns"] <= check["updated_ns"] <= time.time_ns()
+                and check["mode"] in {"exact", "portable"}
+                and re.fullmatch(r"[0-9a-f]{64}", check["restored_manifest_digest"])
+                and hmac.compare_digest(signature, archive._sign(check, key))):
+            return {"authenticated": True, "isolated": True, "receipt_digest": check["receipt_digest"],
+                    "restored_at": check["updated_ns"] / 1e9}
+    except (*ERRORS, KeyError, TypeError, AttributeError):
+        pass
+    return {}
 
 
 def review(profile, fd, key, access):
     folder = _folder(profile["_state"])
-    covered = set()
+    receipts = {}
     for path in sorted(folder.glob("*.json")):
         try:
             record, _ = _receipt(profile, path, key, access)
             transport.remote(fd, record["package"], record["stamp"])
-            source = Path(record["source"])
-            covered.add((record["source"], record["inventory"], record["source_binding"]))
-            yield _offer(source, "restore-directory", "Restore one verified directory to a new private path.",
-                         access, identity=path.stem, receipt=str(path), receipt_digest=queue_core._digest(record),
-                         archive_digest=record["ciphertext_sha256"], inventory=record["inventory"],
-                         archive_status="verified", independent_recovery="verified",
-                         package=record["package"], launch=record["launch"], logical_bytes=record["logical_bytes"],
-                         member_count=record["member_count"], catalog_bytes=record["catalog_bytes"])
+            receipts.setdefault(record["source"], []).append((path, record))
         except (*ERRORS, KeyError, TypeError, AttributeError) as exc:
             yield row(path, "directory-receipt", "unknown", f"Cannot verify directory receipt. {exc}")
-    if archive.restore_only(profile):
-        return
+
+    observed = {}
     for entry in profile.get("directory_archives", ()):
         source = Path(entry["path"])
         try:
             _, proof, binding = _current(profile, source, fd)
-            if (str(source), binding["inventory"], queue_core._digest(binding)) in covered:
+            observed[str(source)] = {"path": str(source), "inventory": binding["inventory"],
+                                     "source_binding": queue_core._digest(binding)}
+            records = receipts.get(str(source), ())
+            if archive.restore_only(profile) or any(
+                (r["inventory"], r["source_binding"]) ==
+                (binding["inventory"], observed[str(source)]["source_binding"]) for _, r in records
+            ):
                 continue
             reason = "Encrypt, publish and restore to verify. Retain the original."
             if proof["runnable"].get("hold"):
                 reason += " " + proof["runnable"]["hold"]
             yield _offer(source, "archive-directory", reason, access, **binding, launch=proof["runnable"],
-                         archive_status="pending", independent_recovery="pending")
+                         archive_status="pending", independent_recovery="pending",
+                         restore_coverage=ticket_review.coverage(observed[str(source)], {}, {}))
         except ERRORS as exc:
-            yield row(source, "archive-directory", "unknown", f"Cannot archive directory. {exc}")
+            observed[str(source)] = {"path": str(source), "holds": ["source_unverified"]}
+            if not archive.restore_only(profile):
+                yield dict(row(source, "archive-directory", "unknown", f"Cannot archive directory. {exc}"),
+                           restore_coverage=ticket_review.coverage(observed[str(source)], {}, {}))
+
+    for source, records in receipts.items():
+        for path, record in records:
+            normalized = dict(record, authenticated=True, receipt_digest=queue_core._digest(record))
+            drill = _restore_drill(path, record, key)
+            coverage = ticket_review.coverage(observed.get(source, {"path": source}), normalized, drill)
+            yield _offer(Path(source), "restore-directory", "Restore one verified directory to a new private path.",
+                         access, identity=path.stem, receipt=str(path), receipt_digest=normalized["receipt_digest"],
+                         archive_digest=record["ciphertext_sha256"], inventory=record["inventory"],
+                         archive_status="verified", independent_recovery="verified", restore_coverage=coverage,
+                         package=record["package"], launch=record["launch"], logical_bytes=record["logical_bytes"],
+                         member_count=record["member_count"], catalog_bytes=record["catalog_bytes"])
 
 
 def _copy(stream, output, size, expected):
@@ -466,10 +506,20 @@ def restore_directory(profile, item, destination, portable=False):
             work = Path(tmp)
             payload = _download(fd, key, record, work, notify)
             restored_manifest = _restore_output(profile, item, destination, portable, record, catalog, payload, work, progress)
+        # An exact restore with absolute links can still reference the
+        # original tree. Portable relocation removes those dependencies.
+        isolated = portable or not any(entry.get("target", "").startswith("/")
+                                       for entry in catalog["entries"].values())
+        if isolated:
+            archive._save(_drill_path(receipt), {
+                "version": 1, "kind": "directory-restore-drill", "receipt_digest": queue_core._digest(record),
+                "mode": item["restore_mode"], "restored_manifest_digest": restored_manifest,
+            }, "verified", key)
     return {"restored": str(destination), "receipt": str(receipt), "status": "verified", "archive_status": "verified",
                 "archive_digest": record["ciphertext_sha256"], "restore_mode": item["restore_mode"],
                 "restored_manifest_digest": restored_manifest,
-                "independent_recovery": "verified", "local_retirement_eligible": False}
+                "independent_recovery": "verified" if isolated else "catalog_match",
+                "local_retirement_eligible": False}
 
 
 def _restore_output(profile, item, destination, portable, record, catalog, payload, work, progress):

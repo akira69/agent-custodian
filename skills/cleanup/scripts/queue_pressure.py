@@ -351,14 +351,29 @@ def _ticket_groups(block, report, cache, profile):
     inventories = queue_accounting.ticket_inventories(rows, cache)
     checkouts = {item["path"]: item for item in cache.get("checkouts", {}).values()}
     findings = {item["path"]: item for item in report["items"] if item["path"]}
+    coverage = {}
+    priority = {"none": 0, "stale": 1, "held": 2, "catalog_match": 3, "verified_restore": 4}
+    for item in report["items"]:
+        proof = item.get("restore_coverage")
+        if proof is None:
+            continue
+        path = item["path"]
+        rank = priority.get(proof["state"], 0)
+        if rank > priority.get(coverage.get(path, {}).get("state"), -1):
+            coverage[path] = proof
+    roots = sorted(map(Path, profile.get("roots", ())), key=lambda p: -len(p.parts))
     edges = []
     entries = []
+    for path, checkout in checkouts.items():
+        edges.extend({"source": path, "target": edge["path"], "kind": edge["kind"]}
+                     for edge in checkout.get("dependencies", ()))
+    edge_paths = {edge[k] for edge in edges for k in ("source", "target")}
     for path, row in rows.items():
         item = findings.get(path, {})
         checkout = checkouts.get(path, {})
         if not row["workspace"]:
             row["workspace"] = next(
-                (str(root) for root in sorted(map(Path, profile.get("roots", ())), key=lambda p: -len(p.parts))
+                (str(root) for root in roots
                  if Path(path).is_relative_to(root)), None,
             )
         unknowns = {"outside_enrolled_scope"}
@@ -366,16 +381,26 @@ def _ticket_groups(block, report, cache, profile):
             unknowns.add("incomplete_inventory")
         if report.get("partial") or report.get("coverage_gaps"):
             unknowns.add("scan_gaps")
-        if item.get("status") == "keep" or checkout.get("reasons"):
+        if item.get("status") == "keep" or checkout.get("reasons") or path in edge_paths:
             row["holds"] = sorted(set(row["holds"]) | {"dependency_or_local_hold"})
         if "incomplete_inventory" not in unknowns:
             row["allocated_bytes"] = sum({tuple(f["identity"]): f["allocated"] for f in inventories[path]}.values())
+        if checkout.get("archive", {}).get("verified") is True:
+            proof = checkout["archive"]
+            coverage.setdefault(path, {
+                "state": "verified_restore", "independent": True, "verified_at": proof["verified_at"],
+                "reason": "Independent checkout recovery verified for current inventory",
+            })
+        row["restore_coverage"] = coverage.get(path, ticket_review.coverage({"path": path}, {}, {}))
         row["unknowns"] = sorted(unknowns)
         entries.append(dict(row, inventory=inventories[path]))
-    for path, checkout in checkouts.items():
-        edges.extend({"source": path, "target": edge["path"], "kind": edge["kind"]}
-                     for edge in checkout.get("dependencies", ()))
-    block["groups"] = ticket_review.summarize(entries, edges, {})
+    seen = set()
+    for row in sorted(entries, key=lambda row: (not row["holds"], not row["completion"], row["path"])):
+        files = {(row["volume"], *file["identity"]): file["allocated"] for file in row["inventory"]}
+        if "allocated_bytes" in row:
+            rows[row["path"]]["unique_allocated_bytes"] = sum(size for identity, size in files.items() if identity not in seen)
+            seen.update(files)
+    block["groups"] = ticket_review.summarize(entries, edges, coverage)
     block["reasons"] = dict(Counter(reason for row in rows.values() for reason in row["holds"]))
 
 
@@ -396,13 +421,28 @@ def augment(report, cache, profile, opts):
         })
         if marker.name != ".git":
             folder["holds"].add("local_pin")
+    for item in report["items"]:
+        if item["kind"] not in {"storage", "generated", "task", "workspace", "legacy",
+                               "archive-directory", "restore-directory"}:
+            continue
+        if item["kind"] == "storage" and not item["bytes"]:
+            continue
+        path = item["path"]
+        if not path:
+            continue
+        match = next((m for part in reversed(Path(path).parts) if (m := TICKET.match(part))), None)
+        folders.setdefault(path, {
+            "path": path, "volume": volumes.get(item.get("volume"), item.get("volume")),
+            "issue_hint": match[1].upper() if match else None,
+            "holds": {"dependency_or_local_hold"} if item.get("status") == "keep" else set(),
+        })
     for path, folder in cache.get("ticket_folders", {}).items():
         folders[path] = dict(folder, holds=set(folder["holds"]) | folders.get(path, {}).get("holds", set()))
     if folders:
         snapshot = cache.get("ticket_snapshot", {})
         report["ticket_review"] = ticket_review.report(
             list(folders.values()), snapshot.get("runs", ()),
-            dict(snapshot.get("observations", {}), now=report["scanned_at"]),
+            dict(snapshot.get("observations", {}), now=report["scanned_at"]), snapshot.get("receipts", ()),
         )
         _ticket_groups(report["ticket_review"], report, cache, profile)
     if not report.get("space"):
@@ -443,12 +483,13 @@ def lines(report):
             yield f"{row['filesystem_id'] or 'Volume unknown'} · {row['provider']} · {size} · {row['path']} · {row['reason']}"
     ticket = report.get("ticket_review", {})
     for row in ticket.get("groups", []):
+        recovery = ", ".join(f"{state} {count}" for state, count in sorted(row["restore_coverage"].items()))
         yield (
             f"{row['issue'] or ('Shared volume allocation' if row['kind'] == 'shared_volume' else 'Unknown owner')}"
             f" · {row['filesystem_id']} · {row['allocated_bytes']} allocated bytes · "
             f"{row['shared_bytes']} shared bytes · {row['dependency_edges']} dependencies · "
             f"holds {', '.join(row['holds']) or 'none observed'} · "
-            f"unknowns {', '.join(row['unknowns']) or 'none observed'} · review only"
+            f"unknowns {', '.join(row['unknowns']) or 'none observed'} · restore coverage {recovery or 'none'} · review only"
         )
     for row in report.get("ticket_groups", []) if not ticket else []:
         shared = row["shared_objects"]

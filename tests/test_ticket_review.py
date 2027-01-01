@@ -88,3 +88,20 @@ class AllocationTests(unittest.TestCase):
         group, = ticket_review.summarize(rows, [], {})
         self.assertEqual(group["allocated_bytes"], 4096)
         self.assertEqual(group["members"], 370)
+
+
+class CoverageTests(unittest.TestCase):
+    def test_catalog_and_drill_are_bound_to_one_source(self):
+        source = {"path": "/enrolled/app", "inventory": "same", "source_binding": "binding"}
+        receipt = {
+            "format": "directory-v1", "authenticated": True, "source": source["path"],
+            "inventory": source["inventory"], "receipt_digest": "receipt", "source_binding": "binding",
+        }
+        drill = {"authenticated": True, "receipt_digest": "receipt", "restored_at": 42, "isolated": True}
+        coverage = ticket_review.coverage
+        self.assertEqual(coverage(source, dict(receipt, format="package-v1"), drill)["state"], "none")
+        self.assertFalse(coverage(source, receipt, {})["independent"])
+        self.assertTrue(coverage(source, receipt, drill)["independent"])
+        self.assertFalse(coverage(source, receipt, dict(drill, receipt_digest="sibling"))["independent"])
+        self.assertEqual(coverage(dict(source, inventory="changed"), receipt, drill)["state"], "stale")
+        self.assertEqual(coverage(dict(source, holds=["external_link"]), receipt, drill)["state"], "held")

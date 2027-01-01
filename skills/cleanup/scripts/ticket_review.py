@@ -99,15 +99,16 @@ def resolve(folder, runs, receipts, observations):
         ),
     }
     for key in ("completed_at", "work_type"):
-        if result["completion"] and owner.get(key) is not None:
-            result[key] = owner[key]
+        value = folder.get(key) if key == "work_type" else owner.get(key)
+        if result["completion"] and value is not None:
+            result[key] = value
     return result
 
 
-def report(folders, runs, observations):
+def report(folders, runs, observations, receipts=()):
     rows = [
         {"path": folder["path"], "workspace": folder.get("workspace"),
-         "volume": folder.get("volume"), **resolve(folder, runs, (), observations)}
+         "volume": folder.get("volume"), **resolve(folder, runs, receipts, observations)}
         for folder in folders
     ]
     return {
@@ -190,3 +191,26 @@ def summarize(rows, edges, coverage):
         for field in ("holds", "unknowns"):
             summary[field] = sorted(summary[field])
     return list(groups.values())
+
+
+def coverage(source, receipt, drill):
+    """Classify trusted internal outcomes for one exact directory binding."""
+    def result(state, reason, verified_at=None):
+        return {
+            "state": state, "reason": reason, "verified_at": verified_at,
+            "independent": state == "verified_restore",
+        }
+
+    if source.get("holds"):
+        return result("held", "Current source verification is incomplete or held")
+    if not (receipt.get("format") == "directory-v1" and receipt.get("authenticated") is True
+            and receipt.get("source") == source["path"] and receipt.get("receipt_digest")):
+        return result("none", "No authenticated directory receipt for this source")
+    if not source.get("inventory") or not source.get("source_binding"):
+        return result("held", "Current source binding could not be verified")
+    if any(source[k] != receipt.get(k) for k in ("inventory", "source_binding")):
+        return result("stale", "Current source differs from the authenticated directory receipt")
+    if (drill.get("authenticated") is True and drill.get("isolated") is True
+            and drill.get("receipt_digest") == receipt["receipt_digest"] and drill.get("restored_at")):
+        return result("verified_restore", "Independent directory restore verified", drill["restored_at"])
+    return result("catalog_match", "Authenticated catalog matches; separate restore drill not recorded")
