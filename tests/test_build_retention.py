@@ -12,10 +12,42 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"))
 import build_retention
+import mac_prebuild
 import queue_core
 import recovery
 
 DAY = 86400
+
+
+@unittest.skipUnless(sys.platform in {"linux", "darwin"}, "pinned package inventory")
+class DarwinEnrollment(unittest.TestCase):
+    def test_enrolled_cross_target_package_uses_native_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "packages"
+            package = root / "nested" / "out"
+            package.mkdir(parents=True)
+            (package / "payload").write_text("test build")
+            record = base / "success.json"
+            family = dict(project="app", target="runtime", platform="linux", architecture="x64",
+                          channel="stable", root=str(root), success_record=str(record))
+            local = mac_prebuild.fs.Local()
+            with patch.object(sys, "platform", "darwin"), patch.object(mac_prebuild.fs, "Local", return_value=local):
+                digest = build_retention.inventory_digest(package)
+                queue_core._write(record, {"version": 1, "family": {
+                    key: family[key] for key in build_retention.IDENTITY
+                }, "path": str(package), "inventory_digest": digest,
+                    "tested_at": dt.datetime.now(dt.timezone.utc).isoformat()})
+                with local.directory(root) as root_fd:
+                    scan = mac_prebuild.Scan(mac_prebuild.fs.Tree(local, root, root_fd), "runtime", None)
+                    with patch("scheduled_review.LocalMounts", side_effect=AssertionError("Linux-only provider")):
+                        rows, families, _, _ = mac_prebuild._enrolled_package(scan, family)
+                        self.assertEqual([row["path"] for row in rows], [str(package)])
+                        self.assertEqual(families[0]["protected"], [str(package)])
+                        (package / "payload").write_text("changed build")
+                        rows, _, _, _ = mac_prebuild._enrolled_package(scan, family)
+                        self.assertEqual(rows, [])
+                        self.assertIn("working_build_unverified", scan.issues)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "local mount identity requires Linux")

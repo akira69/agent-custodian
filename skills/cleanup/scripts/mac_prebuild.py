@@ -4,8 +4,10 @@ import os
 import plistlib
 import re
 import stat
+import sys
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
@@ -317,16 +319,7 @@ class Scan:
             return
         record = Path(self.enrollment["success_record"])
         try:
-            import queue_core
-
-            with self.tree.local.directory(record.parent) as parent:
-                reader = fs.Tree(self.tree.local, record.parent, parent)
-                raw, info = reader.read(record, 16 << 10)
-                if info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
-                    raise fs.Hold("working_build_unverified")
-                queue_core._outside_repo(record)
-                data = _unique_json(raw)
-                path = build_retention.record_path(data, self.enrollment, time.time(), nested=True)
+            with _working_record(self.tree.local, self.enrollment) as (path, expected_digest):
                 matches = [(row, copy) for directory, row in self.runs.items() if row["bundle_id"]
                            for copy in row["copies"] if copy["role"] == "archive"
                            and path in (directory, Path(copy["path"]))]
@@ -339,16 +332,14 @@ class Scan:
                     raise fs.Hold("working_build_unverified")
                 _, digest, holds = self.tree.inspect(path, True)
                 metadata = _identity(self.tree, Path(copy["path"]), self.executable)
-                current, current_info = reader.read(record, 16 << 10)
                 self._refresh_holds(Path(row["path"]), row)
-                if (holds or digest != data["inventory_digest"] or current != raw
-                        or fs.signature(current_info) != fs.signature(info)
+                if (holds or digest != expected_digest
                         or metadata != (row["bundle_id"], row["revision"], row["architectures"])
                         or not row["holds"] <= PROOF_ALLOWED_HOLDS):
                     raise fs.Hold("working_build_unverified")
-                row["verified"] = True
-                row["holds"].add("enrolled_working_proof")
-                row["evidence"].append(str(record))
+            row["verified"] = True
+            row["holds"].add("enrolled_working_proof")
+            row["evidence"].append(str(record))
         except (*IDENTITY_ERRORS, *build_retention.ERRORS):
             self.issues.add("working_build_unverified")
 
@@ -478,26 +469,57 @@ def _enrollment(local, path, root, target):
     return next((f for f in families if f["root"] == str(root) and f["target"] == target), None)
 
 
-def inventory_digest(path):
-    """Produce the Mac success record digest for a checked local package directory."""
-    local = fs.Local()
-    with local.directory(path) as package, local.directory(path.parent) as parent:
+@contextmanager
+def _working_record(local, enrollment):
+    import queue_core
+
+    record = Path(enrollment["success_record"])
+    with local.directory(record.parent) as parent:
+        reader = fs.Tree(local, record.parent, parent)
+        raw, info = reader.read(record, 16 << 10)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+            raise fs.Hold("working_build_unverified")
+        queue_core._outside_repo(record)
+        data = _unique_json(raw)
+        path = build_retention.record_path(data, enrollment, time.time(), nested=True)
+        yield path, data["inventory_digest"]
+        current, current_info = reader.read(record, 16 << 10)
+        if current != raw or fs.signature(current_info) != fs.signature(info):
+            raise fs.Hold("working_build_unverified")
+
+
+def _checked_inventory(tree, path):
+    with tree.directory(path) as package, tree.directory(path.parent) as parent:
         initial = fs.signature(os.fstat(package))
-        tree = fs.Tree(local, path.parent, parent)
-        if not os.path.samestat(os.fstat(package), tree.info_at(parent, path.name, path)):
+        if initial != fs.signature(tree.info_at(parent, path.name, path)):
             raise fs.Hold("changed_bundle")
-        _, digest, holds = tree.inspect(path, True)
+        allocated, digest, holds = tree.inspect(path, True)
         if initial != fs.signature(tree.info_at(parent, path.name, path)):
             raise fs.Hold("changed_bundle")
     if not digest or holds:
         raise ValueError("Tested build inventory is unavailable or held")
+    return allocated, digest, holds
+
+
+def inventory_digest(path):
+    """Produce the Mac success record digest for a checked local package directory."""
+    local = fs.Local()
+    with local.directory(path.parent) as parent:
+        _, digest, _ = _checked_inventory(fs.Tree(local, path.parent, parent), path)
     return digest
 
 
 def _enrolled_package(scan, enrollment):
     try:
-        path = build_retention.working_path(enrollment)
-        observed, _, holds = scan.tree.inspect(Path(path), False)
+        if sys.platform == "darwin":
+            with _working_record(scan.tree.local, enrollment) as (tested, expected_digest):
+                observed, digest, holds = _checked_inventory(scan.tree, tested)
+                if digest != expected_digest:
+                    raise fs.Hold("working_build_unverified")
+            path = str(tested)
+        else:
+            path = build_retention.working_path(enrollment)
+            observed, _, holds = scan.tree.inspect(Path(path), False)
     except build_retention.ERRORS:
         scan.issues.add("working_build_unverified")
         return [], [], None, None
