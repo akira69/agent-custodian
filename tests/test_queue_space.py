@@ -47,7 +47,8 @@ class SpaceReview(unittest.TestCase):
         default = self.scan("--root", str(root))
         preview = self.scan("--root", str(root), "--keep-completed", "1", "--min-completed-days", "2")
         self.assertEqual(default.get("completed_retention", []), [])
-        self.assertEqual(preview["completed_retention"], [])
+        self.assertEqual([r["state"] for r in preview["completed_retention"]], ["hold"])
+        self.assertIn("service_unavailable", preview["completed_retention"][0]["reasons"])
         self.assertEqual([item["action"] for item in preview["items"] if item["action"]], [])
 
     def test_default_caches_and_older_packages(self):
