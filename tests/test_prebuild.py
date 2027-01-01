@@ -1,4 +1,5 @@
 """Exercise pre-package advice using disposable Mac bundle layouts."""
+import datetime as dt
 import hashlib
 import json
 import os
@@ -25,16 +26,20 @@ def write_bundle_file(path, data):
 
 
 def bundle(parent, contents=b"synthetic executable", identifier="org.example.runner",
-           fmt=plistlib.FMT_BINARY):
+           fmt=plistlib.FMT_BINARY, revision=None):
     app = parent / "Example.app"
     exe = app / "Contents/MacOS" / EXECUTABLE
     exe.parent.mkdir(parents=True)
     write_bundle_file(exe, contents)
     exe.chmod(0o700)
-    write_bundle_file(app / "Contents/Info.plist", plistlib.dumps({
-        "CFBundleIdentifier": identifier, "CFBundleExecutable": EXECUTABLE,
-    }, fmt=fmt))
+    metadata = {"CFBundleIdentifier": identifier, "CFBundleExecutable": EXECUTABLE}
+    if revision is not None:
+        metadata["CFBundleVersion"] = revision
+    write_bundle_file(app / "Contents/Info.plist", plistlib.dumps(metadata, fmt=fmt))
     return app
+
+
+ARM = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0)
 
 
 def working_marker(run, app):
@@ -132,13 +137,58 @@ class PrebuildTest(unittest.TestCase):
         self.assertIn("3 runs, 4 app copies", human)
         self.assertLess(human.lower().index("reuse"), human.index(str(staged)))
 
+    def test_unknown_revision_or_architecture_has_no_archive_review(self):
+        unknown_revision, _ = self.package("unknown-revision", 100, contents=ARM)
+        unknown_arch, _ = self.package("unknown-architecture", 110, revision="1")
+        other, other_app = self.package("unknown-architecture-tested", 180, revision="2")
+        working_marker(other, other_app)
+        known, _ = self.package("known", 120, contents=ARM, revision="1")
+        tested, app = self.package("tested", 200, contents=ARM, revision="2")
+        working_marker(tested, app)
+        report = self.invoke("--keep-working", "1")
+        rows = {row["path"]: row for row in report["runs"]}
+        for path in (unknown_revision, unknown_arch):
+            self.assertEqual(rows[str(path)]["status"], "untested")
+            self.assertEqual(rows[str(path)]["retention"], "keep")
+        self.assertEqual(rows[str(known)]["retention"], "review_archive")
+        summaries = {path for family in report["families"] for path in family["possible_supersession"]}
+        self.assertEqual(summaries, {str(known)})
+
+    def test_mac_enrolled_success_record_protects_exact_older_package(self):
+        record = self.scratch / "tested.json"
+        profile = self.scratch / "profile.json"
+        run, app = self.package("session/nested", 100, contents=ARM, revision="1")
+        working_marker(run, app)
+        digest = json.loads((run / MARKER).read_text())["bundle"]
+        (run / MARKER).unlink()
+        self.package("newer", 200, contents=ARM, revision="2")
+        family = dict(project="app", root=str(self.root), target=EXECUTABLE, channel="stable",
+                      platform="macOS", architecture="arm64")
+        record.write_text(json.dumps({"version": 1, "family": family, "path": str(app),
+                                     "tested_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                                     "inventory_digest": digest}))
+        record.chmod(0o600)
+        profile.write_text(json.dumps({"version": 1, "build_families": [
+            dict(family, keep_count=1, min_days=1, success_record=str(record))
+        ]}))
+        profile.chmod(0o600)
+        report = self.invoke("--profile", str(profile), "--keep-working", "1")
+        row = next(row for row in report["runs"] if row["path"] == str(run))
+        self.assertTrue(row["verified"])
+        self.assertEqual(row["status"], "working")
+        self.assertEqual(row["retention"], "keep")
+        self.assertIn(str(record), row["evidence"])
+        (app / "Contents/MacOS" / EXECUTABLE).write_bytes(ARM + b"changed")
+        report = self.invoke("--profile", str(profile), "--keep-working", "1", code=1)
+        self.assertIn("working_build_unverified", report["issues"])
+
     def test_working_proof_preserves_pinned_active_and_newer_untested_revisions(self):
-        old, _ = self.package("build-a", 100)
+        old, _ = self.package("build-a", 100, contents=ARM, revision="1")
         pinned, _ = self.package("build-b", 150)
         (pinned / ".keep").touch()
         active, _ = self.package("build-c", 170)
         (active / "archive/.active").touch()
-        tested, app = self.package("build-d", 200)
+        tested, app = self.package("build-d", 200, contents=ARM, revision="2")
         (app / "Contents/MacOS/Current").symlink_to(EXECUTABLE)
         working_marker(tested, app)
         newest, _ = self.package("build-e", 250)
@@ -291,10 +341,10 @@ class PrebuildTest(unittest.TestCase):
         self.assertNotIn("working_proof_changed", row["holds"])
 
     def test_pinned_proof_can_establish_latest_working_build(self):
-        old, old_app = self.package("older", 100)
+        old, old_app = self.package("older", 100, contents=ARM, revision="1")
         working_marker(old, old_app)
-        candidate, _ = self.package("candidate", 200)
-        pinned, pinned_app = self.package("pinned", 300)
+        candidate, _ = self.package("candidate", 200, contents=ARM, revision="2")
+        pinned, pinned_app = self.package("pinned", 300, contents=ARM, revision="3")
         (pinned / ".keep").touch()
         working_marker(pinned, pinned_app)
 
@@ -371,8 +421,8 @@ if __name__ == "__main__":
         self.assertFalse(row["verified"])
 
     def test_keep_target_holds_until_enough_distinct_verified_packages(self):
-        old, _ = self.package("a", 10)
-        runs = [self.package(str(i), i) for i in (20, 30, 40)]
+        old, _ = self.package("a", 10, contents=ARM, revision="1")
+        runs = [self.package(str(i), i, contents=ARM, revision=str(i)) for i in (20, 30, 40)]
         for run, app in runs:
             working_marker(run, app)
         (runs[0][0] / ".keep").touch()

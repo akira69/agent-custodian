@@ -216,9 +216,10 @@ def family_summary(candidates, family, proofs):
                    for path, revision in revisions.items()}
     complete = all(row.get("complete", True) for row in members)
     reusable = complete and any(row.get("packaged_ns") or row["path"] in proofs for row in members)
+    comparable_architecture = bool(family.get("architectures", family.get("architecture")))
     supersession = [
         row["path"] for row in members
-        if complete and row["path"] not in protected and row.get("revision") is not None
+        if complete and comparable_architecture and row["path"] not in protected and row.get("revision") is not None
         and row.get("packaged_ns") and any(
             tested["path"] in proofs and tested.get("revision") is not None
             and (tested.get("packaged_ns") or 0) > row["packaged_ns"]
