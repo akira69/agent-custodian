@@ -1,5 +1,9 @@
 # Agent Custodian changelog
 
+## 1.11.0 · Unreleased
+
+- Check build reuse and working proofs before packaging, preview completed-run retention and forecast disk pressure per filesystem.
+
 ## 1.10.0 · Unreleased
 
 - Review ticket ownership, shared allocations, external dependencies and independent restore evidence while preserving existing holds.
