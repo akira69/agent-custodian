@@ -101,3 +101,13 @@ Add an optional `dependency_reviews` array to a private version 1 queue profile.
 Both paths must be exact, distinct local `node_modules` directories. The source must be visible in the enrolled scan. Independently prepare the reference on the same platform and stop processes that use either tree before scanning. The comparison reads package manifests, npm lockfiles and installed package metadata. It checks file names, modes, contents, identities and safe internal link targets. It does not run npm or access a registry. Missing files, custom media, changed executables, nested repositories, workspace links and unsupported dependency inputs are reasons to hold.
 
 A copied executable can match a reference when its declared bin mapping and exact installed target explain the destination. An exact empty package-internal vendor marker can be annotated only where there is no applicable hold. A matching tree is `comparison_only` evidence. It receives no cleanup credit and supplies no action. Tree comparisons currently require a bounded Linux process-table check. Other platforms and accounts with incomplete visibility hold the comparison. Comparison reads share the scan hash budget and stop at the inventory limits.
+
+The optional ticket review groups observed allocation by filesystem, enrolled
+workspace and issue. Each observed filesystem identity counts once. Files
+shared by several groups appear once in a separate volume row. Equal content
+on two distinct inodes uses two allocations. Shared extent measurements outside
+the observed scan remain unknown.
+
+Ticket groups show dependencies, local holds and recovery coverage for review.
+Read the unknowns before interpreting any totals. Package cache and Docker
+estimates remain separate. Ticket review contributes zero approved savings.

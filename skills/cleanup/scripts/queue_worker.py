@@ -2,6 +2,7 @@
 
 import os
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import agent_cleanup
@@ -9,6 +10,7 @@ import checkout_evidence
 import multica_live
 import queue_git
 import run_archive
+import ticket_review
 import worker_release
 import worker_review
 import worker_roots
@@ -69,12 +71,14 @@ def scan(profile: dict) -> list:
         raise ValueError("Connection only. Set up worker folders on the selected Linux host for a live scan.")
     # Only publish findings once the same owner and runtime are still online.
     cache = profile.setdefault("_scan_cache", {})
-    for key in ("worker", "checkouts", "volumes"):
+    for key in ("worker", "checkouts", "volumes", "ticket_snapshot", "ticket_folders"):
         cache.pop(key, None)
     pending = {}
     rows = _scan(dict(profile, _scan_cache=pending), client)
     multica_setup.checked(run_archive.run_tool, pin)
     cache.update(pending)
+    if "_review_cache" in profile:
+        profile["_review_cache"].update({k: pending[k] for k in ("ticket_snapshot", "ticket_folders")})
     return rows
 
 
@@ -144,7 +148,9 @@ def _scan(profile, client):
                 row["reason"] = f'{row["name"]} · {row["comparison"]["state"]}. {decision}'
         evidence["summary"].update(nominated=len(rows), matching=sum(r["comparison"]["matches"] for r in rows),
                                    shallow=sum(r["comparison"]["shallow"] for r in rows))
+        profile["_scan_cache"].update(ticket_observations(profile, roots, jobs, evidence, checkouts))
         return rows
+    profile["_scan_cache"].update(ticket_observations(profile, roots, jobs, evidence, checkouts))
     if evidence["errors"] and len(jobs) > 64:
         groups = list(worker_review.groups(jobs))
         if groups:
@@ -180,6 +186,64 @@ def _scan(profile, client):
         rows.append(dict(_summary(row), filesystem_id=root["filesystem_id"],
                          volume_name=row["volume"], volume=root["filesystem_id"]))
     return rows
+
+
+def ticket_observations(profile, roots, jobs, evidence, checkouts):
+    """Reuse already pinned observations. No additional service requests."""
+    pin = profile.get("multica_connection", {})
+    workspace, runtime = pin.get("workspace_id"), pin.get("runtime_id")
+    host = roots[0].get("host") if roots else None
+    runs, receipts, folders, owners = [], [], {}, defaultdict(set)
+    foreign_paths = set()
+    folders_by_path = {r["path"]: r for r in checkouts.values()}
+    for job in jobs:
+        if not workspace or job.get("workspace_id") != workspace or not host:
+            continue
+        paths = [p["path"] for p in job["paths"]]
+        if not runtime or job.get("runtime_id") != runtime:
+            foreign_paths.update(paths)
+            continue
+        runs.append({
+            **{k: job.get(k) for k in ("run_id", "issue_id", "project_id", "issue", "status",
+                                       "issue_state", "completed_at")},
+            "workspace": workspace, "host": host, "paths": paths, "holds": job["reasons"],
+            "incomplete": job.get("incomplete", False),
+        })
+        for binding in job["paths"]:
+            path = binding["path"]
+            info = folders_by_path.get(path, {})
+            owners[path].add(job["run_id"])
+            match = next((m for part in reversed(Path(path).parts) if (m := ticket_review.TICKET.match(part))), None)
+            folder = folders.setdefault(path, {
+                "path": path, "volume": binding["filesystem_id"], "workspace": workspace, "host": host,
+                "holds": {"worker_owned"}, "issue_hint": match[1].upper() if match else None,
+                "work_type": "checkout" if info else "worker_scratch",
+            })
+            if (info.get("archive", {}).get("verified") is True
+                    and all(job.get(k) and info.get(k) == job[k] for k in ("run_id", "project_id", "issue_id"))):
+                folder["identity"] = binding["identity"]
+                receipts.append(dict(
+                    runs[-1], trusted=True, path=path, identity=binding["identity"],
+                    observed_at=evidence["captured_at"],
+                ))
+            if info.get("reasons"):
+                folder["holds"].add("checkout_dependencies_or_local_changes")
+            if info.get("incomplete"):
+                folder["holds"].add("incomplete_checkout")
+    for path, ids in owners.items():
+        if path in foreign_paths:
+            folders[path]["holds"].add("other_runtime_path")
+        if len(ids) == 1:
+            folders[path]["run_id"] = next(iter(ids))
+        else:
+            folders[path]["holds"].add("multiple_bound_runs")
+    return {
+        "ticket_snapshot": {"runs": runs, "receipts": receipts, "observations": {
+            "available": bool(workspace and runtime and host and evidence.get("revision")),
+            "complete": not evidence["errors"], "observed_at": evidence["captured_at"],
+        }},
+        "ticket_folders": folders,
+    }
 
 
 def activity(path):

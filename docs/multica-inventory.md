@@ -349,3 +349,12 @@ available independently.
 ## Orbit graphs and worker retirement
 
 The separately scoped Linux `queue orbit --root DIR --only ID` preview reports whether an exact worker retirement record is available. A matching issue, closed run or missing checkout does not establish who retired the exact checkout. The current worker provider does not issue a trusted retirement record that binds the run, account, workspace, path and mount. Worker-linked recommendations stay held. The existing Orbit preview and 15-minute approval remain separate, and the review does not modify worker data.
+
+The optional `ticket_review` in private queue reports explains which scratch
+paths have scoped ownership evidence. Full run IDs require a current, complete
+observation and a verified path binding on the pinned worker. Short IDs and
+folder labels are hints, and a label reused by multiple projects is a conflict.
+Offline reports preserve the local hints without inferring completion. Check
+the observation time, per-reason counts and holds before relying on a row.
+A completed issue can still have a writer, a protected working copy or an
+unreleased owner hold.

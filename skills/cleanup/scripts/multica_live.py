@@ -220,6 +220,11 @@ def _job(run, issues, roots, errors):
         job[key] = run.get(key) if _id(run.get(key)) else ""
         if not job[key]:
             errors.add("missing_" + key)
+    job["workspace_id"] = run.get("workspace_id") if _id(run.get("workspace_id")) else ""
+    # A successful run timestamp is advisory and never substitutes for issue state.
+    completed_at = run.get("completed_at")
+    if isinstance(completed_at, str) and re.fullmatch(r"[0-9][0-9T:.+Z-]{1,63}", completed_at):
+        job["completed_at"] = completed_at
     issue = issues.get(job["issue_id"], {})
     label = issue.get("identifier")
     job["issue"] = label if isinstance(label, str) and label.isprintable() else ""

@@ -137,6 +137,30 @@ class DirectoryArchive(unittest.TestCase):
         self.assertEqual(receipt["confirmed_reclaimed"], 0)
         self.assertEqual({p.name for p in f.restores.iterdir()}, {"exact", "portable"})
 
+    def test_restore_coverage_requires_source_bound_portable_drill(self):
+        f = self.fixture()
+        source = f.release(0)
+        peer = f.release(1)
+        (peer / "bin/python").write_bytes((source / "bin/python").read_bytes())
+        self.assertFalse(f.rows("archive-directory")[0]["retirement_eligible"])
+        f.publish()
+        peer.rename(f.parent / "peer-offline")
+
+        def coverage():
+            item = next(r for r in f.rows("restore-directory") if r["path"] == str(source))
+            proof = item["restore_coverage"]
+            self.assertEqual(item["independent_recovery"] == "verified", proof["independent"])
+            return proof
+
+        self.assertEqual(coverage()["state"], "catalog_match")
+        f.restore(source, "exact")
+        self.assertFalse(coverage()["independent"])
+        f.restore(source, "portable", portable=True)
+        self.assertTrue(coverage()["independent"])
+        self.assertIsNotNone(coverage()["verified_at"])
+        (source / "bin/python").write_text("different source")
+        self.assertEqual(coverage()["state"], "stale")
+
     def test_displaced_restore_stage_preserves_replacement(self):
         import directory_archive
 

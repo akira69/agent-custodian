@@ -212,3 +212,8 @@ During apply, a claim reserves the target against another client using the same 
 ---
 
 [Review a new plan](cleanup.md) · [Restore an archived run](archives.md#restore-a-run)
+
+For directory recovery coverage, restore each selected directory to a fresh
+private destination with sibling sources unavailable. Review the independent
+result for each receipt. A changed source requires a fresh preview. A drill
+does not change the directory retirement hold or grant removal approval.
