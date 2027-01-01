@@ -65,7 +65,7 @@ def retention(rows, keep_completed, min_days, now):
         boundaries[key] = stamps[min(keep_completed, len(stamps)) - 1]
     result = []
     for row, key, stamp, holds in observed:
-        reasons = holds
+        reasons = holds - {"worker_owned"}
         state = "hold"
         if not reasons:
             if stamp >= boundaries[key]:
@@ -79,7 +79,7 @@ def retention(rows, keep_completed, min_days, now):
                 else:
                     state, reasons = "hold", {"independent_recovery_unverified", "archive_review"}
         result.append({"path": row.get("path", ""), "filesystem_id": row.get("volume", ""),
-                       "state": state, "reasons": sorted(reasons), "completed_at": stamp,
+                       "state": state, "reasons": sorted(reasons | holds), "completed_at": stamp,
                        "allocated_bytes": row.get("unique_allocated_bytes")})
     return result
 
