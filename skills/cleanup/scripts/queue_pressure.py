@@ -9,8 +9,9 @@ from pathlib import Path
 
 import agent_cleanup
 import queue_core
+import ticket_review
 
-TICKET = re.compile(r"([A-Z][A-Z0-9]{0,15}-[0-9]{1,10})(?:[-_. ]|$)", re.IGNORECASE)
+TICKET = ticket_review.TICKET
 
 
 def coverage_gaps(items):
@@ -350,7 +351,25 @@ def augment(report, cache, profile, opts):
     report["volume_pressure"] = list(pressure(usage, volumes, opts, report["scanned_at"]))
     if report.get("space"):
         report["ticket_groups"] = local_groups(cache, cache.get("ticket_markers", ()))
-    else:
+    folders = {}
+    for marker, device in cache.get("ticket_markers", ()):
+        path = marker.parent
+        match = next((m for part in reversed(path.parts) if (m := TICKET.match(part))), None)
+        folder = folders.setdefault(str(path), {
+            "path": str(path), "volume": str(device), "issue_hint": match[1].upper() if match else None,
+            "holds": set(),
+        })
+        if marker.name != ".git":
+            folder["holds"].add("local_pin")
+    for path, folder in cache.get("ticket_folders", {}).items():
+        folders[path] = dict(folder, holds=set(folder["holds"]) | folders.get(path, {}).get("holds", set()))
+    if folders:
+        snapshot = cache.get("ticket_snapshot", {})
+        report["ticket_review"] = ticket_review.report(
+            list(folders.values()), snapshot.get("runs", ()),
+            dict(snapshot.get("observations", {}), now=report["scanned_at"]),
+        )
+    if not report.get("space"):
         report["ticket_groups"] = worker_groups(report, cache)
     if getattr(opts, "system_caches", False):
         report["system_caches"] = list(system_caches(profile["_state"], profile))

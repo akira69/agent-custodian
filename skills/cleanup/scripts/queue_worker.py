@@ -11,6 +11,7 @@ import queue_git
 import run_archive
 import worker_release
 import worker_review
+import ticket_review
 import worker_roots
 
 RELEASE_HOLD = "Multica has no independent current owner release bound to this run and checkout identity"
@@ -69,12 +70,14 @@ def scan(profile: dict) -> list:
         raise ValueError("Connection only. Set up worker folders on the selected Linux host for a live scan.")
     # Only publish findings once the same owner and runtime are still online.
     cache = profile.setdefault("_scan_cache", {})
-    for key in ("worker", "checkouts", "volumes"):
+    for key in ("worker", "checkouts", "volumes", "ticket_snapshot", "ticket_folders"):
         cache.pop(key, None)
     pending = {}
     rows = _scan(dict(profile, _scan_cache=pending), client)
     multica_setup.checked(run_archive.run_tool, pin)
     cache.update(pending)
+    if "_review_cache" in profile:
+        profile["_review_cache"].update({k: pending[k] for k in ("ticket_snapshot", "ticket_folders")})
     return rows
 
 
@@ -99,6 +102,7 @@ def _scan(profile, client):
 
         queue_archive.checkout_proofs(profile, checkouts)
     profile["_scan_cache"]["checkouts"] = checkouts
+    profile["_scan_cache"].update(ticket_observations(profile, roots, jobs, evidence, checkouts))
     profile["_scan_cache"]["volumes"] = {str(r["identity"][1]): r["filesystem_id"] for r in roots}
     if "_review_cache" in profile:
         usage = profile["_scan_cache"]["worker_usage"] = {}
@@ -180,6 +184,43 @@ def _scan(profile, client):
         rows.append(dict(_summary(row), filesystem_id=root["filesystem_id"],
                          volume_name=row["volume"], volume=root["filesystem_id"]))
     return rows
+
+
+def ticket_observations(profile, roots, jobs, evidence, checkouts):
+    """Reuse already pinned observations. No additional service requests."""
+    workspace = profile.get("multica_connection", {}).get("workspace_id")
+    host = roots[0].get("host") if roots else None
+    runs, folders = [], {}
+    folders_by_path = {r["path"]: r for r in checkouts.values()}
+    for job in jobs:
+        if not workspace or job.get("workspace_id") != workspace or not host:
+            continue
+        paths = [p["path"] for p in job["paths"]]
+        runs.append({
+            **{k: job.get(k) for k in ("run_id", "issue_id", "project_id", "issue", "status",
+                                       "issue_state", "completed_at")},
+            "workspace": workspace, "host": host, "paths": paths, "holds": job["reasons"],
+            "incomplete": job.get("incomplete", False),
+        })
+        for binding in job["paths"]:
+            path = binding["path"]
+            info = folders_by_path.get(path, {})
+            match = next((m for part in reversed(Path(path).parts) if (m := ticket_review.TICKET.match(part))), None)
+            folder = folders.setdefault(path, {
+                "path": path, "volume": binding["filesystem_id"], "workspace": workspace, "host": host,
+                "holds": {"worker_owned"}, "issue_hint": match[1].upper() if match else None,
+            })
+            if info.get("reasons"):
+                folder["holds"].add("checkout_dependencies_or_local_changes")
+            if info.get("incomplete"):
+                folder["holds"].add("incomplete_checkout")
+    return {
+        "ticket_snapshot": {"runs": runs, "observations": {
+            "available": bool(workspace and host and evidence.get("revision")),
+            "complete": not evidence["errors"], "observed_at": evidence["captured_at"],
+        }},
+        "ticket_folders": folders,
+    }
 
 
 def activity(path):
