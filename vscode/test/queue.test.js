@@ -277,6 +277,7 @@ test('directory restore previews keep destination choices in ID order and do not
 })
 
 test('pressure separates builder estimates from volume changes and warns about online workers',()=>{
+  assert.ok(api().pressureLines({claim_warning:"Check --claim-volume"}).includes("Check --claim-volume"))
   const lines=api().pressureLines({
     volume_pressure:[{filesystem_id:'disk', free_bytes:877395968,claim_min_bytes:5368709120,
       below_claim_minimum:true,claim_shortfall_bytes:4491313152,target_bytes:8589934592,headroom_bytes:-7712538624,shortfall_bytes:7712538624,free_delta_bytes:-1024}],

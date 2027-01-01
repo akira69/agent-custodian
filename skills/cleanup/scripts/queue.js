@@ -285,6 +285,7 @@ function reviewPages(target,rows,el,render) {
 
 function pressureLines(report) {
   const lines=[]
+  if (typeof report.claim_warning==='string') lines.push(report.claim_warning)
   const gib=n=>(n/1073741824).toFixed(2)+' GiB'
   for (const v of Array.isArray(report.volume_pressure)?report.volume_pressure:[]) {
     if (!v || !Number.isSafeInteger(v.free_bytes)) continue
@@ -295,7 +296,7 @@ function pressureLines(report) {
       (v.below_claim_minimum?' · Below threshold by '+v.claim_shortfall_bytes+' bytes. An online worker can reject work.':' · Disk minimum met. Other checks still apply.'))
     if (v.forecast) lines.push(forecastLine(v.forecast))
   }
-  if (report.multica_live && Array.isArray(report.volume_pressure) && !report.volume_pressure.some(v=>v?.claim_min_bytes!=null))
+  if (!report.claim_warning && report.multica_live && Array.isArray(report.volume_pressure) && !report.volume_pressure.some(v=>v?.claim_min_bytes!=null))
     lines.push('Multica claim minimum unknown. Online workers can still reject work. Set --multica-min-free.')
   if (Array.isArray(report.system_caches)) {
     lines.push('System cache estimates can overlap folder totals. No cleanup credit.')

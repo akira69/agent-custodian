@@ -1,5 +1,10 @@
 # Agent Custodian changelog
 
+## 1.11.1 · 2027-01-01
+
+- Warn when the requested worker disk minimum cannot be assigned to exactly one measured filesystem. Keep the scan available and list the measured IDs.
+- Index ticket evidence once per review and consolidate repeated hints while preserving conflicting owners, source receipts and active-run holds.
+
 ## 1.11.0 · 2027-01-01
 
 - Check build reuse and working proofs before packaging, preview completed-run retention and forecast disk pressure per filesystem.

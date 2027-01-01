@@ -67,7 +67,7 @@ def options(parser):
         "--target-free", type=threshold, help="desired free space, e.g. 8G for 8 GiB"
     )
     parser.add_argument("--previous", type=Path, help="private prior queue JSON for measured free-space changes")
-    parser.add_argument("--claim-volume", help="filesystem ID for the explicit worker claim threshold")
+    parser.add_argument("--claim-volume", help="filesystem ID for the worker threshold (required with multiple volumes)")
     parser.add_argument("--forecast-profile", type=Path, help="read forecasts for the matching private monitor profile")
 
 
@@ -310,6 +310,7 @@ def prior(path):
 def pressure(usage, volumes, opts, now):
     explicit_claim = getattr(opts, "multica_min_free", None)
     claim_volume = getattr(opts, "claim_volume", None)
+    claim_devices = [dev for dev in usage if claim_volume is None or volumes.get(dev, dev) == claim_volume]
     explicit_target = getattr(opts, "target_free", None)
     monitored = getattr(opts, "forecast_view", {})
     previous = getattr(opts, "pressure_prior", {})
@@ -325,7 +326,7 @@ def pressure(usage, volumes, opts, now):
         monitor = monitored.get((device, info.get("fsid"), info["capacity"]))
         forecast_volume, samples, claim, target = monitor or (None, [], None, None)
         origin = "monitor_profile" if claim is not None else None
-        if explicit_claim is not None and (claim_volume == fs or claim_volume is None and len(usage) == 1):
+        if explicit_claim is not None and len(claim_devices) == 1 and device == claim_devices[0]:
             claim = explicit_claim
             origin = "command_line"
         if explicit_target is not None:
@@ -427,6 +428,14 @@ def augment(report, cache, profile, opts):
     usage = dict(cache.get("usage", {}))
     usage.update(cache.get("worker_usage", {}))
     report["volume_pressure"] = list(pressure(usage, volumes, opts, report["scanned_at"]))
+    if getattr(opts, "multica_min_free", None) is not None:
+        rows = report["volume_pressure"]
+        if not any(row["claim_min_origin"] == "command_line" for row in rows):
+            ids = ", ".join(str(row["filesystem_id"]) for row in rows) or "none measured"
+            report["claim_warning"] = (
+                "Warning: --multica-min-free was not applied. Select one measured filesystem "
+                f"with --claim-volume. Filesystem IDs: {ids}."
+            )
     if report.get("space"):
         report["ticket_groups"] = local_groups(cache, cache.get("ticket_markers", ()))
     folders = {}
@@ -486,6 +495,8 @@ def lines(report):
     def gib(value):
         return f"{value / (1 << 30):.2f} GiB"
 
+    if report.get("claim_warning"):
+        yield report["claim_warning"]
     for volume in report.get("volume_pressure", []):
         free, target = volume["free_bytes"], volume["target_bytes"]
         delta = volume["free_delta_bytes"]
@@ -503,7 +514,7 @@ def lines(report):
         estimate = volume.get("forecast")
         if estimate:
             yield forecast_line(estimate)
-    if report.get("multica_live") and not any(v["claim_min_bytes"] is not None for v in report["volume_pressure"]):
+    if not report.get("claim_warning") and report.get("multica_live") and not any(v["claim_min_bytes"] is not None for v in report["volume_pressure"]):
         yield "Multica claim minimum unknown. Online workers can still reject work. Supply the worker threshold for its filesystem."
     if "system_caches" not in report:
         yield "System caches not checked. Add --system-caches for package and local Docker estimates."

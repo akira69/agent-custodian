@@ -6,6 +6,7 @@ from pathlib import Path
 
 MAX_AGE = 300
 RUN_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+SHORT_ID = re.compile(r"[0-9a-f]{8,12}")
 TICKET = re.compile(r"([A-Z][A-Z0-9]{0,15}-[0-9]{1,10})(?:[-_. ]|$)", re.IGNORECASE)
 
 
@@ -49,7 +50,7 @@ def resolve(folder, runs, receipts, observations):
         bound = path in record.get("paths", ())
         is_exact = run_id in full_ids and bound
         is_hint = (hint and hint.casefold() == (record.get("issue") or "").casefold()) or any(
-            run_id.startswith(part) for part in parts if re.fullmatch(r"[0-9a-f]{8,12}", part)
+            run_id.startswith(part) for part in parts if SHORT_ID.fullmatch(part)
         )
         if is_exact and complete and not record.get("incomplete"):
             confirmed.append(record)
@@ -107,11 +108,46 @@ def resolve(folder, runs, receipts, observations):
 
 
 def report(folders, runs, observations, receipts=()):
-    rows = [
-        {"path": folder["path"], "workspace": folder.get("workspace"),
-         "volume": folder.get("volume"), **resolve(folder, runs, receipts, observations)}
-        for folder in folders
-    ]
+    # Index possible matches only. resolve still checks scope, exact bindings and freshness.
+    by_path, by_receipt = defaultdict(list), defaultdict(list)
+    hints = defaultdict(lambda: defaultdict(list))
+    runs = list(runs)
+    for index, run in enumerate(runs):
+        scope = run.get("host"), run.get("workspace")
+        for path in run.get("paths", ()):
+            by_path[scope, path].append(index)
+        if run.get("issue"):
+            hints[scope, "issue", run["issue"].casefold()][_owner(run)].append(index)
+        run_id = run.get("run_id") or ""
+        for size in range(8, min(len(run_id), 12) + 1):
+            if not SHORT_ID.fullmatch(run_id[:size]):
+                break
+            hints[scope, "prefix", run_id[:size]][_owner(run)].append(index)
+    for receipt in receipts:
+        scope = receipt.get("host"), receipt.get("workspace")
+        by_receipt[scope, receipt.get("path")].append(receipt)
+
+    rows = []
+    for folder in folders:
+        path = folder["path"]
+        scope = folder.get("host"), folder.get("workspace")
+        matches = set(by_path.get((scope, path), ()))
+        keys = [(scope, "prefix", part) for part in Path(path).parts if SHORT_ID.fullmatch(part)]
+        if folder.get("issue_hint"):
+            keys.append((scope, "issue", folder["issue_hint"].casefold()))
+        # Keep every binding for lifecycle holds. Unbound hints only contribute
+        # a suggested owner, so keep the first per owner even on a busy ticket.
+        bound = matches.copy()
+        for key in keys:
+            for indices in hints.get(key, {}).values():
+                for index in indices:
+                    if index not in bound:
+                        matches.add(index)
+                        break
+        # Preserve input order when several observations identify the same owner.
+        candidates = (runs[i] for i in sorted(matches))
+        result = resolve(folder, candidates, by_receipt.get((scope, path), ()), observations)
+        rows.append({"path": path, "workspace": folder.get("workspace"), "volume": folder.get("volume"), **result})
     return {
         "rows": rows,
         "reasons": dict(Counter(reason for row in rows for reason in row["holds"])),

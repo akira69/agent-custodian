@@ -79,6 +79,30 @@ class Coverage(unittest.TestCase):
         expected = current["free_bytes"] - sample["free_bytes"] if sample["identity"] else None
         self.assertEqual(current["free_delta_bytes"], expected)
 
+    def test_claim_volume_requires_one_match_without_losing_the_review(self):
+        from types import SimpleNamespace
+        disk = {"free": 4 << 30, "capacity": 100 << 30, "fsid": 42}
+
+        def review(selector, names):
+            report = {"space": True, "items": [], "scanned_at": 10}
+            cache = {"usage": dict.fromkeys(names, disk), "volumes": names}
+            opts = SimpleNamespace(multica_min_free=5 << 30, claim_volume=selector)
+            queue_pressure.augment(report, cache, {}, opts)
+            return report
+
+        volumes = {"1": "root", "2": "data"}
+        for selector, names in [(None, volumes), ("typo", volumes), ("typo", {"1": "root"}),
+                                ("root", {"1": "root", "2": "root"}), (None, {})]:
+            result = review(selector, names)
+            self.assertIn("--claim-volume", result["claim_warning"])
+            self.assertIn(result["claim_warning"], list(queue_pressure.lines(result)))
+            self.assertEqual(len(result["volume_pressure"]), len(names))
+            self.assertTrue(all(v["claim_min_bytes"] is None for v in result["volume_pressure"]))
+        result = review("root", volumes)
+        self.assertNotIn("claim_warning", result)
+        self.assertEqual([v["can_claim_by_disk"] for v in result["volume_pressure"]], [False, None])
+        self.assertIn("--claim-volume", self.scan("--multica-min-free", "5G", "--claim-volume", "wrong-root")["claim_warning"])
+
     def test_distinct_units_and_claim_threshold(self):
         self.assertEqual(queue_pressure.threshold("4.7GB"), 4700000000)
         self.assertEqual(queue_pressure.threshold("5GiB"), 5 << 30)
