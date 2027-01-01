@@ -83,7 +83,40 @@ function distinctRoots(uris) {
   return selected
 }
 
-async function refresh(api, signal, mode = 'folder', onInventory) {
+const settingsKey = api => JSON.stringify(readSettings(api))
+
+async function reviewProgress(api, session, signal, ids, onInventory) {
+  if (!trusted(api) || session.settingsKey !== settingsKey(api) || signal.aborted) return
+  const settings = readSettings(api)
+  return api.window.withProgress({
+    location:api.ProgressLocation.Notification,title:'Measuring folders',cancellable:true
+  },async (progress,token)=>{
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    const listener = token.onCancellationRequested(cancel)
+    signal.addEventListener('abort',cancel,{once:true})
+    try {
+      if (token.isCancellationRequested || signal.aborted) return
+      const started = performance.now()
+      progress.report({message:'Opening folders…'})
+      const options = {
+        current:()=>trusted(api) && session.settingsKey === settingsKey(api),
+        settings,retainInventory:!!onInventory,onComplete:onInventory,
+        progress:(...counts)=>progress.report({message:progressMessage(...counts)})
+      }
+      const summary = ids ? await session.retry(ids,controller.signal,options) :
+        await session.resume(controller.signal,options)
+      if (controller.signal.aborted || !options.current() || summary.status === 'cancelled') return
+      require('./diagnostics').recordReview(api,started,summary)
+      return summary
+    } finally {
+      listener.dispose()
+      signal.removeEventListener('abort',cancel)
+    }
+  })
+}
+
+async function refresh(api, signal, mode = 'folder', onInventory, reviewSession) {
   const { window } = api
   if (!trusted(api)) throw new Error('Local desktop required')
   const agent = mode === 'agent' ? await pickAgent(api) : undefined
@@ -98,6 +131,20 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
     throw new Error('Invalid folder')
   }
   const roots = distinctRoots(picked)
+  if (mode === 'folder' && reviewSession) {
+    const {createSession} = require('./dist/scanSession')
+    const session = createSession(roots.map(uri=>uri.fsPath),settingsKey(api))
+    reviewSession.start(session)
+    const results = []
+    const summary = await reviewProgress(api,session,signal,undefined,(inventory,values)=>{
+      results.push({inventory,values,rows:folderRows(JSON.stringify(values)+'\n')})
+    })
+    if (!summary) return
+    if (summary.status !== 'complete' || results.length !== roots.length) return {review:summary}
+    const first = results[0]
+    onInventory?.(first.inventory,first.values,results)
+    return first.rows
+  }
   const options = readSettings(api)
   return window.withProgress({
     location: api.ProgressLocation.Notification, title: 'Measuring folder', cancellable: true
@@ -178,4 +225,4 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
   })
 }
 
-module.exports = { progressMessage, registerDiagnostics, refresh, measure, folderRows }
+module.exports = { progressMessage, registerDiagnostics, refresh, measure, folderRows, reviewProgress, settingsKey, trusted }

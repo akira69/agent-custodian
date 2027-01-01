@@ -48,6 +48,9 @@
       { "command": "agentCustodian.scanAgent", "title": "Agent Custodian · Scan Agent Storage", "icon": "$(hubot)" },
       { "command": "agentCustodian.showDiagnostics", "title": "Agent Custodian · Show Diagnostics" },
       { "command": "agentCustodian.copyDiagnostics", "title": "Agent Custodian · Copy Diagnostics" },
+      { "command": "agentCustodian.pauseScan", "title": "Agent Custodian · Pause Scan", "enablement": "isWorkspaceTrusted && !remoteName && !isWeb" },
+      { "command": "agentCustodian.resumeScan", "title": "Agent Custodian · Resume Scan", "enablement": "isWorkspaceTrusted && !remoteName && !isWeb" },
+      { "command": "agentCustodian.retrySkipped", "title": "Agent Custodian · Retry Skipped Projects", "enablement": "isWorkspaceTrusted && !remoteName && !isWeb" },
       { "command": "agentCustodian.refreshFolder", "title": "Agent Custodian · Scan Folder", "icon": "$(refresh)" },
       { "command": "agentCustodian.showReport", "title": "Agent Custodian · Show Report" },
       { "command": "agentCustodian.showQueue", "title": "Agent Custodian · Show Cleanup Review" },
@@ -63,7 +66,10 @@
       "view/title": [
         { "command": "agentCustodian.dashboard", "when": "view == agentCustodian.report", "group": "navigation@3" },
         { "command": "agentCustodian.scanAgent", "when": "view == agentCustodian.report", "group": "navigation@2" },
-        { "command": "agentCustodian.refreshFolder", "when": "view == agentCustodian.report", "group": "navigation" }
+        { "command": "agentCustodian.pauseScan", "title": "Agent Custodian · Pause Scan", "enablement": "isWorkspaceTrusted && !remoteName && !isWeb" },
+      { "command": "agentCustodian.resumeScan", "title": "Agent Custodian · Resume Scan", "enablement": "isWorkspaceTrusted && !remoteName && !isWeb" },
+      { "command": "agentCustodian.retrySkipped", "title": "Agent Custodian · Retry Skipped Projects", "enablement": "isWorkspaceTrusted && !remoteName && !isWeb" },
+      { "command": "agentCustodian.refreshFolder", "when": "view == agentCustodian.report", "group": "navigation" }
       ]
     },
     "viewsWelcome": [

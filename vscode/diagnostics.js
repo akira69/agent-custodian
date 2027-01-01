@@ -32,6 +32,15 @@ function record(api, stage, outcome, started, count, error, reasonCounts) {
   return latest
 }
 
+function recordReview(api, started, summary) {
+  const reasons = {}
+  for (const {reason} of summary.gaps) {
+    if (details.includes(reason)) reasons[reason] = (reasons[reason] ?? 0) + 1
+  }
+  if (summary.limited) reasons.too_large ??= 1
+  return record(api,'scanning',summary.status,started,summary.attempted,undefined,reasons)
+}
+
 async function display(api, action, text) {
   if (!text) return api.window.showInformationMessage('No scan diagnostics yet. Run Scan Folder first.')
   if (action === show) {
@@ -59,4 +68,4 @@ async function warn(api, message, text) {
   if (action === show || action === copy) await display(api, action, text)
 }
 
-module.exports = { record, warn, registerDiagnostics }
+module.exports = { record, recordReview, warn, registerDiagnostics }

@@ -9,6 +9,20 @@ function size(bytes) {
   while (bytes >= 1024 && n < units.length - 1) { bytes /= 1024; n++ }
   return bytes.toLocaleString(undefined, {maximumFractionDigits: 2}) + ' ' + units[n]
 }
+function reviewTotals(summary) {
+  const projects = summary.units.filter(unit=>unit.path!=='.')
+  const measured = projects.filter(unit=>unit.values && !unit.incomplete).length
+  const seconds = Math.max(0,Math.round((summary.finishedAt-summary.startedAt)/1000))
+  return [
+    measured.toLocaleString()+' of '+projects.length.toLocaleString()+' projects measured'+
+      (summary.status === 'paused' || summary.limited ? ' among projects found so far' : ''),
+    size(summary.measuredBytes)+' measured · '+summary.measuredFiles.toLocaleString()+' files',
+    summary.attempted.toLocaleString()+' entries checked in the last pass · '+seconds+'s since start',
+    summary.retries.toLocaleString()+' retries · '+(summary.gaps.length + summary.gapOverflow).toLocaleString()+' gaps',
+    ...(summary.reused ? [summary.reused.toLocaleString()+' earlier observations retained'] : [])
+  ]
+}
+
 const delta = n => n ? (n>0?'+':'−')+size(Math.abs(n)) : 'No change'
 
 // Match both location and directory identity. Only aggregate counters survive reload.
@@ -289,4 +303,4 @@ function dashboard(index,values,samples) {
 `}
   return render(fields)
 }
-module.exports={history,changes,dashboard,queueDashboard,size,delta,date}
+module.exports={reviewTotals,history,changes,dashboard,queueDashboard,size,delta,date}
