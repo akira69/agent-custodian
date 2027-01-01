@@ -11,7 +11,8 @@ const {scan} = require(path.join(extension,'dist','scanner'))
 const {Inventory} = require(path.join(extension,'dist','inventory'))
 
 function fixture(t) {
-  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-live-')))
+  // Match fs.promises.realpath in the scanner, including Windows short-name expansion.
+  const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-live-')))
   t.after(()=>fs.rmSync(scratch,{recursive:true,force:true}))
   const root = path.join(scratch,'Selected')
   const child = path.join(root,'Build')
@@ -33,7 +34,10 @@ for (const operation of ['create','rename','delete','deny']) {
   test('live ' + operation + ' preserves quiet rescan totals', async t => {
     const {root,child,old} = fixture(t)
     const control = await measurement(root)
-    assert.equal((await control.result)[0],1)
+    const totals = await control.result.catch(error => {
+      assert.fail('Quiet control failed with ' + error.message + ' (' + error.detail + ')')
+    })
+    assert.equal(totals[0],1)
     assert.ok(control.index.scannedAt)
     const read = fs.Dir.prototype.read
     let changed = false
