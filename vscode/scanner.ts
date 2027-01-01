@@ -201,6 +201,9 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     parent?: Directory, inheritDigest = false, ancestor?: Ancestor): Promise<boolean> {
     if (!review) return measure(path,before,depth,group,parent,inheritDigest,ancestor)
     const snapshot = [files,folders,skipped,bytes,...totals]
+    const gapLength = review.gaps.length
+    const gapOverflow = review.gapOverflow
+    const gapPathBytes = review.gapPathBytes
     let stat = before
     for (let attempts = 1; ; attempts++) {
       try {
@@ -213,6 +216,9 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         abandon(reason)
         ;[files,folders,skipped,bytes] = snapshot
         for (let i = 0; i < totals.length; i++) totals[i] = snapshot[i+4]
+        review.gaps.length = gapLength
+        review.gapOverflow = gapOverflow
+        review.gapPathBytes = gapPathBytes
         if (reason !== 'denied' && attempts <= 2 && review.retries < 64) {
           await delay(attempts === 1 ? 50 : 200, undefined, {signal})
           stat = await revalidate(path,before,ancestor)
@@ -241,9 +247,12 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         throw Object.assign(new Error('missing'), {code:'ENOENT',detail:'missing',unit:ancestor.path})
       }
     }
-    async function verifyUnit() {
+    async function verifyUnit(opened = false) {
       try { await verify(path,before) } catch (error) {
         missingUnit(error)
+        if (opened && review && ancestor && systemDetail((error as NodeJS.ErrnoException).code) === 'denied') {
+          throw Object.assign(error as Error, {detail:'denied',unit:path})
+        }
         if ((error as {detail?: string}).detail !== 'metadata') throw error
         throw Object.assign(changed('metadata'), {unit:path})
       }
@@ -258,7 +267,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
       return false
     }
     try {
-      await verifyUnit()
+      await verifyUnit(true)
       if (depth) folders++
       if (count() === 1) report()
       const detail = inventory?.enter(path, before, group, parent)
@@ -338,7 +347,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         }
         if (count() === 1) report()
       }
-      await verifyUnit()
+      await verifyUnit(true)
       if (inventory && detail) {
         detail.runMarkers = {ready:detail.ready,shared:detail.shared,active:detail.active}
         detail.fingerprint = digest?.digest("hex")

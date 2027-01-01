@@ -134,6 +134,7 @@ function register(api, context, refresh) {
 
   if (refresh) {
     async function run(mode) {
+      const previous = panel.summary()
       clear()
       const request = new AbortController()
       pending = request
@@ -146,7 +147,7 @@ function register(api, context, refresh) {
         })
         if (pending !== request || !result || !workspace.isTrusted || api.env.remoteName ||
             api.env.uiKind !== api.UIKind.Desktop) return
-        panel.set(result, inventory, values, scans)
+        panel.set(result, inventory, values, scans, inventory ? undefined : previous)
         changes.fire(undefined)
         return commands.executeCommand('agentCustodian.report.focus')
       } catch {

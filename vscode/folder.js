@@ -122,6 +122,8 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
         let inventory = new Inventory(uri.fsPath,agent?.agent,options)
         const firstGap = review?.gaps.length
         const retries = review?.retries
+        const gapPathBytes = review?.gapPathBytes
+        const gapOverflow = review?.gapOverflow
         const values = await scan(uri.fsPath, async () => {
           if (!current() || controller.signal.aborted) return false
           stage = 'scanning'
@@ -129,10 +131,24 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
         }, controller.signal, 30000, (count, seconds, rate, bytes) => {
           entries = completed + count
           progress.report({ message: prefix + progressMessage(count, seconds, rate, bytes) })
-        }, inventory, false, 1_000_000 - completed, review)
+        }, inventory, false, 1_000_000 - completed, review).catch(error => {
+          if (!review || roots.length === 1 || !['identity_unavailable','identity_changed','redirected'].includes(error.detail)) throw error
+          review.advisoryOnly = true
+          review.gaps.length = firstGap
+          review.gapPathBytes = gapPathBytes
+          review.gapOverflow = gapOverflow
+          const counts = review.reasonCounts ??= {}
+          counts[error.detail] = (counts[error.detail] ?? 0) + 1
+          inventory = undefined
+          return undefined
+        })
         if (review?.advisoryOnly) inventory = undefined
         if (review) entries = review.attempted
         if (!current() || controller.signal.aborted) return
+        if (!values) {
+          results.push({failure:'Folder identity could not be verified'})
+          continue
+        }
         const rows = folderRows(JSON.stringify(values) + '\n')
         results.push({inventory,values,rows,firstGap,lastGap:review?.gaps.length,
           retries:review ? review.retries - retries : 0})
