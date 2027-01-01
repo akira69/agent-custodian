@@ -32,7 +32,7 @@ jobs:
       contents: read
       id-token: write
     env:
-      VERSION: '1.9.0'
+      VERSION: '1.10.0'
       VSIX_SHA256: 3bddcea811c6778356917ffc3074e37e0eeb47c7ccee0d73c88aa10c5ddd721e
       EXTENSION: agent-custodian
     steps:

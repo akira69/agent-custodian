@@ -1,5 +1,9 @@
 # Agent Custodian changelog
 
+## 1.10.0 · Unreleased
+
+- Review ticket ownership, shared allocations, external dependencies and independent restore evidence while preserving existing holds.
+
 ## 1.9.0 · Unreleased
 
 - Pause and resume local reviews in memory. Retry affected projects and keep incomplete measurements separate from cleanup and trends.
