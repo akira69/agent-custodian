@@ -113,3 +113,14 @@ test('a denied directory read closes the handle and other I/O errors still stop 
   await assert.rejects(scan(root,yes,signal),{code})
   assert.equal(closed,2)
 })
+
+test('stops at the scan limit, includes skipped entries and never publishes a truncated inventory', async t => {
+  const dir = tree(t)
+  for (const name of ['.git','a','b']) fs.writeFileSync(path.join(dir,name),'x')
+  const {Inventory} = require('../dist/inventory')
+  const inventory = new Inventory(dir)
+  await assert.rejects(scan(dir,yes,signal,30000,undefined,inventory,false,2),
+    e=>e.message==='too_large' && e.entries===2 && e.limit===2)
+  assert.ok(!inventory.scannedAt)
+  assert.equal((await scan(dir,yes,signal,30000,undefined,undefined,false,3))[0],2)
+})

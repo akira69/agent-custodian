@@ -9,6 +9,7 @@ from pathlib import Path
 
 import queue_accounting
 import queue_core
+import queue_pressure
 import storage_review
 from queue_disk import UNCERTAIN, _Storage
 from queue_disk_policy import ERRORS, HOLDS, MODELS, VM, Policy, in_repository, row
@@ -136,6 +137,7 @@ class SpaceStorage(_Storage):
                         status="investigate",
                         reason=f"Older {name}. Verify the installed version, pins and download availability.",
                     )
+        stopped = any(r["kind"] == "scan-limit" for r in items)
         for item in items:
             if item["kind"] == "duplicate":
                 copies = [Path(p) for p in item["paths"]]
@@ -151,6 +153,9 @@ class SpaceStorage(_Storage):
             if item["kind"] not in {"cache-review", "older-package"}:
                 continue
             path = Path(item["path"])
+            if stopped:
+                item.update(status="keep", reason="Incomplete scan. Review a smaller folder.")
+                continue
             if item.get("hardlinks") or any(
                 path.is_relative_to(p) or p.is_relative_to(path) for p in self.holds
             ):
@@ -266,20 +271,18 @@ def scan(opts, state):
     totals["duplicate_bytes"] = sum(r.get("duplicate_bytes", 0) for r in items)
     for fs, usage in cache.get("usage", {}).items():
         if fs in totals["volumes"]:
-            totals["volumes"][fs].update(usage)
+            totals["volumes"][fs].update(free=usage["free"], capacity=usage["capacity"])
     now = time.time()
     partial = storage.policy.dependency_gap or any(
         i["kind"] == "unverified" for i in items
     )
-    error = (
-        "Some entries or hashes were unavailable. Check unknown findings."
-        if partial
-        else ""
-    )
+    gaps = queue_pressure.coverage_gaps(items)
+    error = queue_pressure.gap_summary(gaps) if partial else ""
     report = {
         "version": 1,
         "advisory": True,
         "space": True,
+        "coverage_gaps": gaps,
         "profile": "Space review",
         "roots": profile["roots"],
         "github": False,
@@ -297,6 +300,7 @@ def scan(opts, state):
     report["review"] = queue_accounting.review(items, report["sources"], cache, partial)
     totals["review"] = queue_accounting.summarize(report["review"])
     report["storage_review"] = storage_review.build(report, profile, cache)
+    queue_pressure.augment(report, cache, profile, opts)
     return report
 
 
@@ -321,7 +325,7 @@ def summary(report):
         "Read only. Estimates may overlap. Verify dependencies and recovery before cleanup."
     )
     if report["partial"]:
-        print(report["sources"]["disk"]["error"], file=sys.stderr)
+        print(review.safe(report["sources"]["disk"]["error"]), file=sys.stderr)
     if not report["items"]:
         print(
             "No measured files in these locations. Use --root DIR to inspect another folder."

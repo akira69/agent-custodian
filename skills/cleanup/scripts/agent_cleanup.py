@@ -214,9 +214,9 @@ def du(path, *, logical=False) -> int:
 
 
 def human(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(n) < 1024 or unit == "TB":
-            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(n) < 1024 or unit == "TiB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KiB") else f"{n:.1f} {unit}"
         n /= 1024
     return str(n)
 
@@ -264,6 +264,7 @@ def tree_stamp(path: Path, skip=frozenset(), limit=TREE_LIMIT, *, inventory=None
                     total += info.st_size
                 count += 1
                 if count > limit:
+                    print(review.safe(f"Folder too large: {path} exceeds {limit} entries. Review smaller subfolders."), file=sys.stderr)
                     return newest, count, False
     except OSError:
         return newest, count, False
@@ -805,7 +806,10 @@ def deep_fingerprint(p: Path, *, inventory=None):
         while stack:
             current = stack.pop()
             count += 1
-            if count > TREE_LIMIT or (os.name == "nt" and reparse(current)):
+            if count > TREE_LIMIT:
+                print(review.safe(f"Folder too large: {p} exceeds {TREE_LIMIT} entries. Review smaller subfolders."), file=sys.stderr)
+                return None
+            if os.name == "nt" and reparse(current):
                 return None
             if inventory is not None and (current.name in MARKERS or current.name == ".git"):
                 return None
@@ -990,8 +994,9 @@ def cache_items(only=None):
             for line in p.stdout.splitlines():
                 kind, _, rec = line.partition("\t")
                 if kind == "Build Cache":
-                    m = re.match(r"([\d.]+)\s*([kKMGT]?B)", rec)
-                    size = parse_size(m.group(1) + m.group(2).upper()[0]) if m and m.group(2) != "B" else 0
+                    size = docker_estimate(rec)
+                    if size is None:
+                        continue
                     out.append(item("cache", "REMOVE", "", "docker build cache; `docker builder prune -f`",
                                     size=size, name="docker", command=[docker, "builder", "prune", "-f"],
                                     fingerprint=server.stdout.strip()))
@@ -1781,11 +1786,17 @@ def remove_many(paths, success):
     return ApplyResult(success)
 
 
+def docker_estimate(text):
+    # The reclaimable field may include a parenthesized percentage.
+    return docker_reclaimed("Total: " + text.partition("(")[0].strip())
+
+
 def docker_reclaimed(output):
     # Docker reports SI sizes. Only accept an explicit final total.
     match = re.search(r"(?im)^(?:Total reclaimed space|Total):[ \t]*(\d{1,16}(?:\.\d+)?)\s*([KMGT]?)B\s*\Z", output)
     if match:
-        return int(float(match[1]) * 1000 ** "_KMGT".index(match[2].upper() or "_"))
+        from decimal import Decimal
+        return int(Decimal(match[1]) * 1000 ** "_KMGT".index(match[2].upper() or "_"))
     return None
 
 
@@ -1857,7 +1868,7 @@ def execute(i, opts):
                 amount = docker_reclaimed(p.stdout)
                 if amount is None:
                     return ApplyResult(message + "; reclaimed space unknown, excluded from total")
-                return ApplyResult(message + f"; Docker reported {human(amount)} reclaimed", amount)
+                return ApplyResult(message + f"; Docker reported {amount / 1e9:g} GB ({human(amount)}) reclaimed", amount)
             return ApplyResult(message)
         return remove_many(Path(path).iterdir(), "emptied")
     if k in ("agent-data", "trash"):

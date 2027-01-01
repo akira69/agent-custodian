@@ -275,3 +275,21 @@ test('directory restore previews keep destination choices in ID order and do not
     ' --id '+first.id+' --id '+second.id+' --destination "$DESTINATION_1" --destination "$DESTINATION_2"'
   ])
 })
+
+test('pressure separates builder estimates from volume changes and warns about online workers',()=>{
+  const lines=api().pressureLines({
+    volume_pressure:[{filesystem_id:'disk', free_bytes:877395968,claim_min_bytes:5368709120,
+      below_claim_minimum:true,claim_shortfall_bytes:4491313152,target_bytes:8589934592,headroom_bytes:-7712538624,shortfall_bytes:7712538624,free_delta_bytes:-1024}],
+    system_caches:[{provider:'Docker builder',bytes:4700000000,filesystem_id:'disk',reason:'estimate'}],
+    ticket_groups:[{ticket:'IT-506',checkouts:370,verified_restores:2,pins:3,shared_objects:null,
+      filesystem_id:'disk',shared_bytes:0,allocated_bytes:1024,dependency_edges:1,source:'worker'}]
+  }).join(' ')
+  assert.match(lines,/4.70 GB/)
+  assert.match(lines,/4.38 GiB/)
+  assert.match(lines,/5.00 GiB/)
+  assert.match(lines,/online/)
+  assert.match(lines,/4491313152 bytes/)
+  assert.match(lines,/IT-506/)
+  assert.match(lines,/2\/370/)
+  assert.match(lines,/-1024/)
+})

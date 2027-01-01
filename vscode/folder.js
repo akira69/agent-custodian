@@ -102,7 +102,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
   return window.withProgress({
     location: api.ProgressLocation.Notification, title: 'Measuring folder', cancellable: true
   }, async (progress, token) => {
-    let stage = 'opening'
+    let stage = 'opening', activeRoot
     let entries = 0, completed = 0
     const started = performance.now()
     const controller = new AbortController()
@@ -114,6 +114,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
       progress.report({ message: 'Opening folder…' })
       const results = []
       for (const uri of roots) {
+        activeRoot = uri
         stage = 'opening'
         completed = entries
         const prefix = roots.length>1 ? (results.length+1)+'/'+roots.length+' · ' : ''
@@ -125,7 +126,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
         }, controller.signal, 30000, (count, seconds, rate, bytes) => {
           entries = completed + count
           progress.report({ message: prefix + progressMessage(count, seconds, rate, bytes) })
-        }, inventory)
+        }, inventory, false, 1_000_000 - completed)
         if (!current() || controller.signal.aborted) return
         const rows = folderRows(JSON.stringify(values) + '\n')
         results.push({inventory,values,rows})
@@ -136,12 +137,14 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
       return first.rows
     } catch (error) {
       if (!current() || controller.signal.aborted || error.message === 'cancelled') return
+      const count = Number.isSafeInteger(error.entries) ? error.entries : entries - completed
       const reasons = new Map([
+        ['too_large', 'Folder selection too large for one scan. Reached the 1,000,000 entry limit. Scan smaller subfolders separately.'],
         ['changed', 'Folder identity or metadata changed, or a link was detected. Choose a stable local project.'],
         ['overflow', 'The measured size exceeds the supported range. Choose a smaller folder.'],
         ['open', 'Cannot open this folder. Choose an accessible local folder outside links or synced placeholders.'],
         ['Unsupported folder', 'Choose a local project folder below the drive root.'],
-        ['idle', 'No scan progress for 30 seconds. Try a smaller local subfolder.'],
+        ['idle', 'Scan timed out after 30 seconds without progress ('+count.toLocaleString()+' entries checked). Try a smaller local subfolder.'],
         ['measurement', 'A directory changed or could not be measured. Pause writes or try a smaller subfolder.']
       ])
       const code = reasons.has(error.message) ? error.message : 'unexpected'
@@ -149,6 +152,8 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
       const text = record(api, stage, code, started, entries, error)
       let reason = reasons.get(code) || 'Could not measure this local folder.'
       if (['EPERM','EACCES'].includes(error.code)) reason = 'Folder access denied. Choose a folder you have permission to read.'
+      if (['ENOMEM','EMFILE','ENFILE'].includes(error.code)) reason = 'Scan hit a memory or open-file limit. Close other work or scan a smaller folder.'
+      if (roots.length > 1) reason = 'Folder '+(roots.indexOf(activeRoot)+1)+' of '+roots.length+'. '+reason
       if (error.code === 'ENOENT') reason = 'A folder or file disappeared. Retry on a stable local project.'
       // An undismissed warning must not keep the progress notification running.
       void warn(api, app + ' · ' + reason, text)

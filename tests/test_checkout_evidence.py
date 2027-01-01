@@ -65,6 +65,15 @@ class Checkout(unittest.TestCase):
         results = evidence.inspect(jobs, queue_git.WorkerGit(self.profile), self.activity)
         return {Path(row["path"]).name: row for row in results.values()}
 
+    def test_limit_reason(self):
+        jobs = [self.job(self.a)]
+        with patch.object(evidence, "MAX_ENTRIES", 1, create=True):
+            rows = evidence.inspect(jobs, queue_git.WorkerGit(self.profile), self.activity)
+        self.assertFalse(rows)
+        self.assertTrue(jobs[0]["incomplete"])
+        self.assertIn("too large", " ".join(jobs[0]["reasons"]))
+        self.activity.assert_not_called()
+
     def test_transitive_alternate(self):
         git(self.root, "clone", "-q", "--shared", str(self.a), str(self.b))
         git(self.root, "clone", "-q", "--shared", str(self.b), str(self.c))

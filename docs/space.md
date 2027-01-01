@@ -28,6 +28,28 @@ python3 -B "$S" queue space --root "$HOME/Downloads" --min-size 50M --hash-budge
 
 The scan compares same-size files of at least 100 MiB by fresh SHA-256, with a 32 GiB read budget by default. Unverified candidates are reported separately. The walker skips sensitive names, symlinks and nested filesystem boundaries. A root must be a real directory. Each inode counts once. Cache estimates and extra copies can overlap, and shared blocks or snapshots can reduce the physical space recovered. Keep virtual disks and Git packs intact. Equal contents alone cannot establish whether a file is needed. Space reports never generate removal commands.
 
+## Diagnose low disk space
+
+Both `queue space` and `queue scan` keep system cache estimates separate from the folders you selected. Add `--system-caches` only when standard local package cache directories and the Linux Docker socket are in scope. The check reads standard locations in your home folder, so custom package manager paths can be missing. It queries the local Docker daemon for its data location and reported build-cache estimate. A missing or unverified provider is never cleanup credit. Neither estimate grants approval. A cache can already be in the folder total.
+
+Use the claim minimum configured for the affected Multica worker and a free-space target for that volume. An online worker can still refuse claims below its minimum. The following example assumes a 5 GiB minimum and an 8 GiB target. Specify the actual minimum because a heartbeat does not supply that value. Use `--volume ID` to focus the pressure review when a scan covers multiple volumes.
+
+```sh
+umask 077
+python3 -B "$S" queue space --root "$HOME/.cache" --system-caches \
+  --multica-min-free 5GiB --target-free 8GiB --json > "$HOME/space-before.json"
+python3 -B "$S" queue space --root "$HOME/.cache" --system-caches \
+  --multica-min-free 5GiB --target-free 8GiB --previous "$HOME/space-before.json"
+```
+
+Use a fresh private file outside the scanned roots. Only compare trusted reports. Thresholds accept decimal GB or binary GiB. A bare G means GiB. The measured free-space change includes other writes and deletions across the volume. It requires the same Linux boot, device, filesystem identifier and capacity, and observations no more than seven days apart. Missing evidence leaves the change unknown. Previous reports are limited to 32 MiB and cannot supply approvals.
+
+A space scan groups ticket-shaped paths such as `ABC-123-build` by label and volume, counting Git markers and local pins without entering Git metadata. A live worker scan groups enrolled evidence by issue, counts runs with holds, and reports observed shared Git object files, dependency edges and verified checkout restores. The inventory counts each file identity once. A catalog match alone cannot establish recovery. Groups are for review only. Unknown data, uninspected checkouts and partial scans cannot support a cleanup estimate.
+
+## If a scan stops
+
+Check the affected directory and reason in the terminal, the dashboard coverage section or `coverage_gaps` in private JSON. Split large scopes into smaller authorized subfolders. The queue walker checks a default budget of 200,000 entries across the selected roots, 128 levels, 10,000 findings during discovery and 120 seconds between the start of discovery and a progress check. A blocked operating system call can take longer. Duplicate hashing has a separate byte budget. The walker stops at the first exhausted limit and reports the affected root and any remaining unstarted roots. Results from a partial walk are incomplete. A failed monitor observation leaves its prior baseline intact.
+
 ## Selective Orbit cache cleanup on Linux
 
 Run the preview as the account that owns the indexes. Give it existing checkout parents and exclude protected project names. Use one or more `--only` flags to narrow a second preview to specific IDs.

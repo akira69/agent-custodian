@@ -45,6 +45,14 @@ class ScheduledReview(unittest.TestCase):
             code = queue_cli.command(opts, self.state)
         return code, json.loads(output.getvalue()), errors.getvalue()
 
+    def test_limit_reason(self):
+        with patch.object(scheduled_review, "MAX_ENTRIES", 0):
+            code, report, error = self.invoke()
+        self.assertEqual(code, 1)
+        self.assertEqual(report["monitor"]["coverage"]["reason"], "folder_too_large")
+        self.assertIn("too large", error)
+        self.assertNotIn(str(self.roots), error)
+
     def test_no_mutation_or_network(self):
         forbidden = ("subprocess.Popen", "socket.create_connection", "queue_core._collect",
                      "queue_core._review", "queue_core._apply", "queue_archive.scan",

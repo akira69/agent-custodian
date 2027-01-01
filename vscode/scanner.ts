@@ -39,7 +39,7 @@ function stable(a: BigIntStats, b: BigIntStats) {
 
 export async function scan(folder: string, canStart: () => Promise<boolean>, signal: AbortSignal,
   timeout = 30000, progress: (count: number, seconds: number, entriesPerSecond: number, bytes: number) => void = () => {},
-  inventory?: Inventory, fingerprint = false) {
+  inventory?: Inventory, fingerprint = false, limit = 1_000_000) {
   if (signal.aborted) throw new Error('Unsupported folder')
   const {root, parts} = selection(folder)
   const totals = [0, 0, 0, 0]
@@ -139,6 +139,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         const item = await dir.read().catch(error => denied(error, path))
         check()
         if (!item) break
+        if (count() >= limit) throw new Error('too_large')
         const key = item.name.toLowerCase()
         // Observe protection markers even when the caller filters them out.
         if (detail) {
@@ -227,9 +228,9 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     return await Promise.race([run(), interrupted])
   } catch (err) {
     const error = err as NodeJS.ErrnoException
-    const reason = ['idle','cancelled','changed','overflow'].includes(error.message)
+    const reason = ['idle','cancelled','changed','overflow','too_large'].includes(error.message)
       ? error.message : stage
-    throw Object.assign(new Error(reason), {code: error.code, entries: count(),
+    throw Object.assign(new Error(reason), {code: error.code, entries: count(), limit,
       idleMs: Math.round(performance.now() - lastActivity)})
   } finally {
     finished = true

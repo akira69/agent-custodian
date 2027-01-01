@@ -271,7 +271,36 @@ function reviewPages(target,rows,el,render) {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = {groups,totals,selection,guidance,storageReview,projectReview,reviewPages,capacityLines,checkoutLines,monitorLines}
+function pressureLines(report) {
+  const lines=[]
+  const gib=n=>(n/1073741824).toFixed(2)+' GiB'
+  for (const v of Array.isArray(report.volume_pressure)?report.volume_pressure:[]) {
+    if (!v || !Number.isSafeInteger(v.free_bytes)) continue
+    lines.push('Volume '+v.filesystem_id+' · '+gib(v.free_bytes)+' free ('+v.free_bytes+' bytes)'+
+      (v.target_bytes?' · target '+gib(v.target_bytes)+' · headroom '+gib(v.headroom_bytes)+' · shortfall '+gib(v.shortfall_bytes):'')+
+      ' · measured change '+(Number.isSafeInteger(v.free_delta_bytes)?v.free_delta_bytes+' bytes':'unknown'))
+    if (Number.isSafeInteger(v.claim_min_bytes)) lines.push('Multica claim minimum '+gib(v.claim_min_bytes)+
+      (v.below_claim_minimum?' · Below threshold by '+v.claim_shortfall_bytes+' bytes. An online worker can reject work.':' · Disk minimum met. Other checks still apply.'))
+  }
+  if (report.multica_live && Array.isArray(report.volume_pressure) && !report.volume_pressure.some(v=>v?.claim_min_bytes!=null))
+    lines.push('Multica claim minimum unknown. Online workers can still reject work. Set --multica-min-free.')
+  if (Array.isArray(report.system_caches)) {
+    lines.push('System cache estimates can overlap folder totals. No cleanup credit.')
+    for (const row of report.system_caches) if (row) lines.push((row.filesystem_id||'Volume unknown')+' · '+
+      row.provider+' · '+(Number.isSafeInteger(row.bytes)?(row.bytes/1e9).toFixed(2)+' GB / '+gib(row.bytes)+' ('+row.bytes+' bytes)':'unknown')+
+      ' · '+(row.path||'')+' · '+row.reason)
+  } else if (report.volume_pressure) lines.push('System caches not checked. Add --system-caches to include package and local Docker estimates.')
+  for (const row of Array.isArray(report.ticket_groups)?report.ticket_groups:[]) {
+    if (!row || !Number.isSafeInteger(row.checkouts)) continue
+    lines.push(row.ticket+' · '+row.source+' · '+row.filesystem_id+' · '+gib(row.allocated_bytes)+' observed · '+
+      gib(row.shared_bytes)+' shared · shared object files '+(row.shared_objects??'unknown')+
+      ' · '+row.dependency_edges+' dependency edges · '+(row.pins??'unknown')+' pins · '+row.verified_restores+'/'+row.checkouts+
+      ' checkout restores verified · no cleanup credit')
+  }
+  return lines
+}
+
+if (typeof module !== 'undefined') module.exports = {pressureLines,groups,totals,selection,guidance,storageReview,projectReview,reviewPages,capacityLines,checkoutLines,monitorLines}
 else dashboard(JSON.parse(document.getElementById('report').textContent))
 
 function dashboard(report) {
@@ -347,6 +376,13 @@ function dashboard(report) {
       receipts.append(details)
     }
     get('reviews').before(receipts)
+  }
+  const context=pressureLines(report)
+  if (context.length) {
+    const section=el('section')
+    section.append(el('h2','Volume and ticket review'))
+    for (const line of context) section.append(el('p',line))
+    get('reviews').before(section)
   }
   const worker=report.sources?.worker?.summary
   if (worker && Number.isSafeInteger(worker.runs)) {
@@ -471,6 +507,13 @@ function dashboard(report) {
     get('coverage').open = true
   }
   const coverage = get('sources')
+  if (Array.isArray(report.coverage_gaps) && report.coverage_gaps.length) {
+    const gaps=el('details')
+    gaps.append(el('summary','Coverage notes · '+report.coverage_gaps.length))
+    for (const gap of report.coverage_gaps.slice(0,100)) if (gap) gaps.append(el('p',gap.path+' · '+gap.reason))
+    if (report.coverage_gaps.length>100) gaps.append(el('p','Showing the first 100. Use the private JSON report for all paths.'))
+    coverage.append(gaps)
+  }
   const volumeTable = el('table')
   volumeTable.setAttribute('aria-label','Allocated bytes and possible savings by volume')
   const headings = volumeTable.createTHead().insertRow()

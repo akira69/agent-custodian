@@ -100,6 +100,16 @@ def _scan(profile, client):
         queue_archive.checkout_proofs(profile, checkouts)
     profile["_scan_cache"]["checkouts"] = checkouts
     profile["_scan_cache"]["volumes"] = {str(r["identity"][1]): r["filesystem_id"] for r in roots}
+    if "_review_cache" in profile:
+        usage = profile["_scan_cache"]["worker_usage"] = {}
+        for root in roots:
+            try:
+                stats = os.fstatvfs(root["fd"])
+                usage[str(root["identity"][1])] = {
+                    "free": stats.f_bavail * stats.f_frsize, "capacity": stats.f_blocks * stats.f_frsize,
+                    "fsid": getattr(stats, "f_fsid", None)}
+            except (OSError, KeyError, AttributeError):
+                continue
     if profile.get("worker_reviews"):
         rows = list(worker_review.nominated(profile, jobs, evidence, activity, time.time))
         # Long comparisons can outlast the scheduler observation. Re-read
