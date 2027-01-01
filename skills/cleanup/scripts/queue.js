@@ -252,7 +252,7 @@ function monitorLines(view,size,when) {
       (row.reason || row.free_delta_bytes===null ? 'Change unknown · '+reason(row.reason) :
         'Free-space change '+delta(row.free_delta_bytes))+elapsed(row)+(row.forecast?' · '+forecastLine(row.forecast):'')),
     alerts:view.alerts.map(alert=>(alert.kind==='free'?'Low free space':alert.kind==='forecast'?'Filesystem headroom':'Project growth')+' · '+alert.subject+
-      ' · '+(alert.event==='recovered'?'Recovered':alert.event==='raised'?'New warning':'Continuing pressure')),
+      ' · '+(alert.event==='retired'?'Volume changed':alert.event==='recovered'?'Recovered':alert.event==='raised'?'New warning':'Continuing pressure')),
     retention:view.retention.map(row=>[row.family,row.working_build,row.reasons.map(reason).join(' · ')].filter(Boolean).join(' · '))
   }
 }

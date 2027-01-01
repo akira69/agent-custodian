@@ -117,6 +117,10 @@ test('monitor snapshots open with no action controls and invalid monitor rows fa
   const {queueDashboard} = require('../dashboard')
   const monitor = {...emptyMonitor,retention:[{family:'<script>demo',reasons:['working_build_unverified'],working_build:null}]}
   const report = {...sample,monitor,items:[],partial:true,advisory:true,github:false}
+  for (const event of ["raised","recovered","retired",""]) {
+    const alert = {kind:"forecast", subject:"0123456789ab", active:!["retired","recovered"].includes(event), event}
+    assert.doesNotThrow(()=>queueDashboard(JSON.stringify({...report,monitor:{...monitor,alerts:[alert]}})))
+  }
   const html = queueDashboard(JSON.stringify(report))
   assert.match(html,/id="monitor-view"/)
   assert.doesNotMatch(html,/id="basket"|id="filters"|<script>demo/)
