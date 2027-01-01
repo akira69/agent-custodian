@@ -1,5 +1,9 @@
 # Agent Custodian changelog
 
+## 1.9.0 · Unreleased
+
+- Pause and resume local reviews in memory. Retry affected projects and keep incomplete measurements separate from cleanup and trends.
+
 ## 1.8.2 · Unreleased
 
 - Retry busy folders during review, retain stable measurements and explain scan failures without enabling cleanup from incomplete results.
