@@ -29,13 +29,13 @@ class Retention(unittest.TestCase):
     def test_worker_ownership_is_preserved_alongside_advisory_age(self):
         import queue_worker
         import ticket_review
-        jobs = [dict(workspace_id="w", project_id="p", issue_id="i", issue="IT-1",
+        jobs = [dict(runtime_id="r", workspace_id="w", project_id="p", issue_id="i", issue="IT-1",
                      run_id=f"12345678-1234-1234-1234-123456789ab{i}", status="completed",
                      issue_state="completed", completed_at=i * DAY, reasons=[],
                      paths=[dict(path=f"/root/work/run{i}", filesystem_id="vol")])
                 for i in (1, 2)]
         data = queue_worker.ticket_observations(
-            {"multica_connection": {"workspace_id": "w"}}, [{"host": "h"}], jobs,
+            {"multica_connection": {"runtime_id": "r", "workspace_id": "w"}}, [{"host": "h"}], jobs,
             {"captured_at": 10 * DAY, "revision": "r", "errors": []}, {})
         snapshot = data["ticket_snapshot"]
         snapshot["observations"]["now"] = 10 * DAY
