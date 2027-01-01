@@ -56,11 +56,12 @@ function verifyIdentity(before: BigIntStats, after: BigIntStats) {
   if (changeKind(before, after, true) === 'unsafe') throw changed('identity_changed')
 }
 
-type GapReason = 'metadata' | 'missing' | 'denied'
+export type GapReason = 'metadata' | 'missing' | 'denied'
 
 export interface ReviewProgress {
   attempted: number
   retries: number
+  retryLimit?: number
   gaps: {path: string, reason: GapReason, attempts: number}[]
   advisoryOnly: boolean
   protected?: boolean
@@ -69,19 +70,32 @@ export interface ReviewProgress {
   reasonCounts?: Partial<Record<GapReason, number>>
 }
 
+export interface ScanCheckpoint {
+  options?: Inventory['options']
+  root(stamp: string): void
+  project(path: string, stamp: string): boolean
+  measured(path: string, values: number[], incomplete: boolean): void
+}
+
+function stamp(stats: BigIntStats[], membership: boolean) {
+  const identities = stats.map(stat => [stat.dev, stat.ino])
+  const last = stats[stats.length-1]
+  return [...identities.flat(), ...(membership ? [last.mtimeNs,last.ctimeNs] : [])].join(':')
+}
+
 type Ancestor = {path: string, stat: BigIntStats, parent?: Ancestor}
 
 export async function scan(folder: string, canStart: () => Promise<boolean>, signal: AbortSignal,
   timeout = 30000, progress: (count: number, seconds: number, entriesPerSecond: number, bytes: number) => void = () => {},
-  inventory?: Inventory, fingerprint = false, limit = 1_000_000, review?: ReviewProgress) {
+  inventory?: Inventory, fingerprint = false, limit = 1_000_000, review?: ReviewProgress, checkpoint?: ScanCheckpoint) {
   if (signal.aborted) throw new Error('Unsupported folder')
-  if (fingerprint) review = undefined
+  if (fingerprint) { review = undefined; checkpoint = undefined }
   let selected
   try { selected = selection(folder) } catch {
     throw Object.assign(new Error('Unsupported folder'), {detail:'unsupported'})
   }
   const {root, parts} = selected
-  const options = inventory?.options
+  const options = inventory?.options ?? checkpoint?.options
   let attempted = 0
   let original: BigIntStats[]
   const totals = [0, 0, 0, 0]
@@ -98,6 +112,10 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   signal.addEventListener('abort', cancel, {once: true})
   const count = () => files + folders + skipped
   const checked = () => review ? attempted : count()
+  const values = () => [files,folders,skipped,...totals]
+  const gapCount = () => (review?.gaps.length ?? 0) + (review?.gapOverflow ?? 0)
+  const direct = [0,0,0,0,0,0,0]
+  let directIncomplete = false
   function charge() {
     if (checked() >= limit) throw new Error('too_large')
     if (review) {
@@ -204,6 +222,11 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     let stat = before
     for (let attempts = 1; ; attempts++) {
       try {
+        if (checkpoint && !depth && attempts > 1) {
+          direct.fill(0)
+          directIncomplete = false
+          checkpoint.root(stamp([...original.slice(0,-1),stat],true))
+        }
         return await measure(path,stat,depth,group,parent,inheritDigest,ancestor)
       } catch (error) {
         const failure = error as {detail?: string, unit?: string}
@@ -213,7 +236,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         abandon(reason)
         ;[files,folders,skipped,bytes] = snapshot
         for (let i = 0; i < totals.length; i++) totals[i] = snapshot[i+4]
-        if (reason !== 'denied' && attempts <= 2 && review.retries < 64) {
+        if (reason !== 'denied' && attempts <= 2 && review.retries < (review.retryLimit ?? 64)) {
           await delay(attempts === 1 ? 50 : 200, undefined, {signal})
           stat = await revalidate(path,before,ancestor)
           charge()
@@ -283,6 +306,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         if (!item) break
         charge()
         const key = item.name.toLowerCase()
+        const skippedAtEntry = skipped
         if (review && ['.hold','.keep','.shared','.active','.git','.hg','.svn'].includes(key)) {
           review.protected = true
         }
@@ -306,7 +330,13 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
             }
             return denied(error,child)
           })
-          if (!stat) continue
+          if (!stat) {
+            if (!depth && checkpoint) {
+              directIncomplete = true
+              direct[2] += skipped - skippedAtEntry
+            }
+            continue
+          }
           check()
           if (review && item.isDirectory() && stat.isSymbolicLink()) throw changed('redirected')
           if (stat.isSymbolicLink() || stat.dev !== before.dev) {
@@ -317,25 +347,53 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
             if (inventory && detail && item.name === '.archive-ready' && size === 0 && stat.nlink === 1n) detail.ready = true
             if (size < (options?.minimum ?? 0)) {
               skip(child)
+              if (!depth && checkpoint) direct[2] += skipped - skippedAtEntry
               if (count() === 1) report()
               continue
             }
             bytes += size
             totals[group] += size
             files++
+            if (!depth && checkpoint) {
+              direct[0]++
+              direct[group+3] += size
+            }
             if (inventory) record(item.name,stat)
             if (detail && inventory) inventory.file(detail, item.name, size, stat)
           } else if (stat.isDirectory() && depth < (options?.depth ?? 64)) {
             const index = groups.findIndex(names => names.has(key))
-            if (!await visit(child, stat, depth+1, group === 3 && index >= 0 ? index : group, detail, !!digest, {path,stat:before,parent:ancestor})) continue
+            const childGroup = group === 3 && index >= 0 ? index : group
+            const project = !depth ? checkpoint : undefined
+            const saved = project?.project(item.name,stamp([stat],true))
+            if (saved) {
+              // Reused observations are advisory. Internal counters track this invocation.
+              await identity(child,stat)
+              continue
+            }
+            const start = project ? values() : []
+            const oldGaps = gapCount()
+            // A retained unit is published only after rechecking its parent chain.
+            const measured = await visit(child, stat, depth+1, childGroup, detail, !!digest, {path,stat:before,parent:ancestor})
+            if (project) {
+              await chain(original)
+              await verifyUnit()
+              check()
+              project.measured(item.name,values().map((n,i)=>n-start[i]),!measured || gapCount() !== oldGaps)
+            }
+            if (!measured) continue
             if (inventory && digest && detail) {
               record(item.name,stat)
               digest.update(detail.children[detail.children.length-1].fingerprint!)
+            }
+            if (!depth && checkpoint) {
+              if (count() === 1) report()
+              continue
             }
           } else {
             skip(child)
           }
         }
+        if (!depth && checkpoint) direct[2] += skipped - skippedAtEntry
         if (count() === 1) report()
       }
       await verifyUnit()
@@ -360,6 +418,7 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
         stat.uid !== BigInt(uid) || (stat.mode & 0o022n) !== 0n)) throw new Error('Unsupported folder')
     }
     check()
+    checkpoint?.root(stamp(original,true))
     if (!await canStart()) throw new Error('cancelled')
     check()
     stage = 'measurement'
@@ -367,12 +426,13 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
     report()
     ticker = setInterval(report, 250)
     await chain(original)
-    await visit(folder, original[original.length-1], 0, 3)
+    const measured = await visit(folder, original[original.length-1], 0, 3)
     await chain(original)
     check()
+    if (checkpoint && measured) checkpoint.measured('.',direct,directIncomplete)
     report()
     if (inventory) inventory.scannedAt = Date.now()
-    return [files, folders, skipped, ...totals]
+    return values()
   }
 
   try {

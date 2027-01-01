@@ -132,7 +132,7 @@ def check(base, modes, checked_output=None):
             "LICENSE.txt", "README.md", "CHANGELOG.md", "dashboard.html", "queue.html", "queue.css", "queue.js",
             "icon.png", "package.json", "extension.js", "multica.js", "multica_bridge.py",
             "setup/worker_roots.py", "setup/multica_setup.py",
-            "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
+            "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js", "dist/scanSession.js",
         ))
         if sorted(archive.namelist()) != sorted(expected):
             raise AssertionError("Unexpected VSIX payload")
@@ -158,7 +158,7 @@ def check(base, modes, checked_output=None):
     harness = base / "extension" / "test"
     harness.mkdir()
     suites = ("multica.test.js", "dashboard.test.js", "queueView.test.js", "approval.test.js", "receipt.test.js",
-              "verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js")
+              "verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js", "scanSession.test.js")
     with tempfile.TemporaryDirectory() as home, (base / "monitor.json").open("xb") as output:
         run(Path(home), *python, TEST / "packaged.py", "--monitor-fixture", output=output, allowed=(0, 1))
     reversed_monitor = base / "monitor-clock.json"
