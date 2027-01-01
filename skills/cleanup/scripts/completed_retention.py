@@ -45,7 +45,7 @@ def retention(rows, keep_completed, min_days, now):
         return []
     if any(type(n) is not int or n <= 0 for n in (keep_completed, min_days)):
         raise ValueError("Retention requires paired positive limits")
-    groups = defaultdict(list)
+    groups = defaultdict(dict)
     observed = []
     for row in rows:
         stamp = _timestamp(row.get("completed_at"), now) if row.get("completion") is True else None
@@ -54,21 +54,22 @@ def retention(rows, keep_completed, min_days, now):
         if row.get("confidence") != "confirmed" or not all(isinstance(k, str) and k for k in key):
             reasons.add("ownership_or_work_type_unverified")
         elif stamp is not None:
-            groups[key].append(stamp)
+            run = row.get("run_id") or row["path"]
+            groups[key][run] = max(stamp, groups[key].get(run, 0))
         if stamp is None:
             reasons.add("completion_time_unverified")
         observed.append((row, key, stamp, reasons))
 
     boundaries = {}
-    for key, stamps in groups.items():
-        stamps.sort(reverse=True)
+    for key, runs in groups.items():
+        stamps = sorted(runs.values(), reverse=True)
         boundaries[key] = stamps[min(keep_completed, len(stamps)) - 1]
     result = []
     for row, key, stamp, holds in observed:
         reasons = holds - {"worker_owned"}
         state = "hold"
         if not reasons:
-            if stamp >= boundaries[key]:
+            if groups[key][row.get("run_id") or row["path"]] >= boundaries[key]:
                 state, reasons = "keep", {"newest_completed"}
             elif now - stamp < min_days * DAY:
                 state, reasons = "keep", {"minimum_age"}

@@ -99,7 +99,7 @@ def resolve(folder, runs, receipts, observations):
             and any(_owner(r) == _owner(owner) and r.get("status") == "completed" for r in related)
         ),
     }
-    for key in ("completed_at", "work_type"):
+    for key in ("completed_at", "work_type", "run_id"):
         value = folder.get(key) if key == "work_type" else owner.get(key)
         if result["completion"] and value is not None:
             result[key] = value

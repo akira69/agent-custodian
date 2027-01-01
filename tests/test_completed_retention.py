@@ -45,3 +45,12 @@ class Retention(unittest.TestCase):
         self.assertIn("archive_review", preview[0]["reasons"])
         self.assertTrue(all("worker_owned" in r["reasons"] for r in preview))
         self.assertTrue(all("worker_owned" in r["holds"] for r in rows))
+
+    def test_count_distinct_runs_and_keep_ties(self):
+        sample = dict(project_id="p", issue_id="i", work_type="build", workspace="w",
+                      completion=True, confidence="confirmed",
+                      restore_coverage={"state": "verified_restore", "independent": True})
+        rows = [dict(sample, path=str(i), run_id=run, completed_at=day * DAY)
+                for i, (run, day) in enumerate([("a", 8), ("a", 8), ("b", 5), ("c", 5), ("d", 3)])]
+        self.assertEqual([r["state"] for r in retention(rows, 2, 1, 10 * DAY)],
+                         ["keep", "keep", "keep", "keep", "review"])
