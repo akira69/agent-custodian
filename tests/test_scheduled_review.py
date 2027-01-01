@@ -48,6 +48,8 @@ class ScheduledReview(unittest.TestCase):
     def test_claim_pressure_and_private_forecast_are_independent_of_legacy_history(self):
         self.profile["monitor"]["claim_min_free_bytes"] = {str(self.roots): 2**62}
         self.save()
+        (_, samples, minimum, _), = scheduled_review.forecast_view(self.path, self.state).values()
+        self.assertEqual((samples, minimum), ([], 2**62))
         code, first, _ = self.invoke()
         self.assertEqual(code, 2)
         self.assertEqual(first["alerts"][0]["event"], "raised")

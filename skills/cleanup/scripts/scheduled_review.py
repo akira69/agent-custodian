@@ -400,10 +400,13 @@ def forecast_view(path, state):
         roots, projects, config = _configuration(profile, path, state)
         scope = queue_core._digest([list(map(str, roots)), list(map(str, projects))])
         file = state / "monitor" / scope[:24] / "forecast.json"
-        mounts.local(file)
-        for directory in (state, file.parent.parent, file.parent):
-            queue_core._private(directory, directory=True)
-        samples = _forecasts(file, _forecast_scope(profile, scope))
+        try:
+            mounts.local(file)
+            for directory in (state, file.parent.parent, file.parent):
+                queue_core._private(directory, directory=True)
+            samples = _forecasts(file, _forecast_scope(profile, scope))
+        except ERRORS:
+            samples = []
         ids = {}
         identities = {}
         for root in roots:
