@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import plistlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,15 @@ class PrebuildTest(unittest.TestCase):
         self.assertFalse((self.scratch / "state").exists())
         self.assertTrue(result.stdout, result.stderr)
         return json.loads(result.stdout) if as_json else result.stdout
+
+    def test_same_executable_and_bundle_id_for_two_architectures_stay_separate(self):
+        header = lambda cpu: struct.pack("<8I", 0xFEEDFACF, cpu, 0, 2, 0, 0, 0, 0)
+        self.package("arm", 100, contents=header(0x0100000C))
+        self.package("x86", 200, contents=header(0x01000007))
+        report = self.invoke()
+        self.assertEqual({tuple(row["identity"]["architectures"]) for row in report["families"]},
+                         {("arm64",), ("x86_64",)})
+        self.assertEqual([row["run_count"] for row in report["families"]], [1, 1])
 
     def test_nested_revisions_group_changed_executables_and_deduplicate_staging(self):
         first, older = self.package("session-1/revision-a", 100, contents=b"first", fmt=plistlib.FMT_XML)

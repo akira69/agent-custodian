@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import stat
+import struct
 import sys
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -29,6 +30,38 @@ class Hold(ValueError):
 
 def signature(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+
+
+def architectures(fd, size):
+    """Read bounded Mach-O headers from a checked executable descriptor."""
+    header = os.pread(fd, min(size, 8 + 32 * 32), 0)
+    if len(header) < 8:
+        return ()
+    magic = int.from_bytes(header[:4], "big")
+    names = {7: "i386", 12: "arm", 0x01000007: "x86_64", 0x0100000C: "arm64"}
+    thin = {0xFEEDFACE: ">", 0xFEEDFACF: ">", 0xCEFAEDFE: "<", 0xCFFAEDFE: "<"}
+    if magic in thin:
+        if size < (32 if magic in {0xFEEDFACF, 0xCFFAEDFE} else 28):
+            return ()
+        cpu = struct.unpack_from(thin[magic] + "I", header, 4)[0]
+        return (names[cpu],) if cpu in names else ()
+    fat = {0xCAFEBABE: (">", "IIIII"), 0xBEBAFECA: ("<", "IIIII"),
+           0xCAFEBABF: (">", "IIQQII"), 0xBFBAFECA: ("<", "IIQQII")}
+    if magic not in fat:
+        return ()
+    order, entry = fat[magic]
+    count = struct.unpack_from(order + "I", header, 4)[0]
+    width = struct.calcsize(order + entry)
+    end = 8 + count * width
+    if not 1 <= count <= 32 or len(header) < end:
+        return ()
+    result = set()
+    for start in range(8, end, width):
+        cpu, _, offset, length, *_ = struct.unpack_from(order + entry, header, start)
+        if cpu not in names or offset < end or length < 28 or offset + length > size:
+            return ()
+        result.add(names[cpu])
+    return tuple(sorted(result))
 
 
 def protection(fd):

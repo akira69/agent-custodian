@@ -34,6 +34,7 @@ def register(sub):
                                      allow_abbrev=False)
     prebuild.add_argument("--root", type=Path, required=True, help="one explicit local build effort")
     prebuild.add_argument("--executable", required=True, help="exact CFBundleExecutable name")
+    prebuild.add_argument("--profile", type=Path, help="private profile with the enrolled build family")
     prebuild.add_argument("--working-marker", help="name of an existing working proof in each run")
     prebuild.add_argument("--keep-working", type=int, choices=range(1, 101), metavar="N",
                           help="review older packages beyond N verified versions per family")

@@ -4,6 +4,7 @@ import re
 import stat
 import struct
 import zipfile
+from collections import Counter
 from pathlib import Path, PurePosixPath
 
 import queue_core
@@ -208,13 +209,13 @@ def family_summary(candidates, family, proofs):
     for row in recent:
         allocations.update(row.get("allocations", {}))
     recent_bytes = (sum(allocations.values()) if all("allocations" in row for row in recent) else None)
-    known = {revision for revision in revisions.values() if revision is not None}
+    known = Counter(revision for revision in revisions.values() if revision is not None)
     comparisons = {path: ("unknown" if revision is None else
-                          "same_revision" if list(revisions.values()).count(revision) > 1 else
-                          "different_revision" if known - {revision} else "uncompared")
+                          "same_revision" if known[revision] > 1 else
+                          "different_revision" if len(known) > 1 else "uncompared")
                    for path, revision in revisions.items()}
     complete = all(row.get("complete", True) for row in members)
-    reusable = complete and any(row.get("packaged_ns") for row in members)
+    reusable = complete and any(row.get("packaged_ns") or row["path"] in proofs for row in members)
     supersession = [
         row["path"] for row in members
         if complete and row["path"] not in protected and row.get("revision") is not None

@@ -422,9 +422,10 @@ def forecast_view(path, state):
 
 def _forecast_rows(observed, config, samples, changes, previous, now):
     limits = _limits(config, observed["roots"])
-    former = {row["id"]: row.get("forecast_warning")
-              for row in (previous.get("monitor", {}).get("volumes", []) if isinstance(previous, dict) else [])
-              if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    monitor = previous.get("monitor") if isinstance(previous, dict) else None
+    previous_volumes = monitor.get("volumes") if isinstance(monitor, dict) else None
+    former = {row["id"]: row for row in previous_volumes if isinstance(row, dict) and isinstance(row.get("id"), str)
+              } if isinstance(previous_volumes, list) else {}
     alerts = []
     rows = []
     for volume, info in observed["volumes"].items():
@@ -433,14 +434,16 @@ def _forecast_rows(observed, config, samples, changes, previous, now):
         target = limits["min_free_bytes"].get(volume)
         estimate = storage_trends.forecast(samples, volume, minimum, target, now)
         free = info["free_bytes"]
-        was_active = former.get(subject) is True
+        preceding = former.get(subject, {})
+        was_active = preceding.get("forecast_warning") is True
         # The legacy target alert reports measured deficits. Keep a forecast
         # alert active once the forecasted crossing actually occurs.
         if target is not None and free < target and not was_active:
             warning = storage_trends.warning(dict(estimate, seconds_to_target=None), free, minimum, None)
         else:
             warning = storage_trends.warning(estimate, free, minimum, target)
-        if was_active and estimate["confidence_reason"] == "insufficient_history":
+        same_policy = (minimum, target) == (preceding.get("claim_min_bytes"), preceding.get("target_bytes"))
+        if was_active and same_policy and estimate["confidence_reason"] == "insufficient_history":
             warning = True
         if warning or was_active:
             event = "raised" if warning and not was_active else "recovered" if was_active and not warning else ""
