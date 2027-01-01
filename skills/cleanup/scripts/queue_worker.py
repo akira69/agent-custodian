@@ -214,7 +214,8 @@ def ticket_observations(profile, roots, jobs, evidence, checkouts):
                 "holds": {"worker_owned"}, "issue_hint": match[1].upper() if match else None,
                 "work_type": "checkout" if info else "worker_scratch",
             })
-            if info.get("archive", {}).get("verified") is True:
+            if (info.get("archive", {}).get("verified") is True
+                    and all(job.get(k) and info.get(k) == job[k] for k in ("run_id", "project_id", "issue_id"))):
                 folder["identity"] = binding["identity"]
                 receipts.append(dict(
                     runs[-1], trusted=True, path=path, identity=binding["identity"],

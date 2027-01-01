@@ -24,6 +24,20 @@ class OwnershipTests(unittest.TestCase):
             receipts, dict(self.snapshot, **snapshot),
         )
 
+    def test_receipt_requires_same_owner(self):
+        import queue_worker
+        binding = dict(path=self.folder["path"], filesystem_id="volume", identity="source")
+        job = dict(self.job, paths=[binding], workspace_id="workspace", reasons=[])
+        checkout = dict(self.job, path=binding["path"], archive={"verified": True})
+        def receipts(item):
+            data = queue_worker.ticket_observations(
+                {"multica_connection": {"workspace_id": "workspace"}}, [{"host": "host"}],
+                [job], {"captured_at": 1000, "errors": []}, {"checkout": item})
+            return data["ticket_snapshot"]["receipts"]
+        self.assertEqual(len(receipts(checkout)), 1)
+        for key in ("run_id", "project_id", "issue_id"):
+            self.assertEqual(receipts(dict(checkout, **{key: "different"})), [])
+
     def test_exact_scoped_id(self):
         self.assertEqual(self.resolve()["confidence"], "confirmed")
         self.assertTrue(self.resolve()["completion"])
