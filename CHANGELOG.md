@@ -1,5 +1,12 @@
 # Agent Custodian changelog
 
+## 1.11.0 · 2027-01-01
+
+- Check build reuse and working proofs before packaging, preview completed-run retention and forecast disk pressure per filesystem.
+- Review ticket ownership, shared allocations, external dependencies and independent restore evidence while preserving existing holds.
+- Pause and resume local reviews in memory. Retry affected projects and keep incomplete measurements separate from cleanup and trends.
+- Retry busy folders during review, retain stable measurements and explain scan failures without enabling cleanup from incomplete results.
+
 ## 1.8.1 · 2027-01-01
 
 - Report oversized scans, timeouts and paths with incomplete coverage. Keep partial inventories out of approvals.

@@ -203,3 +203,18 @@ These checks cover receipt structure and metadata only. No archive is opened, ex
 ## Limits of automatic cleanup
 
 Expand a selected item to see which checks block automated cleanup. Imported reports and matching hashes cannot authorize changes. Quarantine, automatic cleanup, restore, hold changes, archive transfers, purge and shared mutations are unavailable.
+
+Scan diagnostics use fixed reason codes to distinguish directory activity, missing entries, access denial, identity changes, redirected paths, I/O errors, and scan limits. Copied diagnostics include counts and omit private paths.
+
+### Pause and resume a folder review
+
+Use **Pause scan** in the Agent Custodian Explorer while **Scan Folder** is
+running. The review keeps measurements from completed projects in the current
+trusted desktop window. **Resume scan** continues the review, and **Retry
+skipped projects** lets you retry all listed gaps or select an individual gap.
+Each measurement shows when it was taken. Earlier observations may have changed.
+
+After an entry or retention limit, use **Choose smaller folders**. **Show
+diagnostics** reports the attempted entry count and failure reasons without local
+paths. A reload, a new scan, changed scan settings or loss of workspace trust
+discards the review. For cleanup or trend samples, run a fresh complete scan.

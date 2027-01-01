@@ -1,4 +1,4 @@
-# Building and checking Agent Custodian 1.8.1
+# Building and checking Agent Custodian 1.11.0
 
 Set the test temp directory to a disposable local folder outside protected paths, agent roots and Git trees. A protected ancestor will correctly block even the mock provider positive controls.
 
@@ -12,7 +12,7 @@ python3 -I -B vscode/test/packaged.py
 python3 -I -B vscode/package_vsix.py
 ```
 
-The Python script writes an exclusive, deterministic agent-custodian-1.8.1.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising both report viewers. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
+The Python script writes an exclusive, deterministic agent-custodian-1.11.0.vsix. The packaged test checks its file list, permissions and forbidden launch dependencies before exercising both report viewers. The old Linux Python experiment in refresh.js, folder.py and its tests is source-only and excluded from activation and packaging. No native compiler or platform binary is used.
 
 ## Desktop acceptance
 
@@ -33,6 +33,12 @@ With Python 3.9+ and an authenticated Multica CLI on PATH, compare the CLI wizar
 ## Saved reports
 
 Open vscode/test/sample.json and run **Agent Custodian · Show Report**. Expect 1,024 logical bytes including 256 protected bytes, a partial snapshot and three expired candidates. Editing or closing the document clears its results.
+
+## Native live-scan regression
+
+Run `node --test vscode/test/liveScan.test.js vscode/test/windows.test.js` after compiling with Node 22. On Windows use `./vscode/build/node_modules/.bin/tsc.cmd -p vscode/build`. The tests use disposable local fixtures, deterministic filesystem barriers and real directory junctions on Windows. The injected permission failure exercises the scanner's EPERM handling.
+
+To repeat against the checked package, run `python3 -I -B vscode/test/packaged.py --checked-output NEW_DIRECTORY`. Verify the VSIX matches the accompanying SHA-256, extract it to a fresh directory, set `CUSTODIAN_EXTENSION` to the absolute path of the extracted `extension` directory and run `node --test vscode/test/liveScan.test.js`. CI passes the already checked Linux build to Windows and uses those same package bytes for the Linux wall-clock gate.
 
 ## Long-running scan regression
 

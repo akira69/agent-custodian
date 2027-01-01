@@ -4,6 +4,7 @@ import math
 import os
 import re
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -55,6 +56,10 @@ def inventory_digest(path, *, stop_at=None, local=None):
     path = Path(path)
     if not _canonical(str(path)):
         raise ValueError("Use an absolute, canonical tested build directory")
+    if sys.platform == "darwin" and local is None:
+        import mac_prebuild
+
+        return mac_prebuild.inventory_digest(path)
     (local or LocalMounts().local)(path)
     snapshot = inventory(path, build_budget=32 << 30,
                          stop_at=time.monotonic() + 120 if stop_at is None else stop_at)
@@ -73,7 +78,7 @@ def _assessment(family, reasons, working=None, policy=None):
     }
 
 
-def _check_record(family, now, *, stop_at=None, local=None):
+def _check_record(family, now, *, stop_at=None, local=None, nested=False):
     record = Path(family["success_record"])
     root = Path(family["root"])
     if local:
@@ -83,7 +88,15 @@ def _check_record(family, now, *, stop_at=None, local=None):
     if record.stat().st_size > 16 << 10:
         raise ValueError("Unexpected success record size")
     data = queue_core._read(record)
-    if (data.keys() != {"version", "family", "path", "tested_at", "inventory_digest"}
+    path = record_path(data, family, now, nested=nested)
+    if not _directory(path) or inventory_digest(path, stop_at=stop_at, local=local) != data["inventory_digest"]:
+        raise ValueError("Working build differs from the tested inventory")
+    return data["path"], queue_core._digest([family, data])
+
+
+def record_path(data, family, now, *, nested=False):
+    """Validate the common owner-enrolled success record before inspecting its target."""
+    if (not isinstance(data, dict) or data.keys() != {"version", "family", "path", "tested_at", "inventory_digest"}
             or type(data["version"]) is not int or data["version"] != 1
             or data["family"] != {key: family[key] for key in IDENTITY}
             or not _canonical(data["path"])
@@ -91,13 +104,21 @@ def _check_record(family, now, *, stop_at=None, local=None):
             or not re.fullmatch(r"[a-f0-9]{64}", data["inventory_digest"])):
         raise ValueError("Contradictory build identity")
     path = Path(data["path"])
+    root = Path(family["root"])
     tested_at = dt.datetime.fromisoformat(data["tested_at"])
-    if (path.parent != root or tested_at.utcoffset() != dt.timedelta(0)
-            or not 0 < tested_at.timestamp() <= now or not _directory(path)):
+    inside = path != root and path.is_relative_to(root) if nested else path.parent == root
+    if (not inside or tested_at.utcoffset() != dt.timedelta(0)
+            or not 0 < tested_at.timestamp() <= now):
         raise ValueError("Invalid working build path or test time")
-    if inventory_digest(path, stop_at=stop_at, local=local) != data["inventory_digest"]:
-        raise ValueError("Working build differs from the tested inventory")
-    return data["path"], queue_core._digest([family, data])
+    return path
+
+
+def working_path(family, *, now=None):
+    """Verify an exact enrolled working path for advisory pre-package review."""
+    from scheduled_review import LocalMounts
+
+    return _check_record(family, time.time() if now is None else now,
+                         local=LocalMounts().local, nested=True)[0]
 
 
 def _directory(path):

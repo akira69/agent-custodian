@@ -7,6 +7,9 @@ function register(api, context, refresh) {
   const { window, workspace, commands } = api
   const changes = new api.EventEmitter()
   let pending
+  let reviewSession
+  let reviewSummary
+  let measuring = false
   let source
   let queueView
   let importGeneration = 0
@@ -16,6 +19,9 @@ function register(api, context, refresh) {
     importGeneration++
     pending?.abort()
     pending = undefined
+    reviewSession = undefined
+    reviewSummary = undefined
+    measuring = false
     source = undefined
     panel.set([])
     changes.fire(undefined)
@@ -133,7 +139,45 @@ function register(api, context, refresh) {
   }
 
   if (refresh) {
+    const trusted = () => workspace.isTrusted && !api.env.remoteName && api.env.uiKind === api.UIKind.Desktop
+    const current = request => pending === request && !request.signal.aborted && trusted()
+    function showReview(summary, previous) {
+      reviewSummary = summary
+      measuring = summary.status === 'running'
+      panel.showReview(summary, previous)
+      changes.fire(undefined)
+    }
+    function reviewCommand(id) {
+      if (!trusted()) { clear(); return false }
+      if (!reviewSession || (id !== undefined && id !== reviewSession.id)) return false
+      if (reviewSession.settingsKey !== require('./folder').settingsKey(api)) {
+        clear()
+        return false
+      }
+      return true
+    }
+    async function continueReview(id, ids) {
+      if (!reviewCommand(id) || measuring || reviewSummary?.limited) return
+      if (!['paused','partial','stale'].includes(reviewSummary?.status)) return
+      const permitted = new Set(reviewSummary.gaps.map(gap=>gap.unitId).filter(Boolean))
+      if (ids !== undefined && (!Array.isArray(ids) || !ids.length || ids.length>1000 ||
+          ids.some(unitId=>!permitted.has(unitId)))) return
+      const request = new AbortController()
+      const session = reviewSession
+      pending?.abort()
+      pending = request
+      showReview({id:session.id,status:'running'})
+      try {
+        const summary = await require('./folder').reviewProgress(api,session,request.signal,ids)
+        if (!current(request)) { if (pending === request) clear(); return }
+        if (!summary) { clear(); return }
+        showReview(summary)
+      } catch {
+        if (current(request)) clear()
+      }
+    }
     async function run(mode) {
+      const previous = panel.summary()
       clear()
       const request = new AbortController()
       pending = request
@@ -143,11 +187,29 @@ function register(api, context, refresh) {
           scans = results
           inventory = index
           values = totals
+        }, {
+          start(session) {
+            if (!current(request)) return
+            reviewSession = session
+            showReview({id:session.id,status:'running'},previous)
+          }
         })
-        if (pending !== request || !result || !workspace.isTrusted || api.env.remoteName ||
-            api.env.uiKind !== api.UIKind.Desktop) return
-        panel.set(result, inventory, values, scans)
-        changes.fire(undefined)
+        if (!current(request)) {
+          if (pending === request) clear()
+          return
+        }
+        if (!result) {
+          if (reviewSession) clear()
+          return
+        }
+        if (result.review) showReview(result.review)
+        else {
+          reviewSession = undefined
+          reviewSummary = undefined
+          measuring = false
+          panel.set(result, inventory, values, scans, inventory ? undefined : previous)
+          changes.fire(undefined)
+        }
         return commands.executeCommand('agentCustodian.report.focus')
       } catch {
         if (pending === request) {
@@ -158,10 +220,25 @@ function register(api, context, refresh) {
     }
     context.subscriptions.push(
       commands.registerCommand('agentCustodian.refreshFolder', () => run('folder')),
-      commands.registerCommand('agentCustodian.scanAgent', () => run('agent'))
+      commands.registerCommand('agentCustodian.scanAgent', () => run('agent')),
+      commands.registerCommand('agentCustodian.pauseScan', id => {
+        if (reviewCommand(id) && measuring) reviewSession.pause()
+      }),
+      commands.registerCommand('agentCustodian.resumeScan', id => continueReview(id)),
+      commands.registerCommand('agentCustodian.retrySkipped', (id, ids) =>
+        continueReview(id, ids ?? [...new Set(reviewSummary?.gaps?.map(gap=>gap.unitId).filter(Boolean))]))
     )
   }
 
+  if (workspace.onDidChangeConfiguration) {
+    context.subscriptions.push(workspace.onDidChangeConfiguration(event=>{
+      if (reviewSession && (!workspace.isTrusted || (event.affectsConfiguration('agentCustodian') &&
+          reviewSession.settingsKey !== require('./folder').settingsKey(api)))) clear()
+    }))
+  }
+  if (workspace.onDidChangeWorkspaceTrust) {
+    context.subscriptions.push(workspace.onDidChangeWorkspaceTrust(()=>{ if (!workspace.isTrusted) clear() }))
+  }
   context.subscriptions.push(
     { dispose() { queueView?.view.dispose(); clear() } },
     workspace.onDidChangeWorkspaceFolders(() => {

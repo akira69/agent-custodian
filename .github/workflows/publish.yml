@@ -32,8 +32,8 @@ jobs:
       contents: read
       id-token: write
     env:
-      VERSION: '1.8.1'
-      VSIX_SHA256: 3bddcea811c6778356917ffc3074e37e0eeb47c7ccee0d73c88aa10c5ddd721e
+      VERSION: '1.11.0'
+      VSIX_SHA256: eed05b9fc156ced6dc1066bbc4811cdeebc5fabbe5184d7882435914c7025b5f
       EXTENSION: agent-custodian
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

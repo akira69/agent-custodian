@@ -78,7 +78,7 @@ test('desktop entry activates without starting a scan', async () => {
   const { runInNewContext } = require('node:vm')
   const manifest = require('../package.json')
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false)
-  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.taskActivity','agentCustodian.cleanWorktrees','agentCustodian.cleanArtifacts','agentCustodian.checkSuperpowers','agentCustodian.recycleSelected','agentCustodian.importReceipt','agentCustodian.verifyRecovery','agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.revealFolder', 'agentCustodian.scanAgent', 'agentCustodian.showDiagnostics', 'agentCustodian.copyDiagnostics', 'agentCustodian.refreshFolder', 'agentCustodian.showReport','agentCustodian.showQueue','agentCustodian.connectMultica'])
+  assert.deepEqual(manifest.contributes.commands.map(c => c.command), ['agentCustodian.taskActivity','agentCustodian.cleanWorktrees','agentCustodian.cleanArtifacts','agentCustodian.checkSuperpowers','agentCustodian.recycleSelected','agentCustodian.importReceipt','agentCustodian.verifyRecovery','agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.revealFolder', 'agentCustodian.scanAgent', 'agentCustodian.showDiagnostics', 'agentCustodian.copyDiagnostics', 'agentCustodian.pauseScan', 'agentCustodian.resumeScan', 'agentCustodian.retrySkipped', 'agentCustodian.refreshFolder', 'agentCustodian.showReport','agentCustodian.showQueue','agentCustodian.connectMultica'])
   for (const option of Object.values(manifest.contributes.configuration.properties)) assert.equal(option.scope, 'application')
   assert.equal(manifest.dependencies, undefined)
   assert.equal(manifest.contributes.views.explorer[0].id, 'agentCustodian.report')
@@ -168,4 +168,57 @@ test('agent scan survives absent, invalid, oversized and cancelled JSON imports'
   h.api.window.showWarningMessage=()=> 'Replace Scan'
   await h.command()
   assert.ok(h.labels().includes('Logical: 1024 bytes'))
+})
+
+test('a delayed partial scan cannot replace a newer review or write trends', async ()=>{
+  let resolveOld
+  const h = host((api,ctx)=>register(api,ctx,async(api,signal,mode,inventory,review)=>{
+    const summary = id=>({id,status:'partial',measuredBytes:1,measuredFiles:1,attempted:1,
+      startedAt:0,finishedAt:1,retries:0,reused:0,limited:false,gapOverflow:0,unitOverflow:0,
+      units:[{path:id,root:1,values:[1],measuredAt:1}],gaps:[]})
+    if (!resolveOld) {
+      review.start({id:'old'})
+      return new Promise(resolve=>{ resolveOld = ()=>resolve({review:summary('old')}) })
+    }
+    review.start({id:'new'})
+    return {review:summary('new')}
+  }))
+  const older = h.commands['agentCustodian.refreshFolder']()
+  await h.commands['agentCustodian.refreshFolder']()
+  resolveOld()
+  await older
+  const actions = h.provider.getChildren().flatMap(row=>h.provider.getChildren(row))
+  assert.ok(actions.some(row=>row.command?.arguments?.[0]==='new'))
+  assert.ok(!actions.some(row=>row.command?.arguments?.[0]==='old'))
+  assert.equal(h.persistedSamples(),0)
+})
+
+test('a real partial batch publishes neither trends nor cleanup and clears on lost trust', async t=>{
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const folder = require('../folder')
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'custodian-partial-host-')))
+  t.after(()=>fs.rmSync(base,{recursive:true,force:true}))
+  const good = path.join(base,'good')
+  const missing = path.join(base,'missing')
+  fs.mkdirSync(good)
+  fs.mkdirSync(path.join(good,'project'))
+  fs.writeFileSync(path.join(good,'project','data'),'good')
+  const h = host((api,ctx)=>{
+    api.ProgressLocation = {Notification:1}
+    api.window.withProgress = (_,run)=>run({report(){}},{onCancellationRequested:()=>({dispose(){}})})
+    api.window.showOpenDialog = async()=>[good,missing].map(fsPath=>({scheme:'file',fsPath}))
+    register(api,ctx,folder.refresh)
+  })
+  await h.refresh()
+  assert.ok(h.labels().some(label=>label.includes('4 B measured')))
+  assert.equal(h.persistedSamples(),0)
+  assert.equal(h.provider.getChildren().some(row=>row.label==='Cleanup'),false)
+  await h.commands['agentCustodian.resumeScan']('different-session')
+  assert.ok(h.labels().some(label=>label.includes('4 B measured')))
+  h.api.workspace.isTrusted = false
+  await h.commands['agentCustodian.resumeScan']()
+  assert.deepEqual(h.labels(),[])
+  assert.equal(h.persistedSamples(),0)
 })

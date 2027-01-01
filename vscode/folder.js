@@ -83,7 +83,40 @@ function distinctRoots(uris) {
   return selected
 }
 
-async function refresh(api, signal, mode = 'folder', onInventory) {
+const settingsKey = api => JSON.stringify(readSettings(api))
+
+async function reviewProgress(api, session, signal, ids, onInventory) {
+  if (!trusted(api) || session.settingsKey !== settingsKey(api) || signal.aborted) return
+  const settings = readSettings(api)
+  return api.window.withProgress({
+    location:api.ProgressLocation.Notification,title:'Measuring folders',cancellable:true
+  },async (progress,token)=>{
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    const listener = token.onCancellationRequested(cancel)
+    signal.addEventListener('abort',cancel,{once:true})
+    try {
+      if (token.isCancellationRequested || signal.aborted) return
+      const started = performance.now()
+      progress.report({message:'Opening folders…'})
+      const options = {
+        current:()=>trusted(api) && session.settingsKey === settingsKey(api),
+        settings,retainInventory:!!onInventory,onComplete:onInventory,
+        progress:(...counts)=>progress.report({message:progressMessage(...counts)})
+      }
+      const summary = ids ? await session.retry(ids,controller.signal,options) :
+        await session.resume(controller.signal,options)
+      if (controller.signal.aborted || !options.current() || summary.status === 'cancelled') return
+      require('./diagnostics').recordReview(api,started,summary)
+      return summary
+    } finally {
+      listener.dispose()
+      signal.removeEventListener('abort',cancel)
+    }
+  })
+}
+
+async function refresh(api, signal, mode = 'folder', onInventory, reviewSession) {
   const { window } = api
   if (!trusted(api)) throw new Error('Local desktop required')
   const agent = mode === 'agent' ? await pickAgent(api) : undefined
@@ -98,12 +131,27 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
     throw new Error('Invalid folder')
   }
   const roots = distinctRoots(picked)
+  if (mode === 'folder' && reviewSession) {
+    const {createSession} = require('./dist/scanSession')
+    const session = createSession(roots.map(uri=>uri.fsPath),settingsKey(api))
+    reviewSession.start(session)
+    const results = []
+    const summary = await reviewProgress(api,session,signal,undefined,(inventory,values)=>{
+      results.push({inventory,values,rows:folderRows(JSON.stringify(values)+'\n')})
+    })
+    if (!summary) return
+    if (summary.status !== 'complete' || results.length !== roots.length) return {review:summary}
+    const first = results[0]
+    onInventory?.(first.inventory,first.values,results)
+    return first.rows
+  }
   const options = readSettings(api)
   return window.withProgress({
     location: api.ProgressLocation.Notification, title: 'Measuring folder', cancellable: true
   }, async (progress, token) => {
     let stage = 'opening', activeRoot
     let entries = 0, completed = 0
+    const review = mode === 'folder' ? {attempted:0,retries:0,gaps:[],advisoryOnly:false} : undefined
     const started = performance.now()
     const controller = new AbortController()
     const cancel = () => controller.abort()
@@ -118,7 +166,11 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
         stage = 'opening'
         completed = entries
         const prefix = roots.length>1 ? (results.length+1)+'/'+roots.length+' · ' : ''
-        const inventory = new Inventory(uri.fsPath,agent?.agent,options)
+        let inventory = new Inventory(uri.fsPath,agent?.agent,options)
+        const firstGap = review?.gaps.length
+        const retries = review?.retries
+        const gapPathBytes = review?.gapPathBytes
+        const gapOverflow = review?.gapOverflow
         const values = await scan(uri.fsPath, async () => {
           if (!current() || controller.signal.aborted) return false
           stage = 'scanning'
@@ -126,10 +178,32 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
         }, controller.signal, 30000, (count, seconds, rate, bytes) => {
           entries = completed + count
           progress.report({ message: prefix + progressMessage(count, seconds, rate, bytes) })
-        }, inventory, false, 1_000_000 - completed)
+        }, inventory, false, 1_000_000 - completed, review).catch(error => {
+          if (!review || roots.length === 1 || !['identity_unavailable','identity_changed','redirected'].includes(error.detail)) throw error
+          review.advisoryOnly = true
+          review.gaps.length = firstGap
+          review.gapPathBytes = gapPathBytes
+          review.gapOverflow = gapOverflow
+          const counts = review.reasonCounts ??= {}
+          counts[error.detail] = (counts[error.detail] ?? 0) + 1
+          inventory = undefined
+          return undefined
+        })
+        if (review?.advisoryOnly) inventory = undefined
+        if (review) entries = review.attempted
         if (!current() || controller.signal.aborted) return
+        if (!values) {
+          results.push({failure:'Folder identity could not be verified'})
+          continue
+        }
         const rows = folderRows(JSON.stringify(values) + '\n')
-        results.push({inventory,values,rows})
+        results.push({inventory,values,rows,firstGap,lastGap:review?.gaps.length,
+          retries:review ? review.retries - retries : 0})
+      }
+      if (review?.advisoryOnly) {
+        for (const result of results) result.inventory = undefined
+        record(api, stage, 'review-only', started, entries, undefined, review.reasonCounts)
+        return require('./explorer').advisoryRows(results, review)
       }
       const first = results[0]
       onInventory?.(first.inventory,first.values,results)
@@ -140,7 +214,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
       const count = Number.isSafeInteger(error.entries) ? error.entries : entries - completed
       const reasons = new Map([
         ['too_large', 'Folder selection too large for one scan. Reached the 1,000,000 entry limit. Scan smaller subfolders separately.'],
-        ['changed', 'Folder identity or metadata changed, or a link was detected. Choose a stable local project.'],
+        ['changed', 'Folder identity could not be verified. Choose a stable local folder outside links.'],
         ['overflow', 'The measured size exceeds the supported range. Choose a smaller folder.'],
         ['open', 'Cannot open this folder. Choose an accessible local folder outside links or synced placeholders.'],
         ['Unsupported folder', 'Choose a local project folder below the drive root.'],
@@ -149,8 +223,11 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
       ])
       const code = reasons.has(error.message) ? error.message : 'unexpected'
       if (Number.isSafeInteger(error.entries)) error.entries += completed
-      const text = record(api, stage, code, started, entries, error)
+      const reasonCounts = review?.reasonCounts
+      if (reasonCounts && error.detail) reasonCounts[error.detail] = (reasonCounts[error.detail] ?? 0) + 1
+      const text = record(api, stage, code, started, entries, error, reasonCounts)
       let reason = reasons.get(code) || 'Could not measure this local folder.'
+      if (error.detail === 'metadata') reason = 'Folder contents changed during measurement. Try a fresh scan.'
       if (['EPERM','EACCES'].includes(error.code)) reason = 'Folder access denied. Choose a folder you have permission to read.'
       if (['ENOMEM','EMFILE','ENFILE'].includes(error.code)) reason = 'Scan hit a memory or open-file limit. Close other work or scan a smaller folder.'
       if (roots.length > 1) reason = 'Folder '+(roots.indexOf(activeRoot)+1)+' of '+roots.length+'. '+reason
@@ -164,4 +241,4 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
   })
 }
 
-module.exports = { progressMessage, registerDiagnostics, refresh, measure, folderRows }
+module.exports = { progressMessage, registerDiagnostics, refresh, measure, folderRows, reviewProgress, settingsKey, trusted }

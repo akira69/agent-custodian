@@ -333,3 +333,32 @@ test('a late picker cannot restore a selection cleared by a newer picker',async 
   await stale
   assert.equal(panel.children(get('Cleanup')).some(row=>row.label==='Selected for review'),false)
 })
+
+test('partial review describes measured coverage and offers a narrower scope without cleanup',async t=>{
+  const {panel} = await fixture(t,{'a/file':10})
+  panel.showReview({
+    id:'review',status:'partial',measuredBytes:30,measuredFiles:2,attempted:1000000,
+    startedAt:0,finishedAt:2000,retries:1,reused:0,limited:true,gapOverflow:0,unitOverflow:0,
+    units:[{path:'a',values:[1]},{path:'b',values:[1]},{path:'c'}],
+    gaps:[{root:1,path:'c',reason:'too_large',attempts:1}]
+  })
+  const rows = panel.children().flatMap(row=>[row,...panel.children(row)])
+  const text = rows.map(row=>row.label).join('\n')
+  assert.match(text,/2 of 3 projects measured/)
+  assert.match(text,/1,000,000|1000000/)
+  assert.match(text,/Choose smaller folders/)
+  assert.equal(rows.filter(row=>/clean|recycle|previewPlan/i.test(row.command?.command ?? '')).length,0)
+})
+
+test('review-only report keeps the dated prior summary without action rows', async t=>{
+  const {panel,index,get}=await fixture(t,{'build/item':8})
+  const previous=panel.summary()
+  panel.set([])
+  panel.set(['Review only · scan again','Logical size · 5 bytes'],undefined,undefined,undefined,previous)
+  const prior=get('Previous complete measurement')
+  assert.equal(prior.description,new Date(index.scannedAt).toLocaleString())
+  assert.ok(panel.children(prior).some(row=>row.label==='Logical size · 8 bytes'))
+  assert.ok(panel.children(prior).every(row=>!row.command && !row.dir))
+  assert.equal(panel.hasScan(),false)
+  assert.equal(panel.children().some(row=>row.label==='Cleanup'),false)
+})

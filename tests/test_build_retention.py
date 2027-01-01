@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -11,10 +12,42 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"))
 import build_retention
+import mac_prebuild
 import queue_core
 import recovery
 
 DAY = 86400
+
+
+@unittest.skipUnless(sys.platform in {"linux", "darwin"}, "pinned package inventory")
+class DarwinEnrollment(unittest.TestCase):
+    def test_enrolled_cross_target_package_uses_native_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "packages"
+            package = root / "nested" / "out"
+            package.mkdir(parents=True)
+            (package / "payload").write_text("test build")
+            record = base / "success.json"
+            family = dict(project="app", target="runtime", platform="linux", architecture="x64",
+                          channel="stable", root=str(root), success_record=str(record))
+            local = mac_prebuild.fs.Local()
+            with patch.object(sys, "platform", "darwin"), patch.object(mac_prebuild.fs, "Local", return_value=local):
+                digest = build_retention.inventory_digest(package)
+                queue_core._write(record, {"version": 1, "family": {
+                    key: family[key] for key in build_retention.IDENTITY
+                }, "path": str(package), "inventory_digest": digest,
+                    "tested_at": dt.datetime.now(dt.timezone.utc).isoformat()})
+                with local.directory(root) as root_fd:
+                    scan = mac_prebuild.Scan(mac_prebuild.fs.Tree(local, root, root_fd), "runtime", None)
+                    with patch("scheduled_review.LocalMounts", side_effect=AssertionError("Linux-only provider")):
+                        rows, families, _, _ = mac_prebuild._enrolled_package(scan, family)
+                        self.assertEqual([row["path"] for row in rows], [str(package)])
+                        self.assertEqual(families[0]["protected"], [str(package)])
+                        (package / "payload").write_text("changed build")
+                        rows, _, _, _ = mac_prebuild._enrolled_package(scan, family)
+                        self.assertEqual(rows, [])
+                        self.assertIn("working_build_unverified", scan.issues)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "local mount identity requires Linux")
@@ -55,6 +88,19 @@ class BuildRetention(unittest.TestCase):
             key: self.family[key] for key in ("project", "target", "platform", "architecture", "channel", "root")
         }, "path": str(path), "inventory_digest": build_retention.inventory_digest(path),
             "tested_at": dt.datetime.fromtimestamp(self.now - 1, dt.timezone.utc).isoformat()})
+
+    def test_non_mac_prebuild_uses_only_enrolled_working_inventory(self):
+        profile = self.base / "builds.json"
+        queue_core._write(profile, {"version": 1, "build_families": [self.family]})
+        self.make("unenrolled-output", 1)
+        result = subprocess.run([sys.executable, "-B", str(Path(build_retention.__file__).with_name("agent_cleanup.py")),
+                                 "queue", "prebuild", "--root", str(self.root), "--executable", self.family["target"],
+                                 "--profile", str(profile), "--json"], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        report = json.loads(result.stdout)
+        family, = report["families"]
+        self.assertEqual(family["members"], [str(self.working)])
+        self.assertEqual(family["protected"], [str(self.working)])
 
     def test_newer_failure(self):
         failed = [self.make("failed-a", 10), self.make("failed-b", 9)]

@@ -9,6 +9,20 @@ function size(bytes) {
   while (bytes >= 1024 && n < units.length - 1) { bytes /= 1024; n++ }
   return bytes.toLocaleString(undefined, {maximumFractionDigits: 2}) + ' ' + units[n]
 }
+function reviewTotals(summary) {
+  const projects = summary.units.filter(unit=>unit.path!=='.')
+  const measured = projects.filter(unit=>unit.values && !unit.incomplete).length
+  const seconds = Math.max(0,Math.round((summary.finishedAt-summary.startedAt)/1000))
+  return [
+    measured.toLocaleString()+' of '+projects.length.toLocaleString()+' projects measured'+
+      (['paused','partial','stale'].includes(summary.status) || summary.limited ? ' among projects found so far' : ''),
+    size(summary.measuredBytes)+' measured · '+summary.measuredFiles.toLocaleString()+' files',
+    summary.attempted.toLocaleString()+' entries checked in the last pass · '+seconds+'s since start',
+    summary.retries.toLocaleString()+' retries · '+(summary.gaps.length + summary.gapOverflow).toLocaleString()+' gaps',
+    ...(summary.reused ? [summary.reused.toLocaleString()+' earlier observations retained'] : [])
+  ]
+}
+
 const delta = n => n ? (n>0?'+':'−')+size(Math.abs(n)) : 'No change'
 
 // Match both location and directory identity. Only aggregate counters survive reload.
@@ -193,7 +207,8 @@ function queueDashboard(text) {
     Array.isArray(m.volumes) && m.volumes.every(row=>record(row) && monitorId(row.id) &&
       bytes(row.free_bytes) && change(row,'free_delta_bytes')) &&
     Array.isArray(m.alerts) && m.alerts.every(row=>record(row) && monitorId(row.subject) &&
-      ['free','growth'].includes(row.kind) && ['','raised','recovered'].includes(row.event) &&
+      ['free','growth','forecast'].includes(row.kind) && (['','raised','recovered'].includes(row.event) ||
+        row.kind==='forecast' && row.event==='retired' && row.active===false) &&
       typeof row.active==='boolean') &&
     Array.isArray(m.retention) && m.retention.every(row=>record(row) && typeof row.family==='string' &&
       (row.working_build===null || typeof row.working_build==='string') && strings(row.reasons))
@@ -289,4 +304,4 @@ function dashboard(index,values,samples) {
 `}
   return render(fields)
 }
-module.exports={history,changes,dashboard,queueDashboard,size,delta,date}
+module.exports={reviewTotals,history,changes,dashboard,queueDashboard,size,delta,date}

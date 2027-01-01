@@ -7,6 +7,30 @@ const {supported,trash,recycle} = require('./recycle')
 const labels = ['Dependencies', 'Build output', 'Caches', 'Other']
 const clean = text => text.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�')
 const {history,changes,dashboard,size,delta,date} = require('./dashboard')
+function advisoryRows(results, review) {
+  const reasons = {metadata:'Directory was changing',missing:'Entry disappeared',denied:'Access denied'}
+  const rows = ['Review only · A fresh complete scan is required for cleanup and trends']
+  if (review.protected) rows.push('Protection markers observed')
+  results.forEach((result,i) => {
+    if (results.length > 1) rows.push('Folder '+(i+1)+' of '+results.length)
+    if (result.failure) {
+      rows.push(result.failure)
+      return
+    }
+    if (result.values.every(value => value === 0) && result.firstGap !== result.lastGap) {
+      rows.push('No verified measurements for this folder')
+    }
+    rows.push(...result.rows.slice(1,-1))
+    if (result.retries) rows.push(result.retries+' '+(result.retries === 1 ? 'retry' : 'retries')+' started')
+    for (let j = result.firstGap; j < result.lastGap; j++) {
+      const gap = review.gaps[j]
+      rows.push(reasons[gap.reason]+' · '+clean(gap.path)+' · '+gap.attempts+' '+(gap.attempts === 1 ? 'attempt' : 'attempts'))
+    }
+  })
+  if (review.gapOverflow) rows.push(review.gapOverflow+' additional gaps')
+  return rows
+}
+
 function localName(dir) {
   const parts = []
   for (let d = dir; d?.parent; d = d.parent) parts.push(d.name)
@@ -474,7 +498,16 @@ function createPanel(api,context,notify=()=>{}) {
     samples = scan?.samples
     roots = index ? sections() : []
   }
-  function set(rows, inventory, values, results) {
+  let priorSummary
+  function summary() {
+    const first = scans[0]
+    return first ? {
+      measuredAt:first.inventory.scannedAt,
+      rows:first.rows.slice(1,-1)
+    } : priorSummary
+  }
+  function set(rows, inventory, values, results, previous) {
+    priorSummary = previous
     scans = inventory ? results || [{inventory,values,rows}] : []
     for (const scan of scans) {
       const result = trends.record(scan.inventory,scan.values)
@@ -484,8 +517,75 @@ function createPanel(api,context,notify=()=>{}) {
     show(scans[0])
     if (!inventory && rows.length) roots = [
       {label:'Report',icon:'custodian',expanded:true,children:()=>rows.map(note)},
+      ...(previous?.measuredAt ? [section('Previous complete measurement','history',
+        new Date(previous.measuredAt).toLocaleString(),()=>previous.rows.map(note))] : []),
       action('Scan Folder…','folder-opened','agentCustodian.refreshFolder')
     ]
+  }
+  function showReview(summary, previous = priorSummary) {
+    priorSummary = previous
+    scans = []
+    show()
+    const command = (label,icon,id,...args) => {
+      const row = action(label,icon,'agentCustodian.'+id)
+      row.command.arguments = args
+      return row
+    }
+    const pause = command('Pause scan','debug-pause','pauseScan',summary.id)
+    if (summary.status === 'running') {
+      roots = [{label:'Measuring folders',icon:'custodian',expanded:true,children:()=>[pause]}]
+      return
+    }
+    const status = {
+      paused:'Paused review',partial:'Partial review',complete:'Complete review',
+      resumed:'Resumed review',stale:'Stale review'
+    }
+    const reason = {
+      metadata:'Folder changed during measurement. Wait for writes to settle and retry.',
+      missing:'Path disappeared. Check that it exists before retrying.',
+      denied:'Access denied. Check read permissions before retrying.',
+      idle:'No progress for 30 seconds. Choose a smaller local folder.',
+      too_large:'Scan reached a size limit. Choose smaller folders.',
+      overflow:'Size exceeds the supported range. Choose smaller folders.',
+      unsupported:'Unsupported local folder. Choose a project folder.',
+      identity_unavailable:'Folder identity unavailable. Choose a stable local folder.',
+      identity_changed:'Folder identity changed. Start a fresh scan.',
+      redirected:'Folder redirected. Choose a stable local folder outside links.',
+      resource:'Scan hit a memory or open-file limit. Close other work or choose smaller folders.'
+    }
+    const retryIds = [...new Set(summary.gaps.map(gap=>gap.unitId).filter(Boolean))]
+    const units = summary.units.filter(unit=>unit.values)
+    const actions = []
+    if (summary.limited) {
+      actions.push(action('Choose smaller folders…','folder-opened','agentCustodian.refreshFolder'))
+    } else {
+      if (['paused','partial','stale'].includes(summary.status)) actions.push(command('Resume scan','play','resumeScan',summary.id))
+      if (retryIds.length) actions.push(command('Retry skipped projects','refresh','retrySkipped',summary.id,retryIds))
+    }
+    actions.push(action('Show diagnostics','output','agentCustodian.showDiagnostics'),
+      action('Start fresh scan…','folder-opened','agentCustodian.refreshFolder'))
+    roots = [{
+      label:status[summary.status] || 'Folder review',icon:'custodian',expanded:true,children:()=>[
+        note('Review only · A fresh complete scan is required for cleanup and trends'),
+        ...require('./dashboard').reviewTotals(summary).map(note),
+        ...(summary.limited ? [note(summary.unitOverflow
+          ? 'Measurement retention limit reached. Choose smaller folders.'
+          : 'Scan reached the 1,000,000 entry limit. Choose smaller folders.')] : []),
+        ...actions,
+        ...(summary.gaps.length ? [section('Known gaps','warning',String(summary.gaps.length),()=>page(summary.gaps,gap=>{
+          const label = 'Folder '+gap.root+' · '+clean(gap.path)+' · '+(reason[gap.reason] || 'Unable to measure. Check the folder and retry.')
+          return gap.unitId && !summary.limited
+            ? command(label,'warning','retrySkipped',summary.id,[gap.unitId]) : note(label)
+        }))] : []),
+        ...(units.length ? [section('Measurements','list-tree','',()=>page(units,unit=>({
+          label:'Folder '+unit.root+' · '+(unit.path==='.' ? 'Direct files' : clean(unit.path)),
+          description:size(unit.values.slice(3).reduce((a,b)=>a+b,0)),
+          tooltip:'Measured '+date(unit.measuredAt)+' · '+(unit.incomplete ? 'incomplete · ' : '')+'Earlier observations may have changed.'
+        })))] : []),
+        ...(summary.gapOverflow ? [note(summary.gapOverflow.toLocaleString()+' additional gaps')] : [])
+      ]
+    }, ...(previous?.measuredAt ? [section('Previous complete measurement','history',
+      date(previous.measuredAt),()=>previous.rows.map(note))] : [])]
   }
   function item(row) {
     const state = api.TreeItemCollapsibleState
@@ -523,7 +623,7 @@ function createPanel(api,context,notify=()=>{}) {
       ...rows, verifyAction()
     ]}]
   }
-  return {set,item,children,importRows,verification,hasScan:()=>!!index}
+  return {set,showReview,summary,item,children,importRows,verification,hasScan:()=>!!index}
 }
 
-module.exports = {createPanel, reportTree, review}
+module.exports = {createPanel, reportTree, review, advisoryRows}

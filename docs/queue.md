@@ -264,3 +264,15 @@ The owner-private success record (`0600`) has this shape. Insert the actual dige
 Keep the newest two or more builds, all builds at their cutoff timestamp, builds within the age floor of seven days or more, the last tested build, and existing holds. Version ordering uses direct build-directory modification times. Keep failed attempts in their own directories. Stale records, unknown ownership, changed tested contents and unverified inventories hold the family. To pin a later independently tested build, replace the private success record at the enrolled location. Any pending action needs a fresh review after the evidence changes. An older build outside these floors still needs the normal action-specific evidence and approval.
 
 The guidance offered through `update-agents` explains checkout discovery, safe reuse, scratch reservation, active markers and tested-build handoff. Review its diff and approve it separately. A previously generated, unmodified managed block can be refreshed. Custom text outside it stays in place. Copy the current [monitoring and rollback instructions](reports.md#local-storage-monitor) into private operating notes as needed.
+
+Before creating package output, run `queue prebuild --root DIR --executable NAME --json` against the existing effort. Check `possible_reuse` before starting another copy and confirm that any reuse meets the requested revision. If another build is intentional, leave the working proof, pinned output, source and assets in place. Family results report observed bundle versions, protected members and allocated bytes across the latest ten runs. Mac packages with distinct executable architectures stay in separate families. To include a private enrolled project and channel, pass `--profile` with a matching `build_families` entry. An enrolled Linux family uses its verified working-package inventory and leaves other directories out of the preview.
+
+To preview completed work, use a private profile with enrolled worker roots and a pinned Multica workspace and runtime. This command requests read-only service evidence.
+
+```sh
+python3 -B "$CLI" queue scan --profile "$PROFILE" --multica-live --keep-completed 2 --min-completed-days 7 --json
+```
+
+This example keeps the newest two distinct runs for each project, ticket and work type, including ties. It also keeps work completed within seven days. Multiple folders from one run use a single slot. Both limits must be positive and supplied together. An ownership hold still applies when the preview recommends keeping or reviewing a run. Older work without proof of independent recovery stays on hold for archive review.
+
+For a disk-only check, `queue space --keep-completed 2 --min-completed-days 7` can show unknown ownership and missing evidence. It has no live worker records, so it cannot confirm completed runs. Neither preview grants cleanup approval.

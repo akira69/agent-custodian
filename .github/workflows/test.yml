@@ -74,4 +74,70 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           node --test vscode/test/*.test.js
-          python3 -I -B vscode/test/packaged.py
+          python3 -I -B vscode/test/packaged.py --checked-output "$RUNNER_TEMP/custodian-checked"
+      - name: Pass checked VSIX to Windows
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: checked-vsix
+          path: ${{ runner.temp }}/custodian-checked/
+          if-no-files-found: error
+
+  vscode-long-scan:
+    needs: vscode
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: checked-vsix
+          path: ${{ runner.temp }}/custodian-checked/
+      - name: Run packaged wall-clock checks
+        run: |
+          (cd "$RUNNER_TEMP/custodian-checked" && sha256sum --check SHA256SUMS)
+          extracted=$(mktemp -d "$RUNNER_TEMP/custodian-extracted.XXXXXX")
+          python3 -m zipfile -e "$RUNNER_TEMP"/custodian-checked/*.vsix "$extracted"
+          node vscode/test/long-scan.js "$extracted/extension"
+
+  vscode-windows:
+    needs: vscode
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --prefix vscode/build --ignore-scripts --no-audit --no-fund
+      - run: ./vscode/build/node_modules/.bin/tsc.cmd -p vscode/build
+      - run: node --test vscode/test/liveScan.test.js vscode/test/windows.test.js
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: checked-vsix
+          path: ${{ runner.temp }}/custodian-checked/
+      - name: Verify and scan with the extracted VSIX
+        shell: pwsh
+        run: |
+          $artifact = Join-Path $env:RUNNER_TEMP 'custodian-checked'
+          $packages = @(Get-ChildItem -LiteralPath $artifact -Filter '*.vsix' -File)
+          if ($packages.Count -ne 1) { throw 'Expected exactly one VSIX' }
+          $package = $packages[0]
+          $expected = (Get-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS') -Raw).Trim().Split(' ')[0]
+          $actual = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw 'VSIX checksum mismatch' }
+          $extracted = Join-Path $env:RUNNER_TEMP ("custodian-extracted-" + [guid]::NewGuid())
+          [IO.Compression.ZipFile]::ExtractToDirectory($package.FullName, $extracted)
+          $env:CUSTODIAN_EXTENSION = Join-Path $extracted 'extension'
+          node --test vscode/test/liveScan.test.js

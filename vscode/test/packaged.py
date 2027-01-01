@@ -4,6 +4,7 @@ Use --legacy-only to test the original ten-field report format alone.
 Run only in a disposable local extraction.
 """
 
+import argparse
 import hashlib
 import io
 import json
@@ -104,14 +105,15 @@ def run(folder, *args, output=None, allowed=(0,)):
     return result.returncode
 
 
-def check(base, modes):
+def check(base, modes, checked_output=None):
     node = shutil.which("node")
     if not node:
         raise SystemExit("Requires Node 20+")
     python = (sys.executable, "-I", "-B")
     run(base, *python, TEST.parent / "package_vsix.py")
     (package,) = base.glob("*.vsix")
-    print(package.name, hashlib.sha256(package.read_bytes()).hexdigest(), flush=True)
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    print(package.name, digest, flush=True)
     with ZipFile(package) as archive:
         expected = {"extension.vsixmanifest", "[Content_Types].xml"}
         for xml in expected:
@@ -130,7 +132,7 @@ def check(base, modes):
             "LICENSE.txt", "README.md", "CHANGELOG.md", "dashboard.html", "queue.html", "queue.css", "queue.js",
             "icon.png", "package.json", "extension.js", "multica.js", "multica_bridge.py",
             "setup/worker_roots.py", "setup/multica_setup.py",
-            "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js",
+            "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "diagnostics.js", "folder.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js", "dist/scanSession.js",
         ))
         if sorted(archive.namelist()) != sorted(expected):
             raise AssertionError("Unexpected VSIX payload")
@@ -156,7 +158,7 @@ def check(base, modes):
     harness = base / "extension" / "test"
     harness.mkdir()
     suites = ("multica.test.js", "dashboard.test.js", "queueView.test.js", "approval.test.js", "receipt.test.js",
-              "verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js")
+              "verifyRecovery.test.js", "restoreReview.test.js", "historyImport.test.js", "scanSession.test.js")
     with tempfile.TemporaryDirectory() as home, (base / "monitor.json").open("xb") as output:
         run(Path(home), *python, TEST / "packaged.py", "--monitor-fixture", output=output, allowed=(0, 1))
     reversed_monitor = base / "monitor-clock.json"
@@ -173,7 +175,14 @@ def check(base, modes):
             folder.mkdir(parents=True)
             with folder.with_suffix(".json").open("xb") as output:
                 run(folder, *python, TEST / "packaged.py", case, mode, output=output)
-        run(base, node, TEST / "packaged.js", mode, *sys.argv[1:])
+        flags = ("--legacy-only",) if modes == ("legacy",) else ()
+        run(base, node, TEST / "packaged.js", mode, *flags)
+    if checked_output:
+        checked_output.mkdir()
+        with package.open("rb") as source, (checked_output / package.name).open("xb") as target:
+            shutil.copyfileobj(source, target)
+        with (checked_output / "SHA256SUMS").open("x", encoding="ascii") as manifest:
+            manifest.write(f"{digest}  {package.name}\n")
 
 
 if __name__ == "__main__":
@@ -188,9 +197,11 @@ if __name__ == "__main__":
         if Path.cwd() != Path(os.environ["HOME"]) or any(Path.cwd().iterdir()):
             raise SystemExit("Expected empty monitor fixture home")
         raise SystemExit(produce_monitor(clock_reversal=sys.argv[1] == "--monitor-clock-fixture"))
-    if sys.argv[1:] == ["--legacy-only"]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--legacy-only", action="store_true")
+    parser.add_argument("--checked-output", type=Path)
+    args = parser.parse_args()
+    if args.legacy_only:
         modes = ("legacy",)
-    elif len(sys.argv) != 1:
-        raise SystemExit("Only --legacy-only is supported")
     with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-        check(Path(directory), modes)
+        check(Path(directory), modes, args.checked_output)

@@ -7,6 +7,7 @@ function host(connect) {
   const commands = {}
   const warnings = []
   const subscriptions = []
+  let persistedSamples = 0
   const focus = []
   const doc = {
     uri: { scheme: 'file', authority: '' },
@@ -36,7 +37,7 @@ function host(connect) {
         commands[id] = fn
         if (id === 'agentCustodian.showQueue') return disposable
         if (id === 'agentCustodian.connectMultica') return disposable
-        if (['agentCustodian.taskActivity','agentCustodian.cleanWorktrees','agentCustodian.cleanArtifacts','agentCustodian.checkSuperpowers','agentCustodian.recycleSelected','agentCustodian.importReceipt','agentCustodian.verifyRecovery','agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.scanAgent','agentCustodian.revealFolder'].includes(id)) return disposable
+        if (['agentCustodian.taskActivity','agentCustodian.cleanWorktrees','agentCustodian.cleanArtifacts','agentCustodian.checkSuperpowers','agentCustodian.recycleSelected','agentCustodian.importReceipt','agentCustodian.verifyRecovery','agentCustodian.importInventory','agentCustodian.previewPlan','agentCustodian.importHistory','agentCustodian.switchFolder','agentCustodian.exportSummary','agentCustodian.dashboard','agentCustodian.clearTrends','agentCustodian.scanAgent','agentCustodian.pauseScan','agentCustodian.resumeScan','agentCustodian.retrySkipped','agentCustodian.revealFolder'].includes(id)) return disposable
         if (id === 'agentCustodian.refreshFolder') { refresh = fn; return disposable }
         assert.equal(id, 'agentCustodian.showReport')
         command = fn
@@ -61,20 +62,25 @@ function host(connect) {
       showWarningMessage(message) { warnings.push(message) }
     }
   }
-  connect(api, { subscriptions, extensionUri: 'file:///extension' })
-  assert.equal(subscriptions.length, refresh ? 28 : 26)
+  connect(api, {
+    subscriptions,extensionUri:'file:///extension',
+    workspaceState:{get:(_key,fallback)=>fallback,update(key,value) {
+      if (key==='custodian.trends.v1') persistedSamples = value?.length ?? 0
+    }}
+  })
+  assert.equal(subscriptions.length, refresh ? 31 : 26)
   assert.ok(subscriptions.every(item => typeof item.dispose === 'function'))
   let labels = []
   provider.onDidChangeTreeData(() => {
     const [report] = provider.getChildren()
     if (!report) { labels = []; return }
     const title = provider.getTreeItem(report)
-    assert.ok(['Report','Recovery & History','Runs & Inventory'].includes(title.label))
+    assert.ok(['Report','Recovery & History','Runs & Inventory','Measuring folders','Paused review','Partial review','Complete review','Resumed review','Stale review'].includes(title.label))
     assert.equal(title.iconPath,'file:///extension/icon.png')
     labels = provider.getChildren(report).map(row => provider.getTreeItem(row).label)
   })
   return { subscriptions, provider, api, doc, commands, command, refresh, close, edit, switchEditor, warnings, focus,
-    reads: () => reads, labels: () => labels }
+    reads: () => reads, labels: () => labels, persistedSamples:()=>persistedSamples }
 }
 
 module.exports = host

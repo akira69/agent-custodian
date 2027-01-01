@@ -45,6 +45,37 @@ class ScheduledReview(unittest.TestCase):
             code = queue_cli.command(opts, self.state)
         return code, json.loads(output.getvalue()), errors.getvalue()
 
+    def test_claim_pressure_and_private_forecast_are_independent_of_legacy_history(self):
+        self.profile["monitor"]["claim_min_free_bytes"] = {str(self.roots): 2**62}
+        self.save()
+        (_, samples, minimum, _), = scheduled_review.forecast_view(self.path, self.state).values()
+        self.assertEqual((samples, minimum), ([], 2**62))
+        code, first, _ = self.invoke()
+        self.assertEqual(code, 2)
+        self.assertEqual(first["alerts"][0]["event"], "raised")
+        volume, = first["monitor"]["volumes"]
+        self.assertFalse(volume["can_claim_by_disk"])
+        self.assertEqual(volume["forecast"]["seconds_to_minimum"], 0)
+        series, = (self.state / "monitor").glob("*/forecast.json")
+        self.assertEqual(series.stat().st_mode & 0o777, 0o600)
+        last = series.read_bytes()
+        with patch.object(scheduled_review, "MAX_ENTRIES", 0):
+            code, incomplete, _ = self.invoke()
+        self.assertEqual(code, 1)
+        self.assertEqual(incomplete["alerts"], [
+            {"kind": "forecast", "subject": volume["id"], "active": True, "event": ""},
+        ])
+        self.assertEqual(incomplete["monitor"]["volumes"], [])
+        self.assertEqual(series.read_bytes(), last)
+        self.assertEqual(self.invoke()[1]["alerts"][0]["event"], "")
+        series.write_text("damaged")
+        self.assertEqual(self.invoke()[1]["alerts"][0]["event"], "")
+        self.profile["monitor"]["claim_min_free_bytes"][str(self.roots)] = 0
+        self.save()
+        code, recovered, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertEqual(recovered["alerts"][0]["event"], "recovered")
+
     def test_limit_reason(self):
         with patch.object(scheduled_review, "MAX_ENTRIES", 0):
             code, report, error = self.invoke()
@@ -241,6 +272,33 @@ scheduled_review.run(Path(sys.argv[2]), Path(sys.argv[3]))
         self.assertEqual(code, 2)
         self.assertEqual(report["monitor"]["projects"][0]["elapsed_seconds"], 2 * 86400)
         self.assertEqual(len(json.loads(current.read_bytes())["history"]), 2)
+
+    def test_active_forecast_on_replaced_volume_retires_without_recovery(self):
+        self.profile["monitor"]["claim_min_free_bytes"] = {str(self.roots): 2**62}
+        self.save()
+        code, first, _ = self.invoke()
+        self.assertEqual(code, 2)
+        subject = first["monitor"]["volumes"][0]["id"]
+        self.profile["monitor"]["claim_min_free_bytes"][str(self.roots)] = 0
+        self.save()
+        observe = scheduled_review.observe
+
+        def remounted(*args):
+            data = observe(*args)
+            replacement = "a" * 64
+            data["volumes"] = {replacement: next(iter(data["volumes"].values()))}
+            data["roots"][str(self.roots)] = replacement
+            data["projects"][str(self.roots)]["filesystem_id"] = replacement
+            return data
+
+        with patch.object(scheduled_review, "observe", side_effect=remounted):
+            code, report, _ = self.invoke()
+            self.assertEqual(code, 0)
+            self.assertEqual(report["alerts"], [{
+                "kind": "forecast", "subject": subject, "active": False,
+                "event": "retired", "reason": "filesystem_changed",
+            }])
+            self.assertEqual(self.invoke()[1]["alerts"], [])
 
     def test_replaced_volume_keeps_growth_unknown(self):
         self.assertEqual(self.invoke()[0], 0)

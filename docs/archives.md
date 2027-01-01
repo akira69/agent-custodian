@@ -181,3 +181,9 @@ host loss and rollback.
 ---
 
 [Large files and development caches](storage-maintenance.md) · [History and holds](recovery.md)
+
+Directory review shows whether an authenticated catalog matches the enrolled
+source and whether a separate `restore-directory` drill has succeeded. A
+successful drill records a private authenticated result bound to that exact
+receipt. The directory-v1 receipt and recovery instructions retain their
+existing format. A matching package elsewhere covers only that package.

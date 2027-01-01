@@ -55,7 +55,7 @@ for name in ("dashboard.html", "queue.html", "queue.css", "queue.js"):
     files["extension/" + name] = (folder.parent / "skills/cleanup/scripts" / name).read_bytes()
 for name in ("worker_roots.py", "multica_setup.py"):
     files["extension/setup/" + name] = (folder.parent / "skills/cleanup/scripts" / name).read_bytes()
-for name in ("package.json", "multica.js", "multica_bridge.py", "icon.png", "extension.js", "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "folder.js", "diagnostics.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js", "README.md"):
+for name in ("package.json", "multica.js", "multica_bridge.py", "icon.png", "extension.js", "activity.js", "gitChecks.js", "gitCleanup.js", "evidence.js", "artifacts.js", "recycle.js", "approval.js", "receipt.js", "runs.js", "offline.js", "plan.js", "recovery.js", "restoreReview.js", "verifyRecovery.js", "dist/recoverySelection.js", "report.js", "folder.js", "diagnostics.js", "explorer.js", "dashboard.js", "discovery.js", "dist/inventory.js", "dist/repositories.js", "dist/scanner.js", "dist/scanSession.js", "README.md"):
     files["extension/" + name] = (folder / name).read_bytes()
 
 with ZipFile(f"{package['name']}-{package['version']}.vsix", "x") as archive:

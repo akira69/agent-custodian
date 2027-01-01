@@ -129,3 +129,48 @@ for (const partial of [false,true]) {
     assert.match(text,partial ? /^Stage scanning$/m : /^Stage opening$/m)
   })
 }
+
+test('a recovered Scan Folder report uses measured totals and publishes no action inventory', async t=>{
+  const {dir,api} = setup(t)
+  const child=path.join(dir,'build')
+  fs.mkdirSync(child)
+  fs.writeFileSync(path.join(child,'old'),'12345')
+  fs.writeFileSync(path.join(dir,'quiet'),'1234567890')
+  api.window.showWarningMessage=assert.fail
+  let added=false
+  const read=fs.Dir.prototype.read
+  t.mock.method(fs.Dir.prototype,'read',async function(...args) {
+    const item=await read.apply(this,args)
+    if (!item && this.path===child && !added) {
+      added=true
+      fs.writeFileSync(path.join(child,'new'),'123')
+      fs.utimesSync(child,new Date(),new Date(Date.now()+2000))
+    }
+    return item
+  })
+  const rows=await refresh(api,new AbortController().signal,'folder',assert.fail)
+  assert.match(rows[0],/Review only/)
+  assert.ok(rows.includes('Logical size · 18 bytes'))
+  assert.ok(rows.includes('1 retry started'))
+})
+
+test('unsafe folder is isolated from a quiet selected peer and publishes no inventory', async t => {
+  const {dir,api} = setup(t)
+  const one=path.join(dir,'one'), two=path.join(dir,'two')
+  fs.mkdirSync(one)
+  fs.mkdirSync(two)
+  fs.writeFileSync(path.join(two,'quiet'),'12345')
+  api.window.showOpenDialog=async()=>[one,two].map(fsPath=>({scheme:'file',fsPath}))
+  api.window.showWarningMessage=()=>{}
+  const stat=fs.promises.lstat
+  let seen=0
+  t.mock.method(fs.promises,'lstat',async (file,...args)=>{
+    const value=await stat(file,...args)
+    if (file===one && ++seen===2) value.ino+=1n
+    return value
+  })
+  const rows=await refresh(api,new AbortController().signal,'folder',assert.fail)
+  assert.match(rows[0],/Review only/)
+  assert.ok(rows.some(row=>/identity could not be verified/i.test(row)))
+  assert.ok(rows.includes('Logical size · 5 bytes'))
+})

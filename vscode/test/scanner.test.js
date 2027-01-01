@@ -124,3 +124,141 @@ test('stops at the scan limit, includes skipped entries and never publishes a tr
   assert.ok(!inventory.scannedAt)
   assert.equal((await scan(dir,yes,signal,30000,undefined,undefined,false,3))[0],2)
 })
+
+test('distinguishes timestamp churn from an unsafe directory identity', t => {
+  const {changeKind} = require('../dist/scanner')
+  const dir = fs.lstatSync(tree(t),{bigint:true})
+  const altered = patch => Object.assign(Object.create(Object.getPrototypeOf(dir)),dir,patch)
+  assert.equal(changeKind(dir,dir,true),'stable')
+  assert.equal(changeKind(dir,altered({mtimeNs:dir.mtimeNs+1n}),true),'metadata')
+  assert.equal(changeKind(dir,altered({ino:0n}),true),'unsafe')
+  assert.equal(changeKind(dir,dir,false),'unsafe')
+})
+
+for (const variant of ['once','busy','strict','missing','missing-directory','denied','cancel','substituted']) {
+  test('directory measurement with ' + variant, async t => {
+    const dir = tree(t)
+    const child = path.join(dir,'build')
+    const quiet = path.join(dir,'quiet')
+    const nested = path.join(child,'nested')
+    fs.mkdirSync(child)
+    fs.mkdirSync(quiet)
+    if (variant==='missing-directory') fs.mkdirSync(nested)
+    fs.writeFileSync(path.join(quiet,'stable'),Buffer.alloc(10))
+    fs.writeFileSync(path.join(child,'old'),Buffer.alloc(5))
+    const {Inventory} = require('../dist/inventory')
+    const index = new Inventory(dir,undefined,{depth:64,minimum:0,staleDays:14,exclusions:['.hold']})
+    const review = {attempted:0,retries:0,gaps:[],advisoryOnly:false}
+    const controller = new AbortController()
+    const open = fs.promises.opendir
+    const stat = fs.promises.lstat
+    let childVisits=0, quietVisits=0
+    t.mock.method(fs.promises,'lstat',async (file,...args)=>{
+      if (file===child && variant==='denied') throw Object.assign(Error(),{code:'EPERM'})
+      if (file===path.join(child,'old') && variant==='missing' && childVisits===1) fs.unlinkSync(file)
+      if (file===child && variant==='substituted' && review.advisoryOnly && !fs.lstatSync(child).isSymbolicLink()) {
+        const moved = child+'-old'
+        fs.renameSync(child,moved)
+        fs.symlinkSync(quiet,child,'junction')
+      }
+      return stat(file,...args)
+    })
+    t.mock.method(fs.promises,'opendir',async (file,...args)=>{
+      if (file===quiet) quietVisits++
+      if (file===nested && variant==='missing-directory') fs.rmdirSync(nested)
+      const handle = await open(file,...args)
+      if (file!==child) return handle
+      childVisits++
+      const read = handle.read.bind(handle)
+      handle.read = async ()=>{
+        const result = await read()
+        if (!result && (variant==='busy' || childVisits===1) && variant!=='missing' && variant!=='missing-directory') {
+          fs.writeFileSync(path.join(child,'.hold'),variant)
+          fs.utimesSync(child,new Date(),new Date(Date.now()+childVisits*2000))
+          if (variant==='cancel') queueMicrotask(()=>controller.abort())
+        }
+        return result
+      }
+      return handle
+    })
+    const result = scan(dir,yes,controller.signal,30000,undefined,index,
+      variant==='strict',1_000_000,review)
+    if (variant==='strict' || variant==='cancel' || variant==='substituted') {
+      await assert.rejects(result,variant==='cancel'?/cancelled/:/changed/)
+      assert.equal(index.scannedAt,undefined)
+      if (variant==='strict') assert.equal(review.retries,0)
+      if (variant==='substituted') assert.equal(childVisits,1)
+      return
+    }
+    const values = await result
+    assert.equal(index.scannedAt,undefined)
+    assert.equal(review.advisoryOnly,true)
+    assert.equal(quietVisits,1)
+    assert.equal(values.slice(3).reduce((a,b)=>a+b),variant==='once'||variant==='missing-directory'?15:10)
+    assert.equal(review.retries,variant==='denied'?0:variant==='busy'?2:1)
+    assert.equal(review.gaps.length,variant==='busy'||variant==='denied'?1:0)
+    if (variant==='once') assert.equal(review.protected,true)
+  })
+}
+
+test('late permission loss rolls back the child, retaining its quiet sibling', async t => {
+  const root = tree(t)
+  const child = path.join(root,'child')
+  fs.mkdirSync(child)
+  fs.writeFileSync(path.join(root,'quiet'),'quiet')
+  fs.writeFileSync(path.join(child,'wip'),'wip')
+  const realpath = fs.promises.realpath
+  let checks = 0
+  t.mock.method(fs.promises,'realpath',async (file,...args)=>{
+    if (file===child && ++checks>=3) throw Object.assign(Error(),{code:'EPERM'})
+    return realpath(file,...args)
+  })
+  const review = {attempted:0,retries:0,gaps:[],advisoryOnly:false}
+  const values = await scan(root,yes,signal,undefined,undefined,undefined,false,1_000_000,review)
+  assert.deepEqual(values,[1,0,0,0,0,0,5])
+  assert.deepEqual(review.gaps,[{path:'child',reason:'denied',attempts:1}])
+})
+
+for (const mode of ['recovered','cap','limit']) {
+  test('parent retry rolls back nested gaps and respects '+mode, async t => {
+    const root = tree(t)
+    const child = path.join(root,'nested')
+    fs.mkdirSync(child)
+    fs.writeFileSync(path.join(child,'file'),'abc')
+    let childDenied = true
+    const realpath = fs.promises.realpath
+    t.mock.method(fs.promises,'realpath',async (file,...args)=>{
+      if (file===child && childDenied) throw Object.assign(Error(),{code:'EACCES'})
+      return realpath(file,...args)
+    })
+    const read = fs.Dir.prototype.read
+    t.mock.method(fs.Dir.prototype,'read',async function(...args) {
+      const item = await read.apply(this,args)
+      if (!item && this.path===root && childDenied) {
+        childDenied = false
+        fs.utimesSync(root,new Date(),new Date(Date.now()+2000))
+      }
+      return item
+    })
+    const review = {attempted:0,retries:mode==='cap'?64:0,gaps:[],advisoryOnly:false,
+      gapPathBytes:4194303,gapOverflow:7}
+    const result = scan(root,yes,signal,undefined,undefined,undefined,false,mode==='limit'?1:1_000_000,review)
+    if (mode==='limit') {
+      await assert.rejects(result,{message:'too_large',entries:1})
+      assert.equal(review.retries,0)
+      return
+    }
+    const values = await result
+    assert.equal(review.reasonCounts.denied,1)
+    if (mode==='cap') {
+      assert.equal(review.retries,64)
+      assert.equal(values[0],0)
+      assert.deepEqual(review.gaps,[{path:'.',reason:'metadata',attempts:1}])
+    } else {
+      assert.equal(review.retries,1)
+      assert.equal(values[0],1)
+      assert.deepEqual(review.gaps,[])
+    }
+    assert.equal(review.gapOverflow,7)
+  })
+}

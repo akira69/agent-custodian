@@ -92,8 +92,9 @@ def estimate(request: dict, volumes: dict, reservations: list) -> dict:
         if not isinstance(volume, dict):
             raise TypeError("Expected volume accounting")
         free, headroom = volume.get("free"), volume.get("headroom")
+        minimum = volume.get("claim_minimum")
         allocated = volume.get("allocated")
-        for value in (free, headroom, allocated):
+        for value in (free, headroom, allocated, minimum):
             if value is not None:
                 _number(value)
         available = shortfall = None
@@ -112,6 +113,9 @@ def estimate(request: dict, volumes: dict, reservations: list) -> dict:
             "status": status,
             "free": free,
             "headroom": headroom,
+            "claim_min_bytes": minimum,
+            "claim_min_origin": "capacity_request" if minimum is not None else None,
+            "can_claim_by_disk": free >= minimum if free is not None and minimum is not None else None,
             "available": available,
             "shortfall": shortfall,
             "reusable": amounts["input"] if reusable else 0,
@@ -168,7 +172,7 @@ def snapshot(profile, data):
         raise TypeError("Expected volumes and writes")
     for row in volumes.values():
         _fields(
-            row, ("headroom", "allocated", "shared", "eligible", "logical", "sharing_unknown", "reclaimed")
+            row, ("headroom", "claim_minimum", "allocated", "shared", "eligible", "logical", "sharing_unknown", "reclaimed")
         )
     involved = request["writes"].keys() | _reservations(reservations).keys()
     free = _free(profile.get("worker_roots", []), involved)
