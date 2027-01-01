@@ -190,14 +190,19 @@ def _scan(profile, client):
 
 def ticket_observations(profile, roots, jobs, evidence, checkouts):
     """Reuse already pinned observations. No additional service requests."""
-    workspace = profile.get("multica_connection", {}).get("workspace_id")
+    pin = profile.get("multica_connection", {})
+    workspace, runtime = pin.get("workspace_id"), pin.get("runtime_id")
     host = roots[0].get("host") if roots else None
     runs, receipts, folders, owners = [], [], {}, defaultdict(set)
+    foreign_paths = set()
     folders_by_path = {r["path"]: r for r in checkouts.values()}
     for job in jobs:
         if not workspace or job.get("workspace_id") != workspace or not host:
             continue
         paths = [p["path"] for p in job["paths"]]
+        if not runtime or job.get("runtime_id") != runtime:
+            foreign_paths.update(paths)
+            continue
         runs.append({
             **{k: job.get(k) for k in ("run_id", "issue_id", "project_id", "issue", "status",
                                        "issue_state", "completed_at")},
@@ -226,13 +231,15 @@ def ticket_observations(profile, roots, jobs, evidence, checkouts):
             if info.get("incomplete"):
                 folder["holds"].add("incomplete_checkout")
     for path, ids in owners.items():
+        if path in foreign_paths:
+            folders[path]["holds"].add("other_runtime_path")
         if len(ids) == 1:
             folders[path]["run_id"] = next(iter(ids))
         else:
             folders[path]["holds"].add("multiple_bound_runs")
     return {
         "ticket_snapshot": {"runs": runs, "receipts": receipts, "observations": {
-            "available": bool(workspace and host and evidence.get("revision")),
+            "available": bool(workspace and runtime and host and evidence.get("revision")),
             "complete": not evidence["errors"], "observed_at": evidence["captured_at"],
         }},
         "ticket_folders": folders,

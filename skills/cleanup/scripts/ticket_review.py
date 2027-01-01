@@ -94,7 +94,8 @@ def resolve(folder, runs, receipts, observations):
         "issue_id": owner.get("issue_id"), "project_id": owner.get("project_id"),
         "evidence": sorted(evidence), "holds": sorted(holds),
         "observed_at": max(latest, default=None), "completion": bool(
-            state == "confirmed" and complete and not lifecycle_holds and owner.get("issue_state") == "completed"
+            state == "confirmed" and complete and not lifecycle_holds and "other_runtime_path" not in holds
+            and owner.get("issue_state") == "completed"
             and any(_owner(r) == _owner(owner) and r.get("status") == "completed" for r in related)
         ),
     }

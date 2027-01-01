@@ -217,10 +217,10 @@ def _select_volume(report, volume):
     if "ticket_review" in report:
         from collections import Counter
 
-        block = report["ticket_review"]
-        block["rows"] = [row for row in block["rows"] if row["volume"] == volume]
-        block["groups"] = [row for row in block["groups"] if row["filesystem_id"] == volume]
-        block["reasons"] = dict(Counter(reason for row in block["rows"] for reason in row["holds"]))
+        tickets = report["ticket_review"]
+        tickets["rows"] = [row for row in tickets["rows"] if row["volume"] == volume]
+        tickets["groups"] = [row for row in tickets["groups"] if row["filesystem_id"] == volume]
+        tickets["reasons"] = dict(Counter(reason for row in tickets["rows"] for reason in row["holds"]))
     report["selected_volume"] = volume
     report["review"] = rows
     if block is not None:

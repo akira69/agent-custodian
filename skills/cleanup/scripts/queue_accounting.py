@@ -275,7 +275,6 @@ def ticket_inventories(paths, cache):
             path = str(parent)
             if path in paths:
                 inventory[path].append(info)
-                break
     # Worker inventories can describe nested roots and may carry more detail.
     # Prefer a single provider for a path, so different observation granularities
     # do not turn a stable inode into a synthetic disagreement.

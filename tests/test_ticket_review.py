@@ -27,16 +27,46 @@ class OwnershipTests(unittest.TestCase):
     def test_receipt_requires_same_owner(self):
         import queue_worker
         binding = dict(path=self.folder["path"], filesystem_id="volume", identity="source")
-        job = dict(self.job, paths=[binding], workspace_id="workspace", reasons=[])
+        job = dict(self.job, paths=[binding], workspace_id="workspace", runtime_id="runtime", reasons=[])
         checkout = dict(self.job, path=binding["path"], archive={"verified": True})
         def receipts(item):
             data = queue_worker.ticket_observations(
-                {"multica_connection": {"workspace_id": "workspace"}}, [{"host": "host"}],
+                {"multica_connection": {"workspace_id": "workspace", "runtime_id": "runtime"}}, [{"host": "host"}],
                 [job], {"captured_at": 1000, "errors": []}, {"checkout": item})
             return data["ticket_snapshot"]["receipts"]
         self.assertEqual(len(receipts(checkout)), 1)
         for key in ("run_id", "project_id", "issue_id"):
             self.assertEqual(receipts(dict(checkout, **{key: "different"})), [])
+
+    def test_service_scope_requires_the_selected_runtime(self):
+        import queue_worker
+
+        binding = {"path": str(Path("scratch/opaque")), "filesystem_id": "volume"}
+        pin = {"multica_connection": {"workspace_id": "workspace", "runtime_id": "runtime"}}
+        job = dict(self.job, paths=[binding], workspace_id="workspace", reasons=[],
+                   completed_at="2027-01-01T00:00:00Z")
+
+        def scan(*runtimes):
+            return queue_worker.ticket_observations(
+                pin, [{"host": "host"}], [dict(job, runtime_id=runtime) for runtime in runtimes],
+                {"captured_at": 1000, "errors": [], "revision": "current"}, {},
+            )
+
+        self.assertFalse(scan("different")["ticket_folders"])
+        data = scan("runtime")
+        snapshot = data["ticket_snapshot"]
+        folder, = data["ticket_folders"].values()
+        result = ticket_review.resolve(folder, snapshot["runs"], [], dict(snapshot["observations"], now=1001))
+        self.assertEqual(result["confidence"], "confirmed")
+        self.assertTrue(result["completion"])
+        self.assertEqual(result["work_type"], "worker_scratch")
+        self.assertEqual(result["completed_at"], "2027-01-01T00:00:00Z")
+        shared = scan("runtime", "different")
+        snapshot = shared["ticket_snapshot"]
+        folder, = shared["ticket_folders"].values()
+        result = ticket_review.resolve(folder, snapshot["runs"], [], dict(snapshot["observations"], now=1001))
+        self.assertIn("other_runtime_path", result["holds"])
+        self.assertFalse(result["completion"])
 
     def test_exact_scoped_id(self):
         self.assertEqual(self.resolve()["confidence"], "confirmed")
@@ -91,6 +121,24 @@ class AllocationTests(unittest.TestCase):
         volume, = [g for g in groups if g["kind"] == "shared_volume"]
         self.assertEqual(volume["allocated_bytes"], 4096)
         self.assertEqual(sum(g["allocated_bytes"] for g in groups), 12288)
+
+    def test_local_nested_ticket_files_appear_once_in_volume_bucket(self):
+        import queue_accounting
+
+        outer = Path("root/WRK-1")
+        inner = outer / "WRK-2"
+        payload = {"identity": (7, 42), "bytes": 200, "allocated": 4096, "links": 1}
+        inventories = queue_accounting.ticket_inventories(
+            {str(outer), str(inner)}, {"measurements": {str(inner / "output"): (str(inner), payload)}},
+        )
+        groups = ticket_review.summarize([
+            {"path": str(path), "volume": "7", "workspace": "worker", "issue": path.name,
+             "inventory": inventories[str(path)]}
+            for path in (outer, inner)
+        ], [], {})
+        bucket, = [g for g in groups if g["kind"] == "shared_volume"]
+        self.assertEqual(bucket["allocated_bytes"], 4096)
+        self.assertEqual(sum(g["allocated_bytes"] for g in groups), 4096)
 
     def test_many_nested_checkout_markers_do_not_multiply_allocation(self):
         rows = [
