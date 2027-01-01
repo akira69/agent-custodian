@@ -198,3 +198,5 @@ marker and any existing shared policy. Never clear holds or claims based on a re
 
 
 For a project with explicit participants run `python3 -B "$cli" inventory coordinate --project ALIAS --from DIR` on each machine. It refreshes that host's local evidence and checks the other reports against enrolled IDs. Stop on missing, conflicting, held or stale evidence. Even when totals agree, rescan on the owning machine and use only its own separately approved local plan. Keep shared paths held.
+
+Before creating another Mac package, run `queue prebuild --root DIR --executable NAME --json` on the existing effort. Check the family and working evidence for an existing suitable package. If another package is needed, record the reason and keep working, pinned and active output protected.

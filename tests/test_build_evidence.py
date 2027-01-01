@@ -15,10 +15,32 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cleanup/scripts"))
+import build_evidence
 import queue_core
 from queue_disk_policy import Policy
 
 CLI = Path(__file__).resolve().parents[1] / "skills/cleanup/scripts/agent_cleanup.py"
+
+
+class BuildFamily(unittest.TestCase):
+    def test_recent_allocation_is_unique_and_older_working_build_is_protected(self):
+        family = dict(project="game", target="Game", channel="test", platform="macOS",
+                      architecture="arm64", root="/build")
+        candidates = [
+            dict(family=family, path="/build/nested/old", bundle_id="org.example.Game",
+                 revision="a", packaged_ns=1, allocations={"shared": 4096}),
+            dict(family=family, path="/build/new", bundle_id="org.example.Game",
+                 revision="b", packaged_ns=2, allocations={"shared": 4096, "new": 4096}),
+            dict(family=family, path="/build/next", bundle_id="org.example.Game",
+                 revision=None, packaged_ns=3, allocations={"next": 4096}),
+            dict(family=dict(family, architecture="x64"), path="/build/other",
+                 bundle_id="org.example.Game", packaged_ns=4),
+        ]
+        summary = build_evidence.family_summary(candidates, family, {"/build/nested/old"})
+        self.assertEqual(len(summary["members"]), 3)
+        self.assertIn("/build/nested/old", summary["protected"])
+        self.assertIn("possible_reuse", summary["reasons"])
+        self.assertEqual(summary["recent_bytes"], 12288)
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX file identities")

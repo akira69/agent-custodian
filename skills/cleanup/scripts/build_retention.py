@@ -92,7 +92,7 @@ def _check_record(family, now, *, stop_at=None, local=None):
         raise ValueError("Contradictory build identity")
     path = Path(data["path"])
     tested_at = dt.datetime.fromisoformat(data["tested_at"])
-    if (path.parent != root or tested_at.utcoffset() != dt.timedelta(0)
+    if (path == root or not path.is_relative_to(root) or tested_at.utcoffset() != dt.timedelta(0)
             or not 0 < tested_at.timestamp() <= now or not _directory(path)):
         raise ValueError("Invalid working build path or test time")
     if inventory_digest(path, stop_at=stop_at, local=local) != data["inventory_digest"]:

@@ -9,6 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+import build_evidence
 import mac_prebuild_fs as fs
 from storage_trends import BASIS, MAX_GAP
 
@@ -70,7 +71,8 @@ def _identity(tree, app, executable):
         if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
             raise fs.Hold("unsafe_or_unavailable_executable")
         with tree.opened(fd, executable, info):
-            return identity
+            revision = data.get("CFBundleVersion")
+            return identity, revision if _name(revision) else None
 
 
 class Scan:
@@ -93,13 +95,14 @@ class Scan:
                 observed = info.st_mtime_ns
                 if not stat.S_ISDIR(info.st_mode):
                     raise fs.Hold("redirected_app")
-                identity = _identity(self.tree, path, self.executable)
-                if identity is False:
+                metadata = _identity(self.tree, path, self.executable)
+                if metadata is False:
                     continue
+                identity, revision = metadata
             except IDENTITY_ERRORS as exc:
                 # A malformed package might be for the requested executable.
                 self.issues.add("unavailable_bundle_identity")
-                identity = None
+                identity = revision = None
                 holds_for_copy = [str(exc) if isinstance(exc, fs.Hold) else "unavailable_bundle_identity"]
             else:
                 holds_for_copy = []
@@ -111,7 +114,7 @@ class Scan:
             if role == "archive":
                 run["holds"].update(holds)
             run["copies"].append({"path": str(path), "role": role, "bundle_id": identity,
-                                  "holds": sorted(holds) + holds_for_copy, "allocated_bytes": None})
+                                  "revision": revision, "holds": sorted(holds) + holds_for_copy, "allocated_bytes": None})
 
     def _intermediates(self, fd, path, holds, depth):
         # Separate from the final package even when tmp contains archive/ or logs/.
@@ -255,7 +258,7 @@ class Scan:
         if len(identities) > 1 or len(archive) > 1:
             row["holds"].add("conflicting_bundle_identity")
             self.issues.add("conflicting_bundle_identity")
-        row.update(path=str(path), evidence=[], bundle_id=identity)
+        row.update(path=str(path), evidence=[], bundle_id=identity, revision=archive[0]["revision"] if len(archive) == 1 else None)
         row["packaged_ns"] = self._package_stamp(path, row) if len(archive) == 1 and identity else None
         proof = self._marker(path, row) if archive else None
         self._refresh_holds(path, row)
@@ -276,7 +279,7 @@ class Scan:
                     row["holds"].update(holds)
                 if prove and copy in archive and digest is not None:
                     mismatch = (digest != proof["bundle"] or
-                                _identity(self.tree, Path(copy["path"]), self.executable) != identity)
+                                _identity(self.tree, Path(copy["path"]), self.executable) != (identity, row["revision"]))
                     row["verified"] = not mismatch
             except IDENTITY_ERRORS as exc:
                 coverage = False
@@ -324,8 +327,14 @@ class Scan:
                 elif (not row["holds"] and timestamp is not None and latest is not None
                       and timestamp < latest and not self.issues):
                     row["status"] = "superseded_review"
-            result_families.append({"bundle_id": identity, "executable": self.executable,
-                                    "run_count": len(rows), "copy_count": sum(len(row["copies"]) for row in rows)})
+            family = {"root": str(self.tree.root), "platform": "macOS",
+                      "target": self.executable, "bundle_id": identity}
+            candidates = [dict(row, family=family, complete=not self.issues, **(
+                {"allocations": observations[Path(row["path"])]} if row["allocated_bytes"] is not None else {}
+            )) for row in rows]
+            summary = build_evidence.family_summary(candidates, family, {row["path"] for row in tested})
+            result_families.append(dict(summary, bundle_id=identity, executable=self.executable,
+                                        run_count=len(rows), copy_count=sum(len(row["copies"]) for row in rows)))
         for row in self.runs.values():
             row.setdefault("status", "protected" if row["holds"] else
                            ("untested" if row["packaged_ns"] is not None else "incomplete"))
@@ -430,6 +439,8 @@ def command(opts):
             report["issues"] = sorted(scan.issues)
             report["partial"] = bool(scan.issues)
         report["comparison"] = _comparison(local, opts.previous, report)
+        if len(report["families"]) == 1:
+            report["families"][0]["growth_bytes"] = report["comparison"]["package_delta_bytes"]
     except fs.ERRORS as exc:
         report["issues"].append(str(exc) if isinstance(exc, fs.Hold) else "effort_unavailable")
     runs = report["runs"]
@@ -437,6 +448,8 @@ def command(opts):
     report["copy_count"] = sum(len(row["copies"]) for row in runs)
     if runs:
         report["warnings"].append("existing_package")
+    if not report["partial"] and any("possible_reuse" in f["reasons"] for f in report["families"]):
+        report["warnings"].append("possible_reuse")
     recent = report["recent_allocated_bytes"]
     if not report["partial"] and len(runs) > 1 and recent is not None and recent >= opts.growth_bytes:
         report["warnings"].append("recent_package_growth")
