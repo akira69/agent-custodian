@@ -36,3 +36,10 @@ test('diagnostics are local, allowlisted and tied to the warning that was clicke
   await commands['agentCustodian.copyDiagnostics']()
   assert.equal(copied,newer)
 })
+
+test('reason counts omit unrecognized keys and locations', () => {
+  const text = record({version:'1.100.0'},'scanning','complete',performance.now(),2,
+    {detail:'metadata'}, {metadata:2, 'C:\\privateProject':1, fixtureSecret:7})
+  assert.match(text,/Reason metadata · 2/)
+  assert.doesNotMatch(text,/privateProject|fixtureSecret|[A-Z]:\\/i)
+})

@@ -203,3 +203,5 @@ These checks cover receipt structure and metadata only. No archive is opened, ex
 ## Limits of automatic cleanup
 
 Expand a selected item to see which checks block automated cleanup. Imported reports and matching hashes cannot authorize changes. Quarantine, automatic cleanup, restore, hold changes, archive transfers, purge and shared mutations are unavailable.
+
+Scan diagnostics use fixed reason codes to distinguish directory activity, missing entries, access denial, identity changes, redirected paths, I/O errors, and scan limits. Copied diagnostics include counts and omit private paths.

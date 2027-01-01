@@ -4,12 +4,14 @@ const version = require('./package.json').version
 const copy = 'Copy Diagnostics'
 const show = 'Show Diagnostics'
 const systemCodes = new Set(['ENOENT','EACCES','EPERM','EPIPE','EINVAL','ENOMEM','EMFILE','ENFILE','EBUSY','ENOSPC'])
+const details = ['metadata','missing','denied','identity_unavailable','identity_changed','redirected',
+  'io','idle','too_large','overflow','resource','cancelled','unsupported']
 let latest
 let output
 
 // Build the report only from fixed labels, counters and known codes. Never
 // serialize exception text, stack traces, stderr, URIs or the environment.
-function record(api, stage, outcome, started, count, error) {
+function record(api, stage, outcome, started, count, error, reasonCounts) {
   const lines = [
     'Agent Custodian ' + version,
     'VS Code ' + (/^\d+\.\d+\.\d+$/.test(api.version) ? api.version : 'unknown'),
@@ -21,6 +23,10 @@ function record(api, stage, outcome, started, count, error) {
   ]
   if (Number.isSafeInteger(error?.idleMs)) lines.push('Last activity ms ago ' + error.idleMs)
   if (systemCodes.has(error?.code)) lines.push('System code ' + error.code)
+  for (const detail of details) {
+    const count = reasonCounts?.[detail] ?? Number(error?.detail === detail)
+    if (Number.isSafeInteger(count) && count > 0) lines.push('Reason ' + detail + ' · ' + count)
+  }
   if (error) lines.push('Error type ' + (['TypeError','RangeError','SyntaxError'].includes(error.name) ? error.name : 'Error'))
   latest = lines.join('\n')
   return latest

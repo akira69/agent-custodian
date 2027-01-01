@@ -32,9 +32,27 @@ function same(a: BigIntStats, b: BigIntStats) {
   return a.dev === b.dev && a.ino === b.ino && a.ino !== 0n
 }
 
-function stable(a: BigIntStats, b: BigIntStats) {
-  return same(a,b) && b.isDirectory() && !b.isSymbolicLink() &&
-    a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
+export function changeKind(before: BigIntStats, after: BigIntStats, canonical: boolean) {
+  if (!canonical || !same(before, after) || !before.isDirectory() || !after.isDirectory() ||
+      before.isSymbolicLink() || after.isSymbolicLink()) return 'unsafe'
+  return before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs ? 'stable' : 'metadata'
+}
+
+function changed(detail: string) {
+  return Object.assign(new Error('changed'), {detail})
+}
+
+function systemDetail(code: string | undefined) {
+  if (code === 'ENOENT') return 'missing'
+  if (code === 'EPERM' || code === 'EACCES') return 'denied'
+  if (code === 'ENOMEM' || code === 'EMFILE' || code === 'ENFILE') return 'resource'
+  return 'io'
+}
+
+function verifyIdentity(before: BigIntStats, after: BigIntStats) {
+  if (!before.ino || !after.ino) throw changed('identity_unavailable')
+  if (after.isSymbolicLink()) throw changed('redirected')
+  if (changeKind(before, after, true) === 'unsafe') throw changed('identity_changed')
 }
 
 export async function scan(folder: string, canStart: () => Promise<boolean>, signal: AbortSignal,
@@ -69,12 +87,11 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
       check()
       current = join(current, part)
       const stat = await lstat(current, {bigint: true})
-      if (!stat.isDirectory() || stat.isSymbolicLink() || !stat.ino ||
-          (previous && !same(previous[pathStats.length], stat))) throw new Error('changed')
+      verifyIdentity(previous?.[pathStats.length] ?? stat, stat)
       pathStats.push(stat)
     }
     check()
-    if (relative(folder, await realpath(folder)) !== '') throw new Error('changed')
+    if (relative(folder, await realpath(folder)) !== '') throw changed('redirected')
     return pathStats
   }
 
@@ -91,9 +108,11 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
 
   async function verify(path: string, before: BigIntStats) {
     check()
-    if (relative(path, await realpath(path)) !== '') throw new Error('changed')
+    if (relative(path, await realpath(path)) !== '') throw changed('redirected')
     check()
-    if (!stable(before, await lstat(path, {bigint:true}))) throw new Error('changed')
+    const after = await lstat(path, {bigint:true})
+    verifyIdentity(before, after)
+    if (changeKind(before, after, true) === 'metadata') throw changed('metadata')
     check()
   }
 
@@ -227,10 +246,12 @@ export async function scan(folder: string, canStart: () => Promise<boolean>, sig
   try {
     return await Promise.race([run(), interrupted])
   } catch (err) {
-    const error = err as NodeJS.ErrnoException
+    const error = err as NodeJS.ErrnoException & {detail?: string}
     const reason = ['idle','cancelled','changed','overflow','too_large'].includes(error.message)
       ? error.message : stage
-    throw Object.assign(new Error(reason), {code: error.code, entries: count(), limit,
+    const detail = error.detail ?? (['idle','cancelled','overflow','too_large'].includes(reason)
+      ? reason : systemDetail(error.code))
+    throw Object.assign(new Error(reason), {code: error.code, detail, entries: count(), limit,
       idleMs: Math.round(performance.now() - lastActivity)})
   } finally {
     finished = true

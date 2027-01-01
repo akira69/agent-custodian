@@ -140,7 +140,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
       const count = Number.isSafeInteger(error.entries) ? error.entries : entries - completed
       const reasons = new Map([
         ['too_large', 'Folder selection too large for one scan. Reached the 1,000,000 entry limit. Scan smaller subfolders separately.'],
-        ['changed', 'Folder identity or metadata changed, or a link was detected. Choose a stable local project.'],
+        ['changed', 'Folder identity could not be verified. Choose a stable local folder outside links.'],
         ['overflow', 'The measured size exceeds the supported range. Choose a smaller folder.'],
         ['open', 'Cannot open this folder. Choose an accessible local folder outside links or synced placeholders.'],
         ['Unsupported folder', 'Choose a local project folder below the drive root.'],
@@ -151,6 +151,7 @@ async function refresh(api, signal, mode = 'folder', onInventory) {
       if (Number.isSafeInteger(error.entries)) error.entries += completed
       const text = record(api, stage, code, started, entries, error)
       let reason = reasons.get(code) || 'Could not measure this local folder.'
+      if (error.detail === 'metadata') reason = 'Folder contents changed during measurement. Try a fresh scan.'
       if (['EPERM','EACCES'].includes(error.code)) reason = 'Folder access denied. Choose a folder you have permission to read.'
       if (['ENOMEM','EMFILE','ENFILE'].includes(error.code)) reason = 'Scan hit a memory or open-file limit. Close other work or scan a smaller folder.'
       if (roots.length > 1) reason = 'Folder '+(roots.indexOf(activeRoot)+1)+' of '+roots.length+'. '+reason

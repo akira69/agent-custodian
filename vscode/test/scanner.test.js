@@ -124,3 +124,13 @@ test('stops at the scan limit, includes skipped entries and never publishes a tr
   assert.ok(!inventory.scannedAt)
   assert.equal((await scan(dir,yes,signal,30000,undefined,undefined,false,3))[0],2)
 })
+
+test('distinguishes timestamp churn from an unsafe directory identity', t => {
+  const {changeKind} = require('../dist/scanner')
+  const dir = fs.lstatSync(tree(t),{bigint:true})
+  const altered = patch => Object.assign(Object.create(Object.getPrototypeOf(dir)),dir,patch)
+  assert.equal(changeKind(dir,dir,true),'stable')
+  assert.equal(changeKind(dir,altered({mtimeNs:dir.mtimeNs+1n}),true),'metadata')
+  assert.equal(changeKind(dir,altered({ino:0n}),true),'unsafe')
+  assert.equal(changeKind(dir,dir,false),'unsafe')
+})
