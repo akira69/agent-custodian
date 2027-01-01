@@ -73,7 +73,7 @@ def _assessment(family, reasons, working=None, policy=None):
     }
 
 
-def _check_record(family, now, *, stop_at=None, local=None):
+def _check_record(family, now, *, stop_at=None, local=None, nested=False):
     record = Path(family["success_record"])
     root = Path(family["root"])
     if local:
@@ -92,12 +92,21 @@ def _check_record(family, now, *, stop_at=None, local=None):
         raise ValueError("Contradictory build identity")
     path = Path(data["path"])
     tested_at = dt.datetime.fromisoformat(data["tested_at"])
-    if (path.parent != root or tested_at.utcoffset() != dt.timedelta(0)
+    inside = path != root and path.is_relative_to(root) if nested else path.parent == root
+    if (not inside or tested_at.utcoffset() != dt.timedelta(0)
             or not 0 < tested_at.timestamp() <= now or not _directory(path)):
         raise ValueError("Invalid working build path or test time")
     if inventory_digest(path, stop_at=stop_at, local=local) != data["inventory_digest"]:
         raise ValueError("Working build differs from the tested inventory")
     return data["path"], queue_core._digest([family, data])
+
+
+def working_path(family, *, now=None):
+    """Verify an exact enrolled working path for advisory pre-package review."""
+    from scheduled_review import LocalMounts
+
+    return _check_record(family, time.time() if now is None else now,
+                         local=LocalMounts().local, nested=True)[0]
 
 
 def _directory(path):

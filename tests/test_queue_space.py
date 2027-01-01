@@ -42,6 +42,14 @@ class SpaceReview(unittest.TestCase):
         self.assertEqual(report["totals"]["savings"], 0)
         return report
 
+    def test_completed_retention_limits_are_opt_in_and_read_only(self):
+        root = self.put("review/run/output").parents[1]
+        default = self.scan("--root", str(root))
+        preview = self.scan("--root", str(root), "--keep-completed", "1", "--min-completed-days", "2")
+        self.assertEqual(default.get("completed_retention", []), [])
+        self.assertEqual(preview["completed_retention"], [])
+        self.assertEqual([item["action"] for item in preview["items"] if item["action"]], [])
+
     def test_default_caches_and_older_packages(self):
         files = [self.put(".npm/_cacache/content/a")]
         for version in ("1.0.9", "1.0.10", "1.0.11"):

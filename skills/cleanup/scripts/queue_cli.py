@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import completed_retention
 import inventory
 import queue_core
 import queue_pressure
@@ -33,6 +34,7 @@ def register(sub):
                                      allow_abbrev=False)
     prebuild.add_argument("--root", type=Path, required=True, help="one explicit local build effort")
     prebuild.add_argument("--executable", required=True, help="exact CFBundleExecutable name")
+    prebuild.add_argument("--profile", type=Path, help="private profile with the enrolled build family")
     prebuild.add_argument("--working-marker", help="name of an existing working proof in each run")
     prebuild.add_argument("--keep-working", type=int, choices=range(1, 101), metavar="N",
                           help="review older packages beyond N verified versions per family")
@@ -69,6 +71,7 @@ def register(sub):
     check.add_argument("--attestation", type=Path, help="private runner receipt")
     space = operations.add_parser("space", help="measure caches, older packages and duplicate files", allow_abbrev=False)
     queue_pressure.options(space)
+    completed_retention.options(space)
     space.add_argument("--root", type=Path, action="append", default=[],
                        help="inspect only these directories instead of standard locations (repeatable)")
     space.add_argument("--include-defaults", action="store_true", help="also inspect standard locations with --root")
@@ -103,6 +106,7 @@ def register(sub):
         cmd.add_argument("--multica-live", action="store_true", help="refresh read-only worker evidence")
         if name == "scan":
             queue_pressure.options(cmd)
+            completed_retention.options(cmd)
             cmd.add_argument("--confirmations", type=Path, help="verify pinned worker replies and recovery for a nominated batch")
             cmd.add_argument("--approve-release", help="confirm worker release with a fresh ISSUED.DIGEST from --confirmations")
             cmd.add_argument("--release-request", type=Path, help="write a new unsigned Multica worker handoff for all nominated checkouts")
@@ -221,6 +225,10 @@ def _select_volume(report, volume):
         block["rows"] = [row for row in block["rows"] if row["volume"] == volume]
         block["groups"] = [row for row in block["groups"] if row["filesystem_id"] == volume]
         block["reasons"] = dict(Counter(reason for row in block["rows"] for reason in row["holds"]))
+    if "completed_retention" in report:
+        preview = [r for r in report["completed_retention"] if r["filesystem_id"] == volume]
+        report["completed_retention"] = preview
+        report["completed_retention_held_bytes"] = completed_retention.held_bytes(preview)
     report["selected_volume"] = volume
     report["review"] = rows
     if block is not None:
@@ -316,12 +324,20 @@ def command(opts, state):
         print(json.dumps(worker_roots.describe(opts.path, opts.mount, opts.role), indent=2))
         return 0
     if opts.operation in {"scan", "space"}:
+        completed_retention.policy(opts)
         opts.pressure_prior = queue_pressure.prior(getattr(opts, "previous", None))
+        if getattr(opts, "claim_volume", None) and getattr(opts, "multica_min_free", None) is None:
+            raise ValueError("--claim-volume requires --multica-min-free")
+        if getattr(opts, "forecast_profile", None):
+            import scheduled_review
+            opts.forecast_view = scheduled_review.forecast_view(opts.forecast_profile, state)
     if opts.operation == "space":
         import queue_space
         report = queue_space.scan(opts, state)
     else:
         report = queue_core.run(opts, state)
+        if opts.operation == "scan":
+            completed_retention.augment(report, opts)
     if opts.operation in {"scan", "space"} and opts.volume:
         _select_volume(report, opts.volume)
     if opts.operation in {"scan", "space"} and opts.html:

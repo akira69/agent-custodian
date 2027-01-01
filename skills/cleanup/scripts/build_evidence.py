@@ -4,6 +4,7 @@ import re
 import stat
 import struct
 import zipfile
+from collections import Counter
 from pathlib import Path, PurePosixPath
 
 import queue_core
@@ -194,3 +195,36 @@ def finish(policy, candidates, references, rows):
             item["volume"] = str(observation["info"].st_dev)
         rows.append(item)
         evidence[str(path)] = dict(proof, finding_kind="build-review")
+
+
+def family_summary(candidates, family, proofs):
+    """Summarize comparable observations in one explicit package family."""
+    members = sorted((row for row in candidates if row["family"] == family),
+                     key=lambda row: (row.get("packaged_ns") or row.get("observed_ns") or 0, row["path"]),
+                     reverse=True)
+    revisions = {row["path"]: row.get("revision") for row in members}
+    protected = [row["path"] for row in members if row["path"] in proofs or row.get("holds")]
+    recent = members[:10]
+    allocations = {}
+    for row in recent:
+        allocations.update(row.get("allocations", {}))
+    recent_bytes = (sum(allocations.values()) if all("allocations" in row for row in recent) else None)
+    known = Counter(revision for revision in revisions.values() if revision is not None)
+    comparisons = {path: ("unknown" if revision is None else
+                          "same_revision" if known[revision] > 1 else
+                          "different_revision" if len(known) > 1 else "uncompared")
+                   for path, revision in revisions.items()}
+    complete = all(row.get("complete", True) for row in members)
+    reusable = complete and any(row.get("packaged_ns") or row["path"] in proofs for row in members)
+    supersession = [
+        row["path"] for row in members
+        if complete and row["path"] not in protected and row.get("revision") is not None
+        and row.get("packaged_ns") and any(
+            tested["path"] in proofs and tested.get("revision") is not None
+            and (tested.get("packaged_ns") or 0) > row["packaged_ns"]
+            for tested in members)
+    ]
+    return {"identity": family, "members": list(revisions), "revisions": revisions,
+            "revision_comparisons": comparisons, "protected": protected, "recent_bytes": recent_bytes,
+            "growth_bytes": None, "possible_supersession": supersession,
+            "reasons": ["possible_reuse"] if reusable else []}
